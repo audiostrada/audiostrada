@@ -47,10 +47,10 @@ pub struct Era {
     kind: usize,
     rate: f32,
     band: Coefficients,
-    input: [Biquad; 2],
+    input: [[Biquad; 2]; 2],
     output: [[Biquad; 2]; 2],
-    phase: f32,
-    step: f32,
+    count: u32,
+    hold: u32,
     held: [f32; 2],
     quantum: f32,
     follow: f32,
@@ -71,7 +71,13 @@ impl Era {
             0.0,
             f64::from(rate),
         );
-        self.step = (HOLD_HZ[kind] / rate).min(1.0);
+        // A whole number of samples per hold: a fractional one jitters and folds the tail into
+        // tones a few kHz apart (4 kHz at 48 kHz for Vintage).
+        self.hold = if HOLD_HZ[kind] > 0.0 {
+            (rate / HOLD_HZ[kind]).round().max(1.0) as u32
+        } else {
+            1
+        };
         self.quantum = if BITS[kind] > 0 {
             2.0 / 2f32.powi(BITS[kind])
         } else {
@@ -86,7 +92,7 @@ impl Era {
     pub fn reset(&mut self) {
         self.input = Default::default();
         self.output = Default::default();
-        self.phase = 0.0;
+        self.count = 0;
         self.held = [0.0; 2];
         self.follow = 0.0;
         self.seed = 0x2545_f491;
@@ -99,8 +105,10 @@ impl Era {
         }
         for (ch, buffer) in [left, right].into_iter().enumerate() {
             for x in buffer.iter_mut() {
-                let mut y = self.input[ch].process(&self.band, f64::from(*x)) as f32;
+                let mut y = self.input[0][ch].process(&self.band, f64::from(*x)) as f32;
                 if self.kind == VINTAGE {
+                    // Steeper before the saturation: its harmonics of the highs fold below 8 kHz.
+                    y = self.input[1][ch].process(&self.band, f64::from(y)) as f32;
                     y = (y * 1.5).tanh() / 1.5;
                 }
                 *x = y;
@@ -119,11 +127,10 @@ impl Era {
             for (ch, v) in x.iter_mut().enumerate() {
                 *v = self.output[0][ch].process(&self.band, f64::from(*v)) as f32;
             }
-            self.phase += self.step;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
+            if self.count == 0 {
                 self.held = x.map(|v| (v / self.quantum).round() * self.quantum);
             }
+            self.count = (self.count + 1) % self.hold.max(1);
             let mut y = self.held;
             if self.kind == VINTAGE {
                 let level = 0.5 * (x[0].abs() + x[1].abs());
@@ -144,5 +151,53 @@ impl Era {
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
         (self.seed >> 9) as f32 / 4_194_304.0 - 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(signal: &[f32], hz: f32, rate: f32) -> f32 {
+        let w = std::f32::consts::TAU * hz / rate;
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (i, x) in signal.iter().enumerate() {
+            re += x * (w * i as f32).cos();
+            im -= x * (w * i as f32).sin();
+        }
+        (re * re + im * im).sqrt() / signal.len() as f32
+    }
+
+    #[test]
+    fn vintage_folds_no_tone_a_few_khz_from_the_tail() {
+        for rate in [44_100.0f32, 48_000.0] {
+            let mut era = Era::default();
+            era.set(VINTAGE, rate);
+            let n = rate as usize;
+            let tone = |i: usize| 0.3 * (std::f32::consts::TAU * 3_000.0 * i as f32 / rate).sin();
+            let mut l: Vec<f32> = (0..n).map(tone).collect();
+            let mut r = l.clone();
+            era.after(&mut l, &mut r);
+            let tail = &l[n / 2..];
+            let fundamental = level(tail, 3_000.0, rate);
+            for hz in [1_000.0, 5_000.0, 7_000.0] {
+                let folded = level(tail, hz, rate);
+                assert!(folded < fundamental * 0.01, "{rate}: {hz} Hz at {folded}");
+            }
+        }
+    }
+
+    #[test]
+    fn vintage_saturation_folds_no_cymbal_below_8_khz() {
+        let rate = 48_000.0f32;
+        let mut era = Era::default();
+        era.set(VINTAGE, rate);
+        let n = rate as usize;
+        let tone = |i: usize| 0.9 * (std::f32::consts::TAU * 13_500.0 * i as f32 / rate).sin();
+        let mut l: Vec<f32> = (0..n).map(tone).collect();
+        let mut r = l.clone();
+        era.before(&mut l, &mut r);
+        let folded = level(&l[n / 2..], 7_500.0, rate);
+        assert!(folded < 2e-4, "7.5 kHz at {folded}");
     }
 }

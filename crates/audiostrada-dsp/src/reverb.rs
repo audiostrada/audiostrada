@@ -4,6 +4,7 @@
 //! while the input plays, and the color of an era (see [`crate::era`]).
 
 use crate::analyzer::{Analyzer, BANDS};
+use crate::biquad::{Biquad, Coefficients, FilterKind};
 use crate::delay::{NOTE_NAMES, synced_seconds};
 use crate::era::{self, Era};
 use crate::hall::{self, Hall};
@@ -110,6 +111,9 @@ const COUNT: usize = 22;
 const DUCK_FULL: f32 = 0.25;
 /// Block in which the shimmer's octave is fed back, in samples.
 const SHIMMER_BLOCK: usize = 64;
+/// Highest frequency the shimmer shifts: read twice as fast, what is above a quarter of the
+/// rate folds back into the tail.
+const SHIMMER_TOP_HZ: f64 = 7_000.0;
 /// How long the meters hold the input and the tail, for the editor's scene.
 const METER_RELEASE_MS: [f32; 2] = [60.0, 150.0];
 
@@ -167,12 +171,21 @@ struct Octave {
     write: usize,
     phase: f32,
     window: f32,
+    band: Coefficients,
+    filters: [Biquad; 2],
 }
 
 impl Octave {
     fn prepare(&mut self, rate: f32) {
         self.window = (0.05 * rate).round();
         self.line = vec![0.0; self.window as usize + SHIMMER_BLOCK + 8];
+        self.band = Coefficients::design(
+            FilterKind::LowPass,
+            SHIMMER_TOP_HZ,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            f64::from(rate),
+        );
         self.reset();
     }
 
@@ -180,10 +193,15 @@ impl Octave {
         self.line.fill(0.0);
         self.write = 0;
         self.phase = 0.0;
+        self.filters = Default::default();
     }
 
     fn push(&mut self, x: f32) {
-        self.line[self.write] = x;
+        let mut x = f64::from(x);
+        for f in &mut self.filters {
+            x = f.process(&self.band, x);
+        }
+        self.line[self.write] = x as f32;
         self.write = (self.write + 1) % self.line.len();
     }
 
