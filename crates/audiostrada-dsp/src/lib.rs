@@ -78,6 +78,23 @@ pub struct ParamInfo {
     pub toggle: bool,
     /// Names of the whole values from `min`, for a parameter that picks one of a list.
     pub choices: &'static [&'static str],
+    /// Read as a whole number (a band, a mask, octaves): it changes at once, never gliding
+    /// through the values between.
+    pub whole: bool,
+}
+
+impl ParamInfo {
+    pub(crate) const fn whole(self) -> Self {
+        Self {
+            whole: true,
+            ..self
+        }
+    }
+
+    /// Changes in steps rather than continuously.
+    pub fn stepped(&self) -> bool {
+        self.toggle || self.whole || !self.choices.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -233,6 +250,7 @@ pub(crate) const fn param(
         unit,
         toggle: false,
         choices: &[],
+        whole: false,
     }
 }
 
@@ -252,6 +270,7 @@ pub(crate) const fn choice(
         unit: "",
         toggle: false,
         choices,
+        whole: false,
     }
 }
 
@@ -266,6 +285,7 @@ pub(crate) const fn switch(id: &'static str, name: &'static str, default: f32) -
         unit: "",
         toggle: true,
         choices: &[],
+        whole: false,
     }
 }
 

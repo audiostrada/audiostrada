@@ -11,6 +11,7 @@ mod player;
 mod plugin;
 mod preview;
 mod reference;
+mod smoothing;
 mod strip;
 
 pub use control_room::{ControlRoom, ControlRoomControls, DIM_DB};

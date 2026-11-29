@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use audiostrada_dsp::Effect;
+use audiostrada_dsp::{Effect, ParamInfo};
 
 use crate::nodes::bypass::BypassFade;
 use crate::nodes::levels::{LevelControls, Levels};
+use crate::nodes::smoothing::{CHUNK, Smoothing};
 use crate::nodes::{MidiLayer, MidiPlayer};
 use crate::param::SharedParam;
 use crate::{ProcessContext, Processor};
@@ -32,7 +33,7 @@ impl InsertControls {
 pub struct Insert {
     effect: Box<dyn Effect>,
     controls: InsertControls,
-    applied: Vec<f32>,
+    smoothing: Smoothing,
     meters: Vec<f32>,
     midi: Option<MidiPlayer>,
     /// An instrument layered on the track's lead: its notes, and the sound it is given,
@@ -54,9 +55,14 @@ impl std::fmt::Debug for Insert {
 }
 
 impl Insert {
-    /// `values` are the initial parameter values, in the effect's parameter order; `meters` is
-    /// the number of values the effect reports.
-    pub fn new(effect: Box<dyn Effect>, values: &[f32], meters: usize) -> (Self, InsertControls) {
+    /// `values` are the initial parameter values, in the order of `params`; `meters` is the
+    /// number of values the effect reports.
+    pub fn new(
+        effect: Box<dyn Effect>,
+        params: &[ParamInfo],
+        values: &[f32],
+        meters: usize,
+    ) -> (Self, InsertControls) {
         // Meters start at what the effect reports at rest (silence), not at 0 dB.
         let mut rest = vec![0.0; meters];
         effect.meters(&mut rest);
@@ -72,7 +78,7 @@ impl Insert {
             Self {
                 effect,
                 controls: controls.clone(),
-                applied: vec![f32::NAN; values.len()],
+                smoothing: Smoothing::new(params),
                 meters: vec![0.0; meters],
                 midi: None,
                 layer: None,
@@ -120,7 +126,7 @@ impl Processor for Insert {
         self.levels.prepare(sample_rate);
         self.key = [vec![0.0; max_frames], vec![0.0; max_frames]];
         self.under = [vec![0.0; max_frames], vec![0.0; max_frames]];
-        self.applied.fill(f32::NAN);
+        self.smoothing.prepare(sample_rate, max_frames);
         self.fade.prepare(sample_rate, max_frames);
     }
 
@@ -146,18 +152,11 @@ impl Processor for Insert {
             self.levels.bypassed(left, right);
             return;
         }
-        for (i, (param, applied)) in self
-            .controls
-            .params
-            .iter()
-            .zip(&mut self.applied)
-            .enumerate()
-        {
-            let value = param.get();
-            if value.to_bits() != applied.to_bits() {
-                *applied = value;
-                self.effect.set_param(i, value);
-            }
+        // Back from a full bypass the effect starts afresh: its settings need no glide.
+        let waking = self.fade.waking(bypass);
+        for (i, param) in self.controls.params.iter().enumerate() {
+            self.smoothing
+                .set(self.effect.as_mut(), i, param.get(), waking);
         }
         self.effect.set_tempo(ctx.transport.bpm);
         let frames = b.frames().min(self.key[0].len());
@@ -168,7 +167,7 @@ impl Processor for Insert {
             }
         }
         let (left, right) = b.output_pair(0, 1);
-        if self.fade.waking(bypass) {
+        if waking {
             self.effect.reset();
         }
         self.fade.keep(left, right, bypass);
@@ -184,52 +183,40 @@ impl Processor for Insert {
             left.fill(0.0);
             right.fill(0.0);
         }
-        let notes = match (&mut self.midi, &mut self.layer) {
-            (Some(midi), _) => {
-                let n = if keyed {
-                    left.len().min(frames)
-                } else {
-                    left.len()
-                };
-                Some((midi.collect(ctx.transport, n), n))
-            }
-            (None, Some(layer)) => Some((layer.collect(), left.len())),
-            (None, None) => None,
+        let n = if keyed {
+            left.len().min(frames)
+        } else {
+            left.len()
         };
-        match notes {
-            Some((events, n)) => {
-                let mut cursor = 0;
-                for event in events {
-                    let t = (event.time as usize).min(n);
-                    if t > cursor {
-                        run(
-                            self.effect.as_mut(),
-                            &mut left[cursor..t],
-                            &mut right[cursor..t],
-                            keyed.then(|| (&self.key[0][cursor..t], &self.key[1][cursor..t])),
-                        );
-                        cursor = t;
-                    }
-                    self.effect.midi(event);
-                }
-                if cursor < n {
-                    run(
-                        self.effect.as_mut(),
-                        &mut left[cursor..n],
-                        &mut right[cursor..n],
-                        keyed.then(|| (&self.key[0][cursor..n], &self.key[1][cursor..n])),
-                    );
-                }
+        let events = match (&mut self.midi, &mut self.layer) {
+            (Some(midi), _) => midi.collect(ctx.transport, n),
+            (None, Some(layer)) => layer.collect(),
+            (None, None) => &[],
+        };
+        // While settings move, the block goes through in chunks, each with its own values.
+        let chunk = if self.smoothing.active() { CHUNK } else { n };
+        let mut events = events.iter().peekable();
+        let mut cursor = 0;
+        while cursor < n {
+            while let Some(event) = events.next_if(|e| (e.time as usize).min(n) <= cursor) {
+                self.effect.midi(event);
             }
-            None if keyed => {
-                let n = left.len().min(frames);
-                self.effect.process_keyed(
-                    &mut left[..n],
-                    &mut right[..n],
-                    (&self.key[0][..n], &self.key[1][..n]),
-                );
-            }
-            None => self.effect.process(left, right),
+            let next_event = events.peek().map_or(n, |e| (e.time as usize).min(n));
+            let end = next_event.min(cursor + chunk).min(n);
+            let (l, r) = (&mut left[cursor..end], &mut right[cursor..end]);
+            self.smoothing.advance(self.effect.as_mut(), end - cursor);
+            self.smoothing.keep(l, r);
+            run(
+                self.effect.as_mut(),
+                l,
+                r,
+                keyed.then(|| (&self.key[0][cursor..end], &self.key[1][cursor..end])),
+            );
+            self.smoothing.blend(self.effect.as_mut(), l, r);
+            cursor = end;
+        }
+        for event in events {
+            self.effect.midi(event);
         }
         if layered {
             for (s, u) in left.iter_mut().zip(&self.under[0]) {

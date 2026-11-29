@@ -231,7 +231,7 @@ static PARAMS: [ParamInfo; COUNT] = flatten(
     ],
     [
         param("output", "Output", -30.0, 30.0, 0.0, "dB"),
-        param("solo", "Solo band", 0.0, BANDS as f32, 0.0, ""),
+        param("solo", "Solo band", 0.0, BANDS as f32, 0.0, "").whole(),
     ],
     [
         band_extra!("1"),

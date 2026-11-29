@@ -40,7 +40,7 @@ pub const INFO: EffectInfo = EffectInfo {
         param("hmf_q", "High mid Q", 0.3, 4.0, 0.9, ""),
         param("high_freq", "High", 2000.0, 16000.0, 8000.0, "Hz"),
         param("high_gain", "High gain", -15.0, 15.0, 0.0, "dB"),
-        param("order", "Module order", 0.0, 119.0, 0.0, ""),
+        param("order", "Module order", 0.0, 119.0, 0.0, "").whole(),
         switch("drive", "Drive", 0.0),
         param("drive_amount", "Drive amount", 0.0, 100.0, 30.0, "%"),
         param("output", "Output", -18.0, 18.0, 0.0, "dB"),

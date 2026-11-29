@@ -464,7 +464,7 @@ const EXTRA: [ParamInfo; COUNT - 35] = {
     out[more + 9] = switch("arp", "Arpeggiator", 0.0);
     out[more + 10] = choice("arp_mode", "Arpeggio", &ARP_MODES, 0.0);
     out[more + 11] = choice("arp_note", "Arpeggio rate", &NOTE_NAMES, 2.0);
-    out[more + 12] = param("arp_octaves", "Arpeggio octaves", 1.0, 4.0, 1.0, "octaves");
+    out[more + 12] = param("arp_octaves", "Arpeggio octaves", 1.0, 4.0, 1.0, "octaves").whole();
     out[more + 13] = param("arp_gate", "Arpeggio gate", 10.0, 100.0, 60.0, "%");
     out[more + 14] = switch("arp_hold", "Hold", 0.0);
     out[more + 15] = param("lfo1_depth", "LFO 1 depth", 0.0, 100.0, 100.0, "%");
@@ -503,8 +503,8 @@ const BASE: [ParamInfo; 35] = [
     param("volume", "Volume", -48.0, 6.0, -12.0, "dB"),
     param("bend_range", "Pitch bend range", 1.0, 24.0, 2.0, "st"),
     switch("mpe", "MPE (channel 1 global, 48 st per note)", 0.0),
-    param("osc1_octave", "Osc 1 octave", -3.0, 3.0, 0.0, "oct"),
-    param("osc1_semi", "Osc 1 semitones", -12.0, 12.0, 0.0, "semi"),
+    param("osc1_octave", "Osc 1 octave", -3.0, 3.0, 0.0, "oct").whole(),
+    param("osc1_semi", "Osc 1 semitones", -12.0, 12.0, 0.0, "semi").whole(),
     param("osc1_fine", "Osc 1 fine", -50.0, 50.0, 0.0, "cents"),
     param("osc1_level", "Osc 1 level", 0.0, 100.0, 100.0, "%"),
     param(
@@ -516,8 +516,8 @@ const BASE: [ParamInfo; 35] = [
         "voices",
     ),
     choice("osc2_wave", "Osc 2 wave", &WAVES, 0.0),
-    param("osc2_octave", "Osc 2 octave", -3.0, 3.0, 0.0, "oct"),
-    param("osc2_semi", "Osc 2 semitones", -12.0, 12.0, 0.0, "semi"),
+    param("osc2_octave", "Osc 2 octave", -3.0, 3.0, 0.0, "oct").whole(),
+    param("osc2_semi", "Osc 2 semitones", -12.0, 12.0, 0.0, "semi").whole(),
     param("osc2_fine", "Osc 2 fine", -50.0, 50.0, 0.0, "cents"),
     param("osc2_level", "Osc 2 level", 0.0, 100.0, 0.0, "%"),
     param(

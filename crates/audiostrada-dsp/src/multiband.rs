@@ -127,7 +127,7 @@ const fn params() -> [ParamInfo; COUNT] {
         param("mix", "Mix", 0.0, 100.0, 100.0, "%"),
         param("output", "Output", -24.0, 24.0, 0.0, "dB"),
         param("time", "Time", 25.0, 400.0, 100.0, "%"),
-        param("solo", "Solo", 0.0, 4.0, 0.0, ""),
+        param("solo", "Solo", 0.0, 4.0, 0.0, "").whole(),
     ];
     let bands = [
         band!("1", 20.0, 200.0),

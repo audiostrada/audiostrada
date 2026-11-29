@@ -924,6 +924,7 @@ impl ProjectPlayer {
                     let latency = effect.latency();
                     let (node, controls) = Insert::new(
                         effect,
+                        info.params,
                         &insert_values(insert, info, character, fast),
                         info.meters.len(),
                     );

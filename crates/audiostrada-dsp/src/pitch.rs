@@ -38,11 +38,11 @@ pub mod p {
 const COUNT: usize = 14;
 
 const PARAMS: [ParamInfo; COUNT] = [
-    param("a_semis", "Voice A semitones", -24.0, 24.0, 12.0, "st"),
+    param("a_semis", "Voice A semitones", -24.0, 24.0, 12.0, "st").whole(),
     param("a_cents", "Voice A cents", -50.0, 50.0, 0.0, "ct"),
     param("a_level", "Voice A level", 0.0, 100.0, 100.0, "%"),
     param("a_pan", "Voice A pan", -100.0, 100.0, 0.0, "%"),
-    param("b_semis", "Voice B semitones", -24.0, 24.0, -12.0, "st"),
+    param("b_semis", "Voice B semitones", -24.0, 24.0, -12.0, "st").whole(),
     param("b_cents", "Voice B cents", -50.0, 50.0, 0.0, "ct"),
     param("b_level", "Voice B level", 0.0, 100.0, 0.0, "%"),
     param("b_pan", "Voice B pan", -100.0, 100.0, 0.0, "%"),
