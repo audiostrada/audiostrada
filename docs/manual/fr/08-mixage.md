@@ -212,7 +212,8 @@ Avec plusieurs pistes pas encore préparées, la fenêtre demande d'abord de **V
 pendant qu'elles sont écoutées : l'instrument de chacune trouvé d'après son nom et son son (à
 corriger, ou à choisir quand rien ne le dit), si elle est incluse, son mute et son solo, et s'il
 faut **Regrouper en bus**, avec les bus que cela ferait (allumé sauf si les pistes sont déjà dans
-des bus). **Continuer** mène aux réglages, où tout cela reste modifiable.
+des bus). Les pistes s'entendent telles quelles jusqu'à **Continuer**, qui mène aux réglages, où
+tout cela reste modifiable.
 
 Les réglages ont deux onglets. **Mix** règle toutes les pistes à la fois :
 

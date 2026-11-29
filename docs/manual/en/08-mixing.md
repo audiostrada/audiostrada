@@ -200,8 +200,9 @@ window of its own, which you can move to another screen.
 With several tracks not prepared yet, the window first asks to **Check the tracks** while they are
 listened to: each one's instrument as found from its name and its sound (to correct, or to choose
 when nothing tells it), whether it is included, its mute and solo, and whether to **Group into
-buses**, with the buses it would make (on unless the tracks are already in buses). **Continue**
-leads to the settings, where all of it can still be changed.
+buses**, with the buses it would make (on unless the tracks are already in buses). The tracks are
+heard as they are until **Continue**, which leads to the settings, where all of it can still be
+changed.
 
 The settings have two tabs. **Mix** sets every track at once:
 

@@ -842,6 +842,14 @@ impl PrepareWindow {
         !self.rows.is_empty() && self.rows.iter().all(|r| matches!(r.state, State::Ready(_)))
     }
 
+    /// Continue, as clicked under the check of the tracks.
+    #[cfg(test)]
+    pub fn continue_now(&mut self) {
+        if self.view == View::Check {
+            self.view = View::Overview;
+        }
+    }
+
     #[cfg(test)]
     pub fn apply_now(&mut self, doc: &mut Document) {
         if let Some(mode) = self.mode {
@@ -1661,9 +1669,12 @@ impl PrepareWindow {
         // Another ambience changes the reverbs' rooms: their buses fade out first, so that
         // nothing clicks, and come back once the new settings are heard.
         let playing = doc.player().engine().playing();
+        // The tracks are heard as they are until Continue leaves their check.
+        let hearing = self.view != View::Check;
         if self.fading > 0 {
             self.fading -= 1;
         } else if self.dirty
+            && hearing
             && playing
             && self.after
             && self.heard_ambience.is_some_and(|a| a != self.space().0)
@@ -1671,7 +1682,7 @@ impl PrepareWindow {
             self.fade_out(doc);
             self.fading = 2;
         }
-        if self.fading == 0 && self.dirty && self.preview(doc, mode) {
+        if self.fading == 0 && self.dirty && hearing && self.preview(doc, mode) {
             self.dirty = false;
             self.mix_stale = true;
             self.master_dirty = true;
@@ -4719,6 +4730,10 @@ pub fn run(doc: &mut Document, request: &Request) -> Result<usize, String> {
     let mode = Mode::Both;
     let mut window = PrepareWindow::default();
     window.open(doc, request.tracks.clone(), mode);
+    // Nobody to check the tracks: the proposal is heard, and measured, at once.
+    if window.view == View::Check {
+        window.view = View::Overview;
+    }
     let unit = |v: f32| v.clamp(0.0, 1.0);
     if let Some(v) = request.clean {
         window.clean = Strength(unit(v));

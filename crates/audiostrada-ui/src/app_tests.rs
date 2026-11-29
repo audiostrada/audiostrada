@@ -947,6 +947,38 @@ fn named(doc: &crate::document::Document, names: &[&str]) -> Vec<audiostrada_cor
 }
 
 #[test]
+fn an_express_mix_is_heard_only_once_the_tracks_are_checked() {
+    let mut h = Harness::with_song("express-check");
+    h.frame(Vec::new());
+    let before = {
+        let mut doc = h.app.doc.borrow_mut();
+        let tracks = named(&doc, &["Keys", "Drums"]);
+        doc.set_track_selection(tracks);
+        doc.project().tracks.clone()
+    };
+    h.act(Action::PrepareTracks);
+    wait_prepared(&mut h);
+    assert!(h.app.prepare.ready(), "the tracks are measured");
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    assert_eq!(
+        h.app.doc.borrow().project().tracks,
+        before,
+        "heard as they are while they are checked"
+    );
+    h.app.prepare.continue_now();
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    assert_ne!(
+        h.app.doc.borrow().project().tracks,
+        before,
+        "then as proposed"
+    );
+}
+
+#[test]
 fn an_express_mix_with_everything_at_zero_changes_nothing() {
     let mut h = Harness::with_song("express-zero");
     h.frame(Vec::new());
