@@ -950,12 +950,18 @@ fn named(doc: &crate::document::Document, names: &[&str]) -> Vec<audiostrada_cor
 fn an_express_mix_is_heard_only_once_the_tracks_are_checked() {
     let mut h = Harness::with_song("express-check");
     h.frame(Vec::new());
-    let before = {
-        let mut doc = h.app.doc.borrow_mut();
-        let tracks = named(&doc, &["Keys", "Drums"]);
-        doc.set_track_selection(tracks);
-        doc.project().tracks.clone()
+    let tracks = named(&h.app.doc.borrow(), &["Keys", "Drums"]);
+    // The song's imported tone lands meanwhile: only the tracks prepared are compared.
+    let chosen = |h: &Harness| {
+        let doc = h.app.doc.borrow();
+        let p = doc.project();
+        tracks
+            .iter()
+            .map(|t| p.track(*t).cloned())
+            .collect::<Vec<_>>()
     };
+    h.app.doc.borrow_mut().set_track_selection(tracks.clone());
+    let before = chosen(&h);
     h.act(Action::PrepareTracks);
     wait_prepared(&mut h);
     assert!(h.app.prepare.ready(), "the tracks are measured");
@@ -963,7 +969,7 @@ fn an_express_mix_is_heard_only_once_the_tracks_are_checked() {
         h.frame(Vec::new());
     }
     assert_eq!(
-        h.app.doc.borrow().project().tracks,
+        chosen(&h),
         before,
         "heard as they are while they are checked"
     );
@@ -971,11 +977,7 @@ fn an_express_mix_is_heard_only_once_the_tracks_are_checked() {
     for _ in 0..10 {
         h.frame(Vec::new());
     }
-    assert_ne!(
-        h.app.doc.borrow().project().tracks,
-        before,
-        "then as proposed"
-    );
+    assert_ne!(chosen(&h), before, "then as proposed");
 }
 
 #[test]
