@@ -3,10 +3,10 @@
 
 use audiostrada_dsp::{Effect, ParamInfo};
 
-const RAMP_MS: f32 = 15.0;
+const RAMP_MS: f32 = 10.0;
 const DIP_MS: f32 = 5.0;
 /// Longest stretch processed between two steps of a ramp or of a dip, in samples.
-pub(crate) const CHUNK: usize = 32;
+pub(crate) const CHUNK: usize = 16;
 
 pub(crate) struct Smoothing {
     /// Parameters that change in steps (choices, switches): they wait for a dip.
@@ -32,7 +32,7 @@ impl Smoothing {
             target: vec![f32::NAN; n],
             current: vec![f32::NAN; n],
             step: vec![0.0; n],
-            ramp: 720.0,
+            ramp: 480.0,
             mix: 1.0,
             dip_step: 1.0 / 240.0,
             pending: false,
@@ -248,7 +248,7 @@ mod tests {
         let heard = play(&[(2, [0.0, 0.0])], 8);
         assert!(largest_step(&heard) < 0.05, "{}", largest_step(&heard));
         assert_eq!(heard[511], 1.0);
-        assert_eq!(*heard.last().unwrap(), 0.0, "there after 15 ms");
+        assert_eq!(*heard.last().unwrap(), 0.0, "there after 10 ms");
     }
 
     #[test]
