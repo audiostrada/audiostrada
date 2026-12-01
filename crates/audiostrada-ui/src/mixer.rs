@@ -2985,6 +2985,9 @@ impl MixerView {
             .response
             .on_hover_text(tr("Save and recall the console settings"));
         crate::prepare_window::all_button(&mut left, &doc);
+        if crate::prepare_window::switch_button(&mut left, &doc) {
+            self.requests.push(crate::actions::Action::ToggleExpressMix);
+        }
         let importing = doc.importing();
         if importing > 0 {
             left.spinner();

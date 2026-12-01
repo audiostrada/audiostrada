@@ -6,6 +6,7 @@
 use audiostrada_core::automation::AutomationLane;
 use audiostrada_core::console::{Console, ConsoleModel};
 use audiostrada_core::groups::{self, Link};
+use audiostrada_core::model::ExpressOff;
 use audiostrada_core::prepare::{self as write, Added, Preparation};
 use audiostrada_core::{Insert, Prepared, Project, TrackId, TrackSend};
 use audiostrada_dsp::prepare::{
@@ -258,6 +259,16 @@ pub struct PrepareWindow {
     mix_stale: bool,
     /// The space buses the project had when the window opened.
     spaces_were: Vec<TrackId>,
+    /// The group buses of an earlier Express Mix, not measured again: off with Before.
+    buses_were: Vec<TrackId>,
+    /// The Express Mix was switched off when the window opened, and the tracks it was off on.
+    off_was: (Option<ExpressOff>, Vec<TrackId>),
+    /// The console color before any Express Mix.
+    first_console: (Console, bool),
+    /// Those of them left as they are: changed by hand, or shared with tracks not opened here.
+    spaces_fixed: Vec<TrackId>,
+    /// Their name, effects and record when the window opened.
+    spaces_saved: Vec<(TrackId, String, Vec<Insert>, Option<Prepared>)>,
     /// How far the faders go toward a balanced mix, 0 (as they are) to 1.
     balance: f32,
     /// The proposal heard changes something: only then is room kept on the master.
@@ -350,6 +361,11 @@ impl Default for PrepareWindow {
             mix_peak: None,
             mix_stale: true,
             spaces_were: Vec::new(),
+            buses_were: Vec::new(),
+            off_was: (None, Vec::new()),
+            first_console: (Console::default(), false),
+            spaces_fixed: Vec::new(),
+            spaces_saved: Vec::new(),
             balance: 0.0,
             changes: false,
             after: true,
@@ -637,13 +653,16 @@ fn saved(t: &audiostrada_core::Track) -> Saved {
 
 /// Puts a track back as it was when the window opened.
 fn put_back(p: &mut Project, row: &Row) {
+    // A bus removed since must not come back as a send to nothing.
+    let mut sends = row.saved.sends.clone();
+    sends.retain(|s| p.track(s.target).is_some());
     if let Some(t) = p.track_mut(row.track) {
         t.inserts = row.saved.inserts.clone();
         t.automation = row.saved.automation.clone();
         t.prepared = row.saved.prepared.clone();
         t.pan = row.saved.pan;
         t.console = row.saved.console;
-        t.sends = row.saved.sends.clone();
+        t.sends = sends;
         t.trim_db = row.saved.trim;
         t.gain_db = row.saved.gain;
     }
@@ -662,7 +681,7 @@ fn space_kind(space: Space) -> &'static str {
 /// Writes the preparations, each with its sends (dB) to the bus of its instrument's space in
 /// the ambience (made if needed with the effect the ambience, its size, the style and the
 /// tempo call for) and to the echo, and the project's console color. The space buses of
-/// `kept` were there before: their effects stay as they are.
+/// `kept` stay as they are.
 fn write_all(
     p: &mut Project,
     plan: &[Planned],
@@ -681,26 +700,14 @@ fn write_all(
         let settings = space.settings(ambience, size, flavor, bpm);
         let name = tr(space.name(ambience));
         let bus = write::ensure_space_bus(p, space_kind(space), name, (space.effect(), &settings));
-        // Made here: it follows the ambience and the style chosen meanwhile.
+        // It follows the ambience and the style chosen, its name too unless it was renamed.
         if !kept.contains(&bus) {
-            let insert = p.track_mut(bus).and_then(|t| {
+            if let Some(t) = p.track_mut(bus)
+                && Ambience::ALL.iter().any(|a| t.name == tr(space.name(*a)))
+            {
                 t.name = name.to_owned();
-                t.inserts
-                    .iter()
-                    .find(|i| i.effect == space.effect())
-                    .map(|i| i.id)
-            });
-            if let Some(insert) = insert {
-                for (param, value) in settings {
-                    audiostrada_core::routing::set_insert_param(
-                        p,
-                        audiostrada_core::routing::Channel::Track(bus),
-                        insert,
-                        param,
-                        value,
-                    );
-                }
             }
+            write::set_space(p, bus, space.effect(), &settings);
         }
         bus
     };
@@ -711,7 +718,6 @@ fn write_all(
         prep.echo = echo.map(|db| (bus_of(p, Space::Echo), db));
         write::prepare(p, *track, &prep);
     }
-    write::tidy_space(p);
 }
 
 /// Makes the buses of `groups`; their keys and ids.
@@ -766,7 +772,7 @@ fn unmake(p: &mut Project, made: &[(&'static str, TrackId)], rows: &[Row], struc
 }
 
 /// The key of [`Kept`] in `Project::extensions`.
-const SETTINGS: &str = "express_mix";
+use write::SETTINGS;
 
 /// The window's settings last applied, saved with the project to open with them again.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -784,6 +790,11 @@ struct Kept {
     balance: f32,
     #[serde(default = "yes")]
     room: bool,
+    /// The console color it set, and the one there was before.
+    #[serde(default)]
+    console: Option<Console>,
+    #[serde(default)]
+    first_console: Option<(Console, bool)>,
 }
 
 fn yes() -> bool {
@@ -809,6 +820,8 @@ impl PrepareWindow {
             intensity: self.flavor.amount,
             balance: self.balance,
             room: self.headroom,
+            console: None,
+            first_console: None,
         }
     }
 
@@ -840,6 +853,18 @@ impl PrepareWindow {
     #[cfg(test)]
     pub fn ready(&self) -> bool {
         !self.rows.is_empty() && self.rows.iter().all(|r| matches!(r.state, State::Ready(_)))
+    }
+
+    /// Before or After, as clicked.
+    #[cfg(test)]
+    pub fn hear(&mut self, after: bool) {
+        self.after = after;
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub fn cancel_now(&mut self, doc: &mut Document) {
+        self.cancel(doc);
     }
 
     /// Continue, as clicked under the check of the tracks.
@@ -886,6 +911,7 @@ impl PrepareWindow {
             project.master.headroom.clone(),
         );
         self.project_console = (project.console, project.console_off);
+        self.first_console = self.project_console;
         self.balance = 0.0;
         // Buses, when nothing is grouped yet.
         let flat = |t: &TrackId| project.track(*t).is_none_or(|t| t.parent.is_none());
@@ -917,6 +943,12 @@ impl PrepareWindow {
             .and_then(|v| serde_json::from_value::<Kept>(v.clone()).ok())
         {
             self.take(&kept);
+            // Unless another color was chosen by hand since.
+            if let Some(first) = kept.first_console
+                && kept.console == Some(self.project_console.0)
+            {
+                self.first_console = first;
+            }
         }
         // One track: nothing that belongs to the whole mix.
         if tracks.len() == 1 {
@@ -998,6 +1030,46 @@ impl PrepareWindow {
                     hands,
                 })
             })
+            .collect();
+        let project = doc.project();
+        let off = project.express_off.clone().filter(|_| !self.single());
+        let off_on = project.tracks.iter().filter(|t| {
+            t.prepared.as_ref().is_some_and(|p| p.bypassed.is_some())
+                && off.as_ref().is_some_and(|o| !o.already.contains(&t.id))
+        });
+        let off_on = off_on.map(|t| t.id).collect();
+        self.off_was = (off, off_on);
+        self.buses_were.clear();
+        if !self.single() {
+            for row in &self.rows {
+                let mut up = project.track(row.track).and_then(|t| t.parent);
+                while let Some(t) = up.and_then(|id| project.track(id)) {
+                    let on = t.prepared.as_ref().is_some_and(|p| p.bypassed.is_none());
+                    let listed = self.rows.iter().any(|r| r.track == t.id);
+                    if on && !listed && !self.buses_were.contains(&t.id) {
+                        self.buses_were.push(t.id);
+                    }
+                    up = t.parent;
+                }
+            }
+        }
+        let shared = |bus: TrackId| {
+            project.tracks.iter().any(|t| {
+                t.sends.iter().any(|s| s.target == bus)
+                    && !self.rows.iter().any(|r| r.track == t.id)
+            })
+        };
+        self.spaces_fixed = self
+            .spaces_were
+            .iter()
+            .copied()
+            .filter(|bus| self.single() || shared(*bus) || write::space_by_hand(project, *bus))
+            .collect();
+        self.spaces_saved = self
+            .spaces_were
+            .iter()
+            .filter_map(|bus| project.track(*bus))
+            .map(|t| (t.id, t.name.clone(), t.inserts.clone(), t.prepared.clone()))
             .collect();
     }
 
@@ -1222,7 +1294,7 @@ impl PrepareWindow {
     fn console(&self) -> Console {
         match self.flavor.character.console() {
             _ if self.single() => self.project_console.0,
-            0 => self.project_console.0,
+            0 => self.first_console.0,
             k => Console {
                 model: ConsoleModel::ALL[k.min(ConsoleModel::ALL.len() - 1)],
                 amount: (self.flavor.amount.clamp(0.0, 1.0) * 50.0).round(),
@@ -1242,6 +1314,8 @@ impl PrepareWindow {
         let spaces_were = self.spaces_were.clone();
         let (console, off) = self.project_console;
         let (made, rows, structure) = (&self.made, &self.rows, &self.structure);
+        let (spaces_saved, buses_were) = (&self.spaces_saved, &self.buses_were);
+        let (switched, off_on) = &self.off_was;
         let master = self.master_saved.clone();
         self.heard_room = None;
         doc.history_mut().modify_unrecorded(|p| {
@@ -1251,6 +1325,22 @@ impl PrepareWindow {
             unmake(p, made, rows, structure);
             for row in rows.iter().filter(|r| r.group.is_none()) {
                 put_back(p, row);
+            }
+            for bus in buses_were {
+                write::set_bypassed(p, *bus, false);
+            }
+            if switched.is_some() {
+                p.express_off.clone_from(switched);
+                for t in off_on {
+                    write::set_bypassed(p, *t, true);
+                }
+            }
+            for (bus, name, inserts, prepared) in spaces_saved {
+                if let Some(t) = p.track_mut(*bus) {
+                    t.name.clone_from(name);
+                    t.inserts.clone_from(inserts);
+                    t.prepared.clone_from(prepared);
+                }
             }
             // The space buses made here go once nothing sends to them any more.
             for bus in write::space_buses(p) {
@@ -1265,6 +1355,25 @@ impl PrepareWindow {
         });
         self.made.clear();
         self.made_for.clear();
+    }
+
+    /// Before: what an earlier Express Mix applied is heard off too, the hand's changes kept.
+    fn take_off(&mut self, doc: &mut Document) {
+        let single = self.single();
+        let (rows, buses_were) = (&self.rows, &self.buses_were);
+        let (console, off) = self.first_console;
+        doc.history_mut().modify_unrecorded(|p| {
+            let tracks = rows.iter().filter(|r| r.group.is_none()).map(|r| r.track);
+            for t in tracks.chain(buses_were.iter().copied()) {
+                write::set_bypassed(p, t, true);
+            }
+            if !single {
+                (p.console, p.console_off) = (console, off);
+                if p.express_off.is_none() {
+                    write::master_headroom(p, None);
+                }
+            }
+        });
     }
 
     /// The console color a track gets of its own, if any.
@@ -1389,14 +1498,8 @@ impl PrepareWindow {
             let tracks: Vec<(Instrument, &str)> = kept
                 .iter()
                 .map(|(row, r)| {
-                    let centered = row
-                        .saved
-                        .prepared
-                        .as_ref()
-                        .and_then(|p| p.pan)
-                        .unwrap_or(row.saved.pan)
-                        .abs()
-                        < 0.005;
+                    let centered =
+                        write::first_pan(row.saved.pan, row.saved.prepared.as_ref()).abs() < 0.005;
                     // Panned by hand, or a bus: left alone.
                     let instrument = if centered && row.bus.is_none() {
                         r.instrument
@@ -1421,7 +1524,7 @@ impl PrepareWindow {
                         r.instrument,
                         report.integrated?,
                         report.sample_peak,
-                        row.saved.gain,
+                        write::first_gain(row.saved.gain, row.saved.prepared.as_ref()),
                     ))
                 })
                 .collect();
@@ -1433,7 +1536,8 @@ impl PrepareWindow {
                         .then(|| set.next())
                         .flatten()
                         .map(|to| {
-                            let from = row.saved.gain;
+                            let from =
+                                write::first_gain(row.saved.gain, row.saved.prepared.as_ref());
                             ((from + (to - from) * k) * 10.0).round() / 10.0
                         })
                 })
@@ -1500,6 +1604,7 @@ impl PrepareWindow {
         }
         if !self.after {
             self.restore(doc);
+            self.take_off(doc);
             return true;
         }
         let groups = self.groups();
@@ -1508,7 +1613,11 @@ impl PrepareWindow {
         let plan = self.plan(doc, mode);
         let console = self.written_console(mode);
         let (rows, structure) = (&self.rows, &self.structure);
-        let (flavor, spaces_were, space) = (self.flavor, self.spaces_were.clone(), self.space());
+        let (flavor, space) = (self.flavor, self.space());
+        let (spaces_were, fixed) = (self.spaces_were.clone(), self.spaces_fixed.clone());
+        let buses_were = self.buses_were.clone();
+        let (off, off_on) = &self.off_was;
+        let first_console = (mode.brings_out() && !self.single()).then_some(self.first_console);
         let mut made = self.made.clone();
         doc.history_mut().modify_unrecorded(|p| {
             if rebuild {
@@ -1531,7 +1640,22 @@ impl PrepareWindow {
                     (*track, prep, *send)
                 })
                 .collect();
-            write_all(p, &plan, (flavor, space), &spaces_were, console);
+            // Applying switches the Express Mix back on.
+            if off.is_some() {
+                write::switch(p, true);
+                for t in off_on {
+                    write::set_bypassed(p, *t, false);
+                }
+            }
+            for bus in &buses_were {
+                write::set_bypassed(p, *bus, false);
+            }
+            if let Some((console, off)) = first_console {
+                (p.console, p.console_off) = (console, off);
+            }
+            write_all(p, &plan, (flavor, space), &fixed, console);
+            // Those that were there stay until Apply: the tracks' sends go back to them.
+            write::tidy_space_but(p, &spaces_were);
         });
         self.changes = !plan.is_empty();
         for row in &mut self.rows {
@@ -1559,10 +1683,19 @@ impl PrepareWindow {
             .iter()
             .filter_map(|r| r.group.map(|g| (r.track, g)))
             .collect();
-        let kept = (!self.single()).then(|| self.kept());
-        let (flavor, spaces_were, space) = (self.flavor, self.spaces_were.clone(), self.space());
+        let first_console = (mode.brings_out() && !self.single()).then_some(self.first_console);
+        let kept = (!self.single()).then(|| Kept {
+            console,
+            first_console: console.map(|_| self.first_console),
+            ..self.kept()
+        });
+        let (flavor, fixed, space) = (self.flavor, self.spaces_fixed.clone(), self.space());
         self.restore(doc);
+        let off = self.off_was.0.is_some();
         doc.history_mut().edit(tr("Express Mix"), |p| {
+            if off {
+                write::switch(p, true);
+            }
             let made = make(p, &groups, &instruments);
             // The buses made again have new ids.
             let plan: Vec<_> = plan
@@ -1576,7 +1709,11 @@ impl PrepareWindow {
                     },
                 )
                 .collect();
-            write_all(p, &plan, (flavor, space), &spaces_were, console);
+            if let Some((console, off)) = first_console {
+                (p.console, p.console_off) = (console, off);
+            }
+            write_all(p, &plan, (flavor, space), &fixed, console);
+            write::tidy_space(p);
             if let Some(kept) = &kept {
                 write::master_headroom(p, lowered);
                 if let Ok(value) = serde_json::to_value(kept) {
@@ -1735,6 +1872,27 @@ impl PrepareWindow {
                 }
             }
         });
+    }
+
+    /// Switches the whole Express Mix off or back on, in one undo step; with the window open,
+    /// Before and After are what is compared.
+    pub fn switch(&mut self, doc: &mut Document) {
+        if self.mode.is_some() {
+            self.after = !self.after;
+            self.dirty = true;
+            return;
+        }
+        if !write::any(doc.project()) {
+            doc.notify(tr("No Express Mix in this project yet").to_owned());
+            return;
+        }
+        let on = doc.project().express_off.is_some();
+        let label = if on {
+            tr("Switch the Express Mix back on")
+        } else {
+            tr("Switch the Express Mix off")
+        };
+        doc.history_mut().edit(label, |p| write::switch(p, on));
     }
 
     /// Shows the window, a window of its own that goes to any screen; true when it asks to
@@ -2665,6 +2823,14 @@ impl PrepareWindow {
                 self.after = after;
                 self.dirty = true;
             }
+        }
+        if self.off_was.0.is_some() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(tr("Off: Apply switches it back on"))
+                    .small()
+                    .weak(),
+            );
         }
         if let (Tab::Tracks, View::Track(k)) = (self.tab, self.view)
             && let Some(row) = self.rows.get(k)
@@ -4704,6 +4870,36 @@ pub fn all_button(ui: &mut Ui, doc: &Document) {
     {
         request(ui.ctx(), &every_track(doc), Mode::Both);
     }
+}
+
+/// The mixer's switch of the whole Express Mix, lit while it is off; true when clicked.
+pub fn switch_button(ui: &mut Ui, doc: &Document) -> bool {
+    if !write::any(doc.project()) {
+        return false;
+    }
+    let p = theme::current(ui);
+    let off = doc.project().express_off.is_some();
+    let side = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let fill = if off {
+        theme::MUTE
+    } else if response.hovered() {
+        p.hover
+    } else {
+        p.surface
+    };
+    let ink = if off { theme::text_on(fill) } else { p.text };
+    ui.painter().rect_filled(rect, radius(&p), fill);
+    paint_power(ui.painter(), rect.center(), 5.0, ink);
+    let hint = if off {
+        tr("The Express Mix is off: click to switch it back on")
+    } else {
+        tr("Switches the whole Express Mix off, to hear and export the song without it")
+    };
+    response
+        .on_hover_text(hint)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// An Express Mix asked without its window: what is given replaces the settings last applied.

@@ -5,13 +5,18 @@
 
 use crate::automation::{self, AutomationPoint, AutomationTarget};
 use crate::console::Console;
-use crate::model::{Bypassed, Headroom, InsertId, Prepared, Project, TrackId, TrackKind};
+use crate::model::{
+    Bypassed, ExpressOff, Headroom, InsertId, Prepared, Project, TrackId, TrackKind,
+};
 use crate::routing::{self, Channel};
 
 /// The `instrument` marking a space bus the preparation made: the hall, the first there was.
 pub const SPACE: &str = "space";
 /// The space buses a mix can have: a room, a plate, the hall and the echo.
 pub const SPACES: [&str; 4] = ["space_room", "space_plate", SPACE, "space_echo"];
+
+/// The key in `Project::extensions` of the settings last applied.
+pub const SETTINGS: &str = "express_mix";
 
 /// `instrument` marks a space bus.
 pub fn is_space(instrument: &str) -> bool {
@@ -110,13 +115,55 @@ pub fn ensure_space_bus(
     bus
 }
 
+/// Sets a space bus's effect and keeps what was written, to tell later what the hand changed.
+pub fn set_space(project: &mut Project, bus: TrackId, effect: &str, settings: &[(&str, f32)]) {
+    let Some(insert) = project
+        .track(bus)
+        .and_then(|t| t.inserts.iter().find(|i| i.effect == effect))
+        .map(|i| i.id)
+    else {
+        return;
+    };
+    for (param, value) in settings {
+        routing::set_insert_param(project, Channel::Track(bus), insert, param, *value);
+    }
+    if let Some(p) = project.track_mut(bus).and_then(|t| t.prepared.as_mut()) {
+        p.strip = settings
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), *v))
+            .collect();
+    }
+}
+
+/// The space bus's effect was changed by hand since, or nothing tells (made before 0.4).
+pub fn space_by_hand(project: &Project, bus: TrackId) -> bool {
+    let Some(t) = project.track(bus) else {
+        return true;
+    };
+    let wrote = t.prepared.as_ref().map_or(&[][..], |p| &p.strip);
+    let same = |i: &crate::model::Insert| {
+        wrote.iter().all(|(k, v)| {
+            i.params
+                .get(k.as_str())
+                .is_some_and(|now| (now - v).abs() < 1e-3)
+        })
+    };
+    wrote.is_empty() || t.inserts.len() != 1 || !same(&t.inserts[0])
+}
+
 /// Removes the space buses nothing sends to any more.
 pub fn tidy_space(project: &mut Project) {
+    tidy_space_but(project, &[]);
+}
+
+/// The same, but for the buses of `kept`: those a preview must be able to send to again.
+pub fn tidy_space_but(project: &mut Project, kept: &[TrackId]) {
     for bus in space_buses(project) {
-        if !project
-            .tracks
-            .iter()
-            .any(|t| t.sends.iter().any(|s| s.target == bus))
+        if !kept.contains(&bus)
+            && !project
+                .tracks
+                .iter()
+                .any(|t| t.sends.iter().any(|s| s.target == bus))
         {
             project.remove_track(bus);
         }
@@ -239,6 +286,26 @@ pub fn hands(inserts: &[crate::model::Insert], prepared: Option<&Prepared>) -> V
         .collect()
 }
 
+/// Changed by hand since it was written (`wrote`); unknown before this was kept.
+fn moved(wrote: Option<f32>, now: f32) -> bool {
+    wrote.is_some_and(|w| (w - now).abs() > 1e-3)
+}
+
+/// The fader a track would have without its preparation: the first one, unless the hand moved
+/// it since or the preparation is already off.
+pub fn first_gain(gain_db: f32, done: Option<&Prepared>) -> f32 {
+    done.filter(|d| d.bypassed.is_none() && !moved(d.wrote_gain, gain_db))
+        .and_then(|d| d.gain)
+        .unwrap_or(gain_db)
+}
+
+/// The same for its pan.
+pub fn first_pan(pan: f32, done: Option<&Prepared>) -> f32 {
+    done.filter(|d| d.bypassed.is_none() && !moved(d.wrote_pan, pan))
+        .and_then(|d| d.pan)
+        .unwrap_or(pan)
+}
+
 fn reset(clean: bool) -> &'static [(&'static str, f32)] {
     if clean {
         &[("filters", 0.0), ("gate", 0.0)]
@@ -319,18 +386,14 @@ fn take_back(
         let Some(t) = project.track_mut(track) else {
             continue;
         };
-        if let Some(pan) = done.pan {
-            t.pan = pan;
-        }
+        t.pan = first_pan(t.pan, Some(&done));
         if done.space {
             t.sends.retain(|s| !buses.contains(&s.target));
         }
         if done.console_set && console {
             t.console = done.console;
         }
-        if let Some(gain) = done.gain {
-            t.gain_db = gain;
-        }
+        t.gain_db = first_gain(t.gain_db, Some(&done));
     }
     if let Some(s) = strip_mut(project, track) {
         s.gain_db -= done.strip_gain;
@@ -488,6 +551,7 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
     set_bypassed(project, track, false);
     let done = project.track(track)?.prepared.clone().unwrap_or_default();
     let done_trim = done.trim;
+    let fader = project.track(track)?.gain_db;
     let cleaning: Vec<&Added> = p.inserts.iter().filter(|a| !a.out).collect();
     let out: Vec<&Added> = p.inserts.iter().filter(|a| a.out).collect();
     // The same effects as last time stay in place, only their settings change: nothing is
@@ -637,7 +701,8 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
     let trim = p.trim.map(|_| first_trim);
     // The balance: the fader it had first is kept the same way (`take_back` gave it back).
     let gain = p.gain.map(|to| {
-        let first = done.gain.unwrap_or(t.gain_db);
+        let hand = moved(done.wrote_gain, fader);
+        let first = done.gain.filter(|_| !hand).unwrap_or(t.gain_db);
         t.gain_db = to.clamp(-60.0, 12.0);
         first
     });
@@ -656,6 +721,9 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
         gain,
         hands: p.hands.clone(),
         strip: wrote,
+        wrote_pan: pan.map(|_| t.pan),
+        wrote_gain: gain.map(|_| t.gain_db),
+        wrote_trim: trim.map(|_| t.trim_db),
         bypassed: None,
     });
     Some(())
@@ -683,6 +751,13 @@ pub fn unprepare(project: &mut Project, track: TrackId) {
         if let Some(prepared) = &mut t.prepared {
             prepared.trim = None;
         }
+    }
+    // Nothing left to switch back on.
+    if !any(project)
+        && let Some(off) = project.express_off.take()
+        && off.room
+    {
+        master_headroom(project, None);
     }
 }
 
@@ -797,6 +872,11 @@ pub fn set_bypassed(project: &mut Project, track: TrackId, on: bool) {
     let strip = routing::strip(project, channel).map(|s| (s.id, s.params.clone()));
     let ride = ride_target(project, track);
     let buses = space_buses(project);
+    // What the hand changed since stays.
+    let hand: Vec<&str> = project
+        .track(track)
+        .map(|t| hands(&t.inserts, t.prepared.as_ref()))
+        .unwrap_or_default();
     let added: Vec<InsertId> = done
         .inserts
         .iter()
@@ -815,7 +895,7 @@ pub fn set_bypassed(project: &mut Project, track: TrackId, on: bool) {
             }
             for m in modules {
                 let value = params.get(m).copied().unwrap_or(0.0);
-                if value != 0.0 && !done.hands.iter().any(|h| h == m) {
+                if value != 0.0 && !hand.contains(&m) {
                     b.switches.push((m.to_owned(), value));
                     routing::set_insert_param(project, channel, *id, m, 0.0);
                 }
@@ -855,10 +935,13 @@ pub fn set_bypassed(project: &mut Project, track: TrackId, on: bool) {
         {
             send.mute = true;
             b.send = true;
+            b.sends.push(send.target);
         }
         if let Some(pan) = done.pan {
             b.pan = t.pan;
-            t.pan = pan;
+            if !moved(done.wrote_pan, t.pan) {
+                t.pan = pan;
+            }
         }
         if done.console_set {
             b.console = t.console;
@@ -866,9 +949,13 @@ pub fn set_bypassed(project: &mut Project, track: TrackId, on: bool) {
         }
         if let Some(trim) = done.trim {
             b.trim = t.trim_db;
-            t.trim_db = trim;
+            if !moved(done.wrote_trim, t.trim_db) {
+                t.trim_db = trim;
+            }
         }
-        if let Some(gain) = done.gain {
+        if let Some(gain) = done.gain
+            && !moved(done.wrote_gain, t.gain_db)
+        {
             b.gain = Some(t.gain_db);
             t.gain_db = gain;
         }
@@ -902,26 +989,155 @@ pub fn set_bypassed(project: &mut Project, track: TrackId, on: bool) {
             lane.enabled = true;
         }
         if b.send {
-            for send in t.sends.iter_mut().filter(|s| buses.contains(&s.target)) {
+            for send in t.sends.iter_mut().filter(|s| {
+                buses.contains(&s.target) && (b.sends.is_empty() || b.sends.contains(&s.target))
+            }) {
                 send.mute = false;
             }
         }
-        if done.pan.is_some() {
-            t.pan = b.pan;
+        // What the hand moved meanwhile stays, and counts as moved from now on.
+        let (mut wrote_pan, mut wrote_trim, mut wrote_gain) =
+            (done.wrote_pan, done.wrote_trim, done.wrote_gain);
+        if let Some(pan) = done.pan {
+            back(&mut t.pan, pan, b.pan, &mut wrote_pan);
         }
-        if done.console_set {
+        if done.console_set && t.console == done.console {
             t.console = b.console;
         }
-        if done.trim.is_some() {
-            t.trim_db = b.trim;
+        if let Some(trim) = done.trim {
+            back(&mut t.trim_db, trim, b.trim, &mut wrote_trim);
         }
-        if let (Some(_), Some(gain)) = (done.gain, b.gain) {
-            t.gain_db = gain;
+        if let (Some(first), Some(gain)) = (done.gain, b.gain) {
+            back(&mut t.gain_db, first, gain, &mut wrote_gain);
         }
         if let Some(prepared) = &mut t.prepared {
             prepared.bypassed = None;
+            prepared.wrote_pan = wrote_pan;
+            prepared.wrote_trim = wrote_trim;
+            prepared.wrote_gain = wrote_gain;
         }
     }
+}
+
+/// Puts back `kept`, the value bypassing replaced with `first`, unless the hand changed it
+/// since; `wrote` is the value the preparation wrote.
+fn back(now: &mut f32, first: f32, kept: f32, wrote: &mut Option<f32>) {
+    if moved(*wrote, kept) {
+        return;
+    }
+    if moved(Some(first), *now) {
+        wrote.get_or_insert(kept);
+    } else {
+        *now = kept;
+    }
+}
+
+/// The track has an Express Mix of its own (not a space bus).
+fn mixed(t: &crate::model::Track) -> bool {
+    t.prepared
+        .as_ref()
+        .is_some_and(|p| (p.cleaned || p.brought_out) && !is_space(&p.instrument))
+}
+
+/// There is an Express Mix to switch on or off.
+pub fn any(project: &Project) -> bool {
+    project.tracks.iter().any(|t| mixed(t))
+}
+
+/// The console color the Express Mix set that is still there, with the one there was before.
+fn first_console(project: &Project) -> Option<(Console, bool)> {
+    let kept = project.extensions.get(SETTINGS)?;
+    let read = |k: &str| kept.get(k).filter(|v| !v.is_null()).cloned();
+    let set: Console = serde_json::from_value(read("console")?).ok()?;
+    let first = serde_json::from_value(read("first_console")?).ok()?;
+    (set == project.console).then_some(first)
+}
+
+/// Takes the room kept on the master off without removing it, or puts it back; true when it
+/// did. The loudness given back for it follows.
+fn switch_room(project: &mut Project, on: bool) -> bool {
+    let channel = Channel::Master;
+    let Some(mut h) = project.master.headroom.clone() else {
+        return false;
+    };
+    let find = |id: InsertId| project.master.inserts.iter().find(|i| i.id == id);
+    let Some(trim) = find(h.trim).filter(|i| i.bypass == on) else {
+        return false;
+    };
+    let db = -trim.params.get("gain").copied().unwrap_or(0.0);
+    let raised = h.makeup.and_then(find).cloned();
+    routing::set_bypass(project, channel, h.trim, !on);
+    let Some(insert) = raised else {
+        return true;
+    };
+    match (h.makeup_gain, makeup_param(&insert.effect)) {
+        (Some(own), Some((param, min, max, default))) => {
+            let now = insert.params.get(param).copied().unwrap_or(default);
+            let value = if on {
+                h.makeup_gain = Some(now);
+                now + db
+            } else if moved(Some((own + db).clamp(min, max)), now) {
+                now - db
+            } else {
+                own
+            };
+            let value = value.clamp(min, max);
+            routing::set_insert_param(project, channel, insert.id, param, value);
+            project.master.headroom = Some(h);
+        }
+        _ => routing::set_bypass(project, channel, insert.id, !on),
+    }
+    true
+}
+
+/// Switches the whole Express Mix off, or back on: every track's and group bus's, the
+/// project's console color and the room on the master. What the hand changed stays, as do
+/// the routing and the tracks bypassed one by one before.
+pub fn switch(project: &mut Project, on: bool) {
+    let tracks: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .filter(|t| mixed(t))
+        .map(|t| t.id)
+        .collect();
+    if on {
+        let Some(off) = project.express_off.take() else {
+            return;
+        };
+        for t in tracks.into_iter().filter(|t| !off.already.contains(t)) {
+            set_bypassed(project, t, false);
+        }
+        if let Some([set, put]) = off.console
+            && (project.console, project.console_off) == put
+        {
+            (project.console, project.console_off) = set;
+        }
+        if off.room {
+            switch_room(project, true);
+        }
+        return;
+    }
+    if project.express_off.is_some() || tracks.is_empty() {
+        return;
+    }
+    let mut off = ExpressOff::default();
+    for t in tracks {
+        let bypassed = project
+            .track(t)
+            .and_then(|t| t.prepared.as_ref())
+            .is_some_and(|p| p.bypassed.is_some());
+        if bypassed {
+            off.already.push(t);
+        } else {
+            set_bypassed(project, t, true);
+        }
+    }
+    if let Some(first) = first_console(project) {
+        off.console = Some([(project.console, project.console_off), first]);
+        (project.console, project.console_off) = first;
+    }
+    off.room = switch_room(project, false);
+    project.express_off = Some(off);
 }
 
 #[cfg(test)]
@@ -1251,6 +1467,114 @@ mod tests {
         unprepare(&mut p, t);
         let strip = routing::strip(&p, Channel::Track(t)).unwrap();
         assert_eq!((strip.params["filters"], strip.params["hpf"]), (1.0, 140.0));
+    }
+
+    #[test]
+    fn a_fader_moved_by_hand_after_the_balance_stays_when_it_is_bypassed_or_removed() {
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("Keys");
+        let placed = Preparation {
+            instrument: "keys".into(),
+            bring_out: true,
+            gain: Some(-6.5),
+            pan: Some(0.4),
+            ..Default::default()
+        };
+        prepare(&mut p, t, &placed).unwrap();
+        p.track_mut(t).unwrap().gain_db = -4.0;
+        for on in [true, false] {
+            set_bypassed(&mut p, t, on);
+            let track = p.track(t).unwrap();
+            assert_eq!(track.gain_db, -4.0, "the hand's fader");
+            assert_eq!(track.pan, if on { 0.0 } else { 0.4 });
+        }
+        unprepare(&mut p, t);
+        let track = p.track(t).unwrap();
+        assert_eq!((track.gain_db, track.pan), (-4.0, 0.0));
+    }
+
+    /// Keys and drums mixed, the drums bypassed on their own, a console color and room on the
+    /// master, where a limiter gives it back.
+    fn whole() -> (Project, TrackId, TrackId, InsertId) {
+        let mut p = Project::new("t", 48_000);
+        let limiter = routing::add_insert(&mut p, Channel::Master, "limiter", Default::default());
+        let placed = Preparation {
+            instrument: "keys".into(),
+            bring_out: true,
+            gain: Some(-6.5),
+            pan: Some(0.4),
+            ..Default::default()
+        };
+        let (keys, drums) = (p.add_track("Keys"), p.add_track("Drums"));
+        prepare(&mut p, keys, &placed).unwrap();
+        prepare(&mut p, drums, &placed).unwrap();
+        set_bypassed(&mut p, drums, true);
+        p.console.amount = 25.0;
+        p.extensions.insert(
+            SETTINGS.to_owned(),
+            serde_json::json!({
+                "console": p.console,
+                "first_console": (Console { amount: 10.0, ..p.console }, true),
+            }),
+        );
+        master_headroom(&mut p, Some(5.0));
+        (p, keys, drums, limiter.unwrap())
+    }
+
+    fn limiter_input(p: &Project, limiter: InsertId) -> f32 {
+        let found = p.master.inserts.iter().find(|i| i.id == limiter).unwrap();
+        found.params.get("input").copied().unwrap_or(0.0)
+    }
+
+    #[test]
+    fn the_whole_express_mix_switches_off_and_back_on() {
+        let (mut p, keys, drums, limiter) = whole();
+        let on = p.clone();
+        switch(&mut p, false);
+        assert_eq!(p.track(keys).unwrap().gain_db, 0.0);
+        assert_eq!((p.console.amount, p.console_off), (10.0, true));
+        assert_eq!(limiter_input(&p, limiter), 0.0);
+        let trim = p.master.headroom.as_ref().unwrap().trim;
+        let room = p.master.inserts.iter().find(|i| i.id == trim).unwrap();
+        assert!(room.bypass);
+        let saved: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(saved.express_off, p.express_off, "kept with the project");
+        let off = p.clone();
+        switch(&mut p, false);
+        assert_eq!(p, off, "off already");
+        switch(&mut p, true);
+        assert_eq!(p, on);
+        let drums = p.track(drums).unwrap().prepared.as_ref().unwrap();
+        assert!(drums.bypassed.is_some(), "bypassed on its own before");
+    }
+
+    #[test]
+    fn what_the_hand_moves_while_the_express_mix_is_off_stays() {
+        let (mut p, keys, _, limiter) = whole();
+        switch(&mut p, false);
+        p.track_mut(keys).unwrap().gain_db = -2.0;
+        p.console.amount = 40.0;
+        routing::set_insert_param(&mut p, Channel::Master, limiter, "input", 1.0);
+        switch(&mut p, true);
+        let track = p.track(keys).unwrap();
+        assert_eq!((track.gain_db, track.pan), (-2.0, 0.4));
+        assert_eq!(p.console.amount, 40.0);
+        assert_eq!(limiter_input(&p, limiter), 6.0, "from its new setting");
+        switch(&mut p, false);
+        assert_eq!(p.track(keys).unwrap().gain_db, -2.0, "still the hand's");
+        assert_eq!(limiter_input(&p, limiter), 1.0);
+    }
+
+    #[test]
+    fn removing_an_express_mix_switched_off_leaves_nothing_to_switch() {
+        let (mut p, keys, drums, limiter) = whole();
+        switch(&mut p, false);
+        unprepare(&mut p, keys);
+        assert!(p.express_off.is_some(), "the drums still have theirs");
+        unprepare(&mut p, drums);
+        assert!(p.express_off.is_none() && p.master.headroom.is_none());
+        assert_eq!(p.master.inserts.len(), 1, "the limiter alone");
+        assert_eq!(limiter_input(&p, limiter), 0.0);
     }
 
     #[test]

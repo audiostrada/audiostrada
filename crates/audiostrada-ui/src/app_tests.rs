@@ -1045,6 +1045,183 @@ fn an_express_mix_balances_the_faders_and_gives_each_instrument_its_space() {
 }
 
 #[test]
+fn an_express_mix_in_another_ambience_leaves_no_send_to_a_missing_bus() {
+    use audiostrada_core::prepare::space_buses;
+    let mut h = Harness::with_song("express-ambience");
+    h.frame(Vec::new());
+    let mut doc = h.app.doc.borrow_mut();
+    let tracks = named(&doc, &["Keys", "Drums"]);
+    // Studio, Live, Natural, Spatial: each one's space buses come and go.
+    for ambience in [0.1, 0.6, 0.35, 0.9] {
+        let request = prepare_window::Request {
+            tracks: tracks.clone(),
+            depth: Some(0.6),
+            ambience: Some(ambience),
+            buses: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(prepare_window::run(&mut doc, &request), Ok(2));
+        let p = doc.project();
+        let mut sends = p.tracks.iter().flat_map(|t| &t.sends);
+        assert!(
+            sends.all(|s| p.track(s.target).is_some()),
+            "a send to nothing at {ambience}"
+        );
+        for bus in space_buses(p) {
+            let mut sends = p.tracks.iter().flat_map(|t| &t.sends);
+            assert!(sends.any(|s| s.target == bus), "an empty bus at {ambience}");
+        }
+    }
+    // The hall kept from one ambience to the next follows it.
+    let p = doc.project();
+    let hall = audiostrada_core::prepare::space_bus(p, audiostrada_core::prepare::SPACE).unwrap();
+    assert_eq!(p.track(hall).unwrap().name, crate::i18n::tr("Spatial"));
+    doc.history_mut().undo();
+    let p = doc.project();
+    let mut sends = p.tracks.iter().flat_map(|t| &t.sends);
+    assert!(
+        sends.all(|s| p.track(s.target).is_some()),
+        "nor once undone"
+    );
+}
+
+#[test]
+fn an_express_mix_leaves_a_space_changed_by_hand_as_it_is() {
+    use audiostrada_core::prepare::{SPACE, space_bus};
+    let mut h = Harness::with_song("express-by-hand");
+    h.frame(Vec::new());
+    let mut doc = h.app.doc.borrow_mut();
+    let tracks = named(&doc, &["Keys", "Drums"]);
+    let request = |ambience| prepare_window::Request {
+        tracks: tracks.clone(),
+        depth: Some(0.6),
+        ambience: Some(ambience),
+        buses: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(prepare_window::run(&mut doc, &request(0.6)), Ok(2));
+    let hall = space_bus(doc.project(), SPACE).unwrap();
+    let insert = doc.project().track(hall).unwrap().inserts[0].id;
+    doc.history_mut().edit("By hand", |p| {
+        let bus = audiostrada_core::routing::Channel::Track(hall);
+        audiostrada_core::routing::set_insert_param(p, bus, insert, "decay", 7.5);
+    });
+    assert_eq!(prepare_window::run(&mut doc, &request(0.9)), Ok(2));
+    let bus = doc.project().track(hall).unwrap();
+    assert_eq!(bus.inserts[0].params["decay"], 7.5);
+}
+
+#[test]
+fn before_takes_off_an_express_mix_applied_earlier_and_cancel_gives_it_back() {
+    let mut h = Harness::with_song("express-again");
+    h.frame(Vec::new());
+    let tracks = named(&h.app.doc.borrow(), &["Keys", "Drums"]);
+    let request = prepare_window::Request {
+        tracks: tracks.clone(),
+        depth: Some(0.6),
+        ambience: Some(0.35),
+        balance: Some(0.5),
+        buses: Some(false),
+        ..Default::default()
+    };
+    let chosen = |h: &Harness| {
+        let doc = h.app.doc.borrow();
+        let p = doc.project();
+        tracks
+            .iter()
+            .map(|t| p.track(*t).unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        let mut doc = h.app.doc.borrow_mut();
+        assert_eq!(prepare_window::run(&mut doc, &request), Ok(2));
+    }
+    let applied = chosen(&h);
+    {
+        let mut doc = h.app.doc.borrow_mut();
+        doc.history_mut().undo();
+    }
+    for (first, again) in chosen(&h).iter().zip(&applied) {
+        let moved = (first.gain_db - again.gain_db).abs();
+        assert!(moved < 0.15, "the balance set again moves nothing: {moved}");
+    }
+    let applied = chosen(&h);
+    h.app.doc.borrow_mut().set_track_selection(tracks.clone());
+    h.act(Action::PrepareTracks);
+    wait_prepared(&mut h);
+    h.app.prepare.hear(false);
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    for t in chosen(&h) {
+        let done = t.prepared.as_ref().expect("prepared");
+        assert!(done.bypassed.is_some(), "{} is heard without it", t.name);
+        assert_eq!(t.gain_db, 0.0, "{} has its first fader", t.name);
+        assert!(t.sends.iter().all(|s| s.mute), "{} is dry", t.name);
+    }
+    h.app.prepare.hear(true);
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    for t in chosen(&h) {
+        assert!(t.prepared.as_ref().unwrap().bypassed.is_none());
+    }
+    h.app.prepare.cancel_now(&mut h.app.doc.borrow_mut());
+    assert_eq!(chosen(&h), applied);
+}
+
+#[test]
+fn an_express_mix_switched_off_stays_off_on_cancel_and_comes_back_on_apply() {
+    let mut h = Harness::with_song("express-switch");
+    h.frame(Vec::new());
+    let tracks = named(&h.app.doc.borrow(), &["Keys", "Drums"]);
+    let request = prepare_window::Request {
+        tracks: tracks.clone(),
+        balance: Some(0.5),
+        buses: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(
+        prepare_window::run(&mut h.app.doc.borrow_mut(), &request),
+        Ok(2)
+    );
+    let chosen = |h: &Harness| {
+        let doc = h.app.doc.borrow();
+        let p = doc.project();
+        tracks
+            .iter()
+            .map(|t| p.track(*t).unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    let is_off = |h: &Harness| h.app.doc.borrow().project().express_off.is_some();
+    let on = chosen(&h);
+    h.act(Action::ToggleExpressMix);
+    assert!(is_off(&h));
+    let off = chosen(&h);
+    assert_ne!(off, on);
+    h.app.doc.borrow_mut().history_mut().undo();
+    assert_eq!(chosen(&h), on, "one undo step");
+    h.act(Action::ToggleExpressMix);
+    h.app.doc.borrow_mut().set_track_selection(tracks.clone());
+    h.act(Action::PrepareTracks);
+    wait_prepared(&mut h);
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    assert!(!is_off(&h), "the proposal is heard");
+    h.app.prepare.cancel_now(&mut h.app.doc.borrow_mut());
+    assert!(is_off(&h));
+    assert_eq!(chosen(&h), off);
+    h.act(Action::PrepareTracks);
+    wait_prepared(&mut h);
+    h.app.prepare.apply_now(&mut h.app.doc.borrow_mut());
+    assert!(!is_off(&h));
+    for t in chosen(&h) {
+        assert!(t.prepared.as_ref().unwrap().bypassed.is_none());
+    }
+}
+
+#[test]
 fn what_is_new_opens_once_after_an_update() {
     let mut h = Harness::new("whats-new");
     h.app.prefs.seen_version = Some("0.0.1".into());

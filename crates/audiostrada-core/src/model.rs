@@ -538,6 +538,13 @@ pub struct Prepared {
     /// What it wrote on the channel strip: a module changed since was set by hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strip: Vec<(String, f32)>,
+    /// The pan, fader and input gain it set: one changed since was set by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrote_pan: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrote_gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrote_trim: Option<f32>,
     /// Switched off for a comparison, with what to put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bypassed: Option<Bypassed>,
@@ -555,6 +562,20 @@ pub struct Headroom {
     pub makeup_gain: Option<f32>,
 }
 
+/// What switching the whole Express Mix off changed, to be put back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExpressOff {
+    /// Tracks already bypassed one by one: they stay so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub already: Vec<TrackId>,
+    /// The console color it had set (and whether it was off), and the one put instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<[(crate::console::Console, bool); 2]>,
+    /// The room on the master was taken off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub room: bool,
+}
+
 /// What bypassing a preparation changed, to be put back.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bypassed {
@@ -570,6 +591,9 @@ pub struct Bypassed {
     /// The send to the space bus was muted.
     #[serde(default)]
     pub send: bool,
+    /// The buses whose send was muted (not those already muted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<TrackId>,
     /// The pan and the console color the preparation had set.
     #[serde(default)]
     pub pan: f32,
@@ -794,6 +818,9 @@ pub struct Project {
     /// Every console color switched off (the settings are kept).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub console_off: bool,
+    /// The Express Mix is switched off, with what to put back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub express_off: Option<ExpressOff>,
     /// Data of optional modules, by module name, kept as is by builds without them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
@@ -994,6 +1021,7 @@ impl Project {
             console: Default::default(),
             console_noise: false,
             console_off: false,
+            express_off: None,
             extensions: BTreeMap::new(),
             reference: None,
             next_id: 1,
@@ -1143,8 +1171,13 @@ impl Project {
             m.position = at(m.position);
         }
         self.markers.sort_by_key(|m| (m.position, m.id));
+        // Sends left to tracks that are gone (Express Mix up to 0.3.0).
+        let ids: Vec<TrackId> = self.tracks.iter().map(|t| t.id).collect();
         for track in &mut self.tracks {
             let t = Arc::make_mut(track);
+            t.sends.retain(|s| ids.contains(&s.target));
+            t.automation
+                .retain(|l| !matches!(l.target, AutomationTarget::Send(to) if !ids.contains(&to)));
             if !t.gain_db.is_finite() {
                 t.gain_db = 0.0;
             }

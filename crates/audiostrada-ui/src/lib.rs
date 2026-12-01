@@ -1530,6 +1530,7 @@ impl AudioStradaApp {
                 }
                 prepare_window::request(ctx, &tracks, mode);
             }
+            Action::ToggleExpressMix => self.prepare.switch(&mut self.doc.borrow_mut()),
             Action::RemovePreparation => {
                 let mut doc = self.doc.borrow_mut();
                 let tracks = doc.selected_tracks().to_vec();
@@ -2839,6 +2840,7 @@ impl AudioStradaApp {
                         Action::BringOutTracks,
                         Action::PrepareTracks,
                         Action::RemovePreparation,
+                        Action::ToggleExpressMix,
                     ] {
                         item(ui, &mut chosen, action, None, true);
                     }

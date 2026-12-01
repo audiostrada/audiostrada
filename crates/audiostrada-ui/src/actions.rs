@@ -165,6 +165,7 @@ actions! {
     BringOutTracks => ("Track", "Bring out the selected tracks…"),
     PrepareTracks => ("Track", "Express Mix of the selected tracks…"),
     RemovePreparation => ("Track", "Remove the Express Mix of the selected tracks"),
+    ToggleExpressMix => ("Track", "Express Mix on or off"),
     MoveTrackUp => ("Track", "Move track up"),
     MoveTrackDown => ("Track", "Move track down"),
     DuplicateTracks => ("Track", "Duplicate selected tracks"),

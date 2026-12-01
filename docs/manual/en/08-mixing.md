@@ -293,15 +293,25 @@ one).
 - **Both**, and **Remove the Express Mix**.
 
 While the window is open the proposal is heard: *Listen* plays the session, **Before** and
-**After** compare. Above them, a bar shows where the song plays, over its outline, with its
-markers: click or drag to go to a passage, click a marker's name to hear it. *Apply* writes everything in one undo step; *Cancel* or closing the window
-leaves the tracks as they were.
+**After** compare, *Before* being the tracks without any Express Mix, one applied earlier
+included, with the faders and pans moved by hand since. Above them, a bar shows where the song
+plays, over its outline, with its markers: click or drag to go to a passage, click a marker's name
+to hear it. *Apply* writes everything in one undo step; *Cancel* or closing the window leaves the
+tracks as they were.
+
+Once applied, the **power button** beside *Express Mix* in the mixer (or the command *Express Mix
+on or off*, which can have a shortcut) switches the whole Express Mix off and back on: the tracks,
+their group buses' processing, the console color and the room on the master. It is one undo step,
+saved with the project, and exports follow it. Your own effects stay active, the tracks stay in
+their buses, and what you change meanwhile is kept. Applying an Express Mix to several tracks
+switches it back on.
 
 The settings are those of the channel strip, plus a Strada-EQ after it for the resonances and the
 plosives (its bands dynamic when they come and go), a Strada-DeEss and a Strada-Transient.
 Running the Express Mix again, on one track or all of them, updates what was done: nothing is
-added twice, and the window opens with the settings last applied, saved with the project. These
-are starting points, to adjust by ear.
+added twice, and the window opens with the settings last applied, saved with the project. The
+space buses follow the ambience chosen, unless their effect was changed by hand. These are starting
+points, to adjust by ear.
 
 ## Snapshots
 

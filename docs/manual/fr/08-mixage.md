@@ -310,16 +310,25 @@ la piste le suit (sauf si vous en avez choisi une).
 - **Les deux**, et **Retirer l'Express Mix**.
 
 Tant que la fenêtre est ouverte, la proposition s'entend : *Écouter* lance la session, **Avant** et
-**Après** comparent. Au-dessus, une barre montre où en est la lecture, sur le profil du morceau,
-avec ses marqueurs : cliquez ou glissez pour aller à un passage, cliquez sur le nom d'un marqueur
-pour l'écouter. *Appliquer* écrit tout en une seule étape d'annulation ; *Annuler* ou fermer
-la fenêtre laisse les pistes comme elles étaient.
+**Après** comparent, *Avant* étant les pistes sans aucun Express Mix, même appliqué plus tôt, avec
+les faders et les panoramiques bougés à la main depuis. Au-dessus, une barre montre où en est la
+lecture, sur le profil du morceau, avec ses marqueurs : cliquez ou glissez pour aller à un passage,
+cliquez sur le nom d'un marqueur pour l'écouter. *Appliquer* écrit tout en une seule étape
+d'annulation ; *Annuler* ou fermer la fenêtre laisse les pistes comme elles étaient.
+
+Une fois appliqué, le **bouton marche/arrêt** à côté d'*Express Mix* dans le mixer (ou la commande
+*Activer ou couper l'Express Mix*, à laquelle on peut donner un raccourci) coupe et réactive tout
+l'Express Mix : les pistes, le traitement de leurs bus de groupe, la couleur de console et la marge
+du master. C'est une seule étape d'annulation, gardée avec le projet, et l'export la suit. Vos
+propres effets restent actifs, les pistes restent dans leurs bus, et ce que vous changez entre-temps
+est gardé. Appliquer un Express Mix à plusieurs pistes le réactive.
 
 Les réglages sont ceux du Channel Strip, plus un Strada-EQ après lui pour les résonances et les
 plosives (ses bandes dynamiques quand elles vont et viennent), un Strada-DeEss et un
 Strada-Transient. Relancer l'Express Mix, sur une piste ou toutes, met à jour ce qui a été fait :
 rien n'est ajouté deux fois, et la fenêtre s'ouvre avec les derniers réglages appliqués, gardés
-avec le projet. Ce sont des points de départ, à ajuster à l'oreille.
+avec le projet. Les bus d'espace suivent l'ambiance choisie, sauf si leur effet a été changé à la
+main. Ce sont des points de départ, à ajuster à l'oreille.
 
 ## Instantanés
 

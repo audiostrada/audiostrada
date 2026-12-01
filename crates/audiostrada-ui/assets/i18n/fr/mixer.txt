@@ -2079,3 +2079,24 @@ Même volume : sans ses effets, le mix est relevé de {db} dB, à l'écoute seul
 
 Same loudness: measuring the mix with and without its effects…
 Même volume : mesure du mix avec et sans ses effets…
+
+Express Mix on or off
+Activer ou couper l'Express Mix
+
+No Express Mix in this project yet
+Pas encore d'Express Mix dans ce projet
+
+Switch the Express Mix back on
+Réactiver l'Express Mix
+
+Switch the Express Mix off
+Couper l'Express Mix
+
+The Express Mix is off: click to switch it back on
+L'Express Mix est coupé : cliquez pour le réactiver
+
+Switches the whole Express Mix off, to hear and export the song without it
+Coupe tout l'Express Mix, pour écouter et exporter le morceau sans lui
+
+Off: Apply switches it back on
+Coupé : Appliquer le réactive
