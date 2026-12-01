@@ -68,8 +68,9 @@ de l'enveloppe, le désaccord, la vitesse et la profondeur des LFO.
 
 ## Claviers
 
-Six claviers sont modélisés d'après la physique des vrais instruments : ce qui frappe, ce qui
-vibre, le micro et l'ampli. Aucun échantillon : chaque note est calculée pendant qu'elle joue,
+Six claviers sont modélisés d'après la façon dont leurs instruments produisent le son : ce qui
+frappe, ce qui vibre, le micro et l'ampli, ou les opérateurs de FM Keys. Tous sauf Mallets ont
+ensuite été ajustés sur des mesures d'instruments logiciels. Aucun échantillon : chaque note est calculée pendant qu'elle joue,
 si bien que la vélocité change le son lui-même, pas seulement son niveau, et que deux notes ne
 sont jamais tout à fait pareilles.
 

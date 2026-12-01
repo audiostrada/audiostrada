@@ -61,8 +61,9 @@ also reaches the effects, the envelope's times, the detune and the speed and dep
 
 ## Keyboards
 
-Six keyboards are modeled from the physics of the real instruments: what strikes, what
-vibrates, the pickup and the amplifier. No samples: every note is computed as it plays, so the
+Six keyboards are modeled on how their instruments make sound: what strikes, what vibrates, the
+pickup and the amplifier, or the operators of FM Keys. All but Mallets were then tuned against
+measurements of software instruments. No samples: every note is computed as it plays, so the
 velocity changes the sound itself, not only its level, and two notes are never quite the same.
 
 They share one window, drawn in the style of each instrument's era:

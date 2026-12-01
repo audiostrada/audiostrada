@@ -2,7 +2,7 @@
 //! attenuation on the same frequency (together, the bump with a dip above), a high boost with
 //! a bandwidth, a high attenuation shelf, and a tube stage run at four times the rate. The
 //! passive network's gentle first-order shelves turn their corner as the knobs turn; the
-//! curves were fitted on measured units and settings glide.
+//! curves were fitted on measurements of plugin models of such units, and settings glide.
 
 use crate::biquad::{Biquad, Coefficients, FilterKind};
 use crate::drive::{Oversampler, Taps};
@@ -27,12 +27,12 @@ pub const HIGH_FREQS: [&str; 7] = [
 const HIGH_HZ: [f32; 7] = [3000.0, 4000.0, 5000.0, 8000.0, 10_000.0, 12_000.0, 16_000.0];
 pub const CUT_FREQS: [&str; 3] = ["5 kHz", "10 kHz", "20 kHz"];
 const CUT_HZ: [f32; 3] = [5000.0, 10_000.0, 20_000.0];
-/// Most boost or attenuation of each knob at 10, in dB, as measured on the units.
+/// Most boost or attenuation of each knob at 10, in dB, as measured on those models.
 const LOW_BOOST_DB: f64 = 16.2;
 const LOW_ATTEN_DB: f64 = 18.3;
 const HIGH_BOOST_DB: f64 = 13.0;
 const HIGH_ATTEN_DB: f64 = 18.0;
-/// The units' level set flat.
+/// Those models' level set flat.
 const MAKEUP_DB: f32 = 0.9;
 const STAGES: usize = 5;
 const COUNT: usize = 10;
@@ -236,7 +236,7 @@ mod tests {
     fn boost_and_cut_make_a_bump_with_a_dip_above() {
         let v = values(&[("low_boost", 10.0), ("low_cut", 10.0), ("high_boost", 0.0)]);
         let response = |f: f32| response_db(&v, 48_000.0, f);
-        // As measured on the units: +13 to +15 dB under 60 Hz, about -5 dB near 500 Hz.
+        // As measured on the plugin models: +13 to +15 dB under 60 Hz, about -5 dB near 500 Hz.
         assert!(response(30.0) > 12.0, "bump: {}", response(30.0));
         assert!(response(500.0) < -4.0, "dip above: {}", response(500.0));
         assert!(response(5000.0).abs() < 0.5, "highs: {}", response(5000.0));

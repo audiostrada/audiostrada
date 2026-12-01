@@ -1,5 +1,6 @@
-//! Keyboards modeled from their physics: struck tines, reeds and strings, tone wheels, their
-//! pickups, amplifiers and speakers. No samples; the parts they share live here.
+//! Keyboards modeled on how they make sound: struck tines, reeds and strings, tone wheels, FM,
+//! their pickups, amplifiers and speakers, most tuned against measurements of software
+//! instruments. No samples; the parts they share live here.
 
 pub(crate) mod common;
 pub(crate) mod modal;

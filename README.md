@@ -68,7 +68,8 @@ AudioStrada is in active development: features land quickly, and some rough edge
 - **Guitar**: Strada-Amp, with 16 built-in models, 21 pedals and cabinet impulse responses,
   which also runs Neural Amp Modeler captures from your library or TONE3000.
 - **MIDI**: Strada-Synth (MPE, wavetables, drag-and-drop modulation), Strada-Drums, six
-  keyboards modeled from their physics (Strada-Tines and Strada-Reed electric pianos,
+  modeled keyboards, without samples, most of them tuned against measurements of software
+  instruments (Strada-Tines and Strada-Reed electric pianos,
   Strada-EP80 electric grand, Strada-Tonewheel organ with its rotary speaker, Strada-FM Keys,
   Strada-Mallets), Strada-808 (sub bass with glide), Strada-Grain (granular, from a file, its
   own sounds or a track it listens to), plugin instruments, a piano roll with scale folding,
