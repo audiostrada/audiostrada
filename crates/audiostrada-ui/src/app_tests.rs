@@ -1132,20 +1132,20 @@ fn before_takes_off_an_express_mix_applied_earlier_and_cancel_gives_it_back() {
             .map(|t| p.track(*t).unwrap().clone())
             .collect::<Vec<_>>()
     };
-    for _ in 0..2 {
+    let apply = |h: &Harness| {
         let mut doc = h.app.doc.borrow_mut();
         assert_eq!(prepare_window::run(&mut doc, &request), Ok(2));
-    }
-    let applied = chosen(&h);
-    {
-        let mut doc = h.app.doc.borrow_mut();
-        doc.history_mut().undo();
-    }
-    for (first, again) in chosen(&h).iter().zip(&applied) {
+        drop(doc);
+        chosen(h)
+    };
+    // Not undone to compare: applied again without a change, it is no undo step.
+    let first = apply(&h);
+    let applied = apply(&h);
+    assert!(first.iter().any(|t| t.gain_db != 0.0), "a fader is moved");
+    for (first, again) in first.iter().zip(&applied) {
         let moved = (first.gain_db - again.gain_db).abs();
         assert!(moved < 0.15, "the balance set again moves nothing: {moved}");
     }
-    let applied = chosen(&h);
     h.app.doc.borrow_mut().set_track_selection(tracks.clone());
     h.act(Action::PrepareTracks);
     wait_prepared(&mut h);
