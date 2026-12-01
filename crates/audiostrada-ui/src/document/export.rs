@@ -511,6 +511,12 @@ impl Document {
                 t.trim_db = trim;
             }
         }
+        // The master's console is not measured; the tracks of a bus keep theirs.
+        let console = std::mem::take(&mut project.console);
+        for t in &mut project.tracks {
+            let t = Arc::make_mut(t);
+            t.console = t.console.or(Some(console));
+        }
         if project.length() == 0 {
             return Err(tr("The track plays nothing").into());
         }

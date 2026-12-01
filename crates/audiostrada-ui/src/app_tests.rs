@@ -1112,6 +1112,34 @@ fn an_express_mix_leaves_a_space_changed_by_hand_as_it_is() {
 }
 
 #[test]
+fn an_express_mix_measures_a_track_without_the_console_of_the_master() {
+    use audiostrada_core::console::{Console, ConsoleModel};
+    let mut h = Harness::with_song("express-console");
+    h.frame(Vec::new());
+    let mut doc = h.app.doc.borrow_mut();
+    let keys = named(&doc, &["Keys"])[0];
+    let mut measured = |model| {
+        doc.history_mut().edit("Console", |p| {
+            p.console = Console {
+                model,
+                amount: 100.0,
+            };
+        });
+        let mut render = doc.start_source_render(keys).unwrap();
+        loop {
+            if let Some(audio) = render.poll() {
+                break audio.unwrap().0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let clean = measured(ConsoleModel::Clean);
+    let colored = measured(ConsoleModel::Discrete);
+    assert!(clean.iter().any(|&s| s != 0.0));
+    assert!(clean == colored, "the console is heard in the measure");
+}
+
+#[test]
 fn before_takes_off_an_express_mix_applied_earlier_and_cancel_gives_it_back() {
     let mut h = Harness::with_song("express-again");
     h.frame(Vec::new());
