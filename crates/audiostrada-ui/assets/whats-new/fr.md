@@ -1,3 +1,14 @@
+## 0.3.1
+
+- Effets : les réglages et les presets changent sans clic, et les paliers d'automation tombent au bon moment.
+- Express Mix : un bouton marche/arrêt dans le mixer coupe et réactive tout l'Express Mix, en une étape d'annulation, gardé avec le projet ; l'export le suit.
+- Express Mix se rouvre avec ce qui a été choisi pour chaque piste (incluse ou non, instrument, étapes cochées et leurs dosages) ; une piste ajoutée depuis est marquée Nouvelle et laissée de côté tant que vous ne l'activez pas.
+- Express Mix : un effet qu'il a ajouté et que vous avez retouché reste tel que vous l'avez réglé ; Avant est le morceau sans aucun Express Mix, même appliqué plus tôt ; les envois suivent l'ambiance choisie.
+- Express Mix : une coupe large là où les voix et les cuivres sonnent nasillards, des passe-haut plus proches de l'usage sur les voix, la caisse claire, les guitares, les overheads, les cordes et les cuivres, et un plus doux sur le charley.
+- Strada-Verb : plus de tons repliés dans Vintage, 80s et Shimmer.
+- Import Reaper : les plugins VST2 et VST3 gardent leurs réglages, les items en boucle tournent en boucle, et les plugins VST3 sont trouvés sous Windows (en DAWproject aussi).
+- Mixer : les bus d'espace s'alignent sur les autres tranches.
+
 ## 0.3.0
 
 - Instruments à clavier : pianos électriques Strada-Tines, Strada-Reed et Strada-EP80, orgue Strada-Tonewheel avec l'effet Strada-Rotary, Strada-FM Keys, Strada-Mallets, basse Strada-808 et Strada-Grain.
