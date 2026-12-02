@@ -546,7 +546,7 @@ fn by_hand(step: &Step) -> Option<&'static str> {
         Step::Gate { .. } => Some("gate"),
         Step::Eq { .. } => Some("eq"),
         Step::Compressor { .. } => Some("comp"),
-        Step::Resonance(_) | Step::Plosives(_) => Some("cuts"),
+        Step::Resonance(_) | Step::Plosives(_) | Step::Mids(_) => Some("cuts"),
         Step::DeEss { .. } => Some("deess"),
         Step::Transient { .. } => Some("transient"),
         _ => None,
@@ -559,6 +559,7 @@ fn kind(step: &Step) -> &'static str {
         Step::Filters { .. } => "filters",
         Step::Resonance(_) => "resonance",
         Step::Plosives(_) => "plosives",
+        Step::Mids(_) => "mids",
         Step::DeEss { .. } => "deess",
         Step::Gate { .. } => "gate",
         Step::Eq { .. } => "eq",
@@ -4381,6 +4382,14 @@ fn describe(step: &Step) -> (String, String) {
                 tr("Strada-EQ, fixed: it is always there").to_owned()
             },
         ),
+        Step::Mids(cut) => (
+            trf!(
+                "Honky or nasal mids at {freq}: {gain} dB",
+                freq = hz(cut.freq),
+                gain = down(cut)
+            ),
+            tr("Strada-EQ, a broad cut where the mids stand out").to_owned(),
+        ),
         Step::Plosives(cut) => (
             trf!(
                 "Plosives: {gain} dB under {freq}",
@@ -4584,6 +4593,7 @@ impl Curve {
                     threshold: None,
                     ..*c
                 })),
+                Step::Mids(c) => Some(Step::Mids(*c)),
                 _ => None,
             })
             .collect();
@@ -4699,7 +4709,7 @@ fn spectrum(ui: &mut Ui, p: &Palette, r: &Ready) {
     };
     for step in &picked {
         match step {
-            Step::Resonance(cut) | Step::Plosives(cut) => {
+            Step::Resonance(cut) | Step::Plosives(cut) | Step::Mids(cut) => {
                 let c = pos2(x(cut.freq), plot.top() + 5.0);
                 painter.add(egui::Shape::convex_polygon(
                     vec![

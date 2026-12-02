@@ -247,7 +247,9 @@ Les réglages ont deux onglets. **Mix** règle toutes les pistes à la fois :
     compare à ce qu'a cet instrument dans un mix qui sonne juste, et ne fait bouger l'EQ du
     Channel Strip qu'une partie du chemin, seulement là où la piste s'en écarte nettement, dans
     des limites douces ; une piste déjà juste est laissée telle quelle. La grosse caisse et la
-    basse reçoivent aussi un peu de poids. Puis un compresseur quand le niveau bouge (toujours sur
+    basse reçoivent aussi un peu de poids. Sur les voix et les cuivres, un Strada-EQ coupe
+    largement là où les médiums sonnent nasillards (de 500 Hz à 1,2 kHz sur une voix), seulement
+    quand ils ressortent des octaves voisines. Puis un compresseur quand le niveau bouge (toujours sur
     une grosse caisse, une caisse claire et une basse), un Strada-Transient sur la batterie et les
     percussions et, si vous le cochez, un suivi du volume.
   - **Balance**, à 0 tant que vous ne la montez pas : amène les faders vers un mix équilibré, à

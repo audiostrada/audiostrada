@@ -234,7 +234,9 @@ The settings have two tabs. **Mix** sets every track at once:
     the track's energy sits in its lows, low mids, presence and air, compares it with what that
     instrument has in a mix that sounds right, and moves the strip's EQ only part of the way,
     only where the track is clearly off, within gentle limits; a track already right is left
-    alone. The kick and the bass also get some weight. Then a compressor when the level moves
+    alone. The kick and the bass also get some weight. On voices and brass, a Strada-EQ cuts
+    broadly where the mids honk or sound nasal (500 Hz to 1.2 kHz on a voice), only when they
+    stand out from the octaves around them. Then a compressor when the level moves
     (always on a kick, a snare and a bass), a Strada-Transient on drums and percussion, and, if
     you tick it, a riding of the level.
   - **Balance**, at 0 until you turn it up: moves the faders toward a balanced mix, where each

@@ -539,6 +539,8 @@ pub struct Sibilance {
 
 /// Q of the bands cutting a resonance.
 pub const RESONANCE_Q: f32 = 5.0;
+/// Width of the cut in the mids: about an octave.
+pub const MIDS_Q: f32 = 1.4;
 /// Corner of the band holding the plosives down.
 pub const PLOSIVE_HZ: f32 = 120.0;
 /// Seconds of the excerpt the level is measured on.
@@ -829,6 +831,8 @@ pub enum Step {
     },
     Resonance(Cut),
     Plosives(Cut),
+    /// A broad cut where the mids honk or sound nasal, in a Strada-EQ.
+    Mids(Cut),
     /// A Strada-DeEss; `sure` when sibilance was heard on a voice (else only offered).
     DeEss {
         freq: f32,
@@ -875,7 +879,11 @@ impl Step {
     pub fn brings_out(&self) -> bool {
         matches!(
             self,
-            Step::Eq { .. } | Step::Compressor { .. } | Step::Transient { .. } | Step::Ride(_)
+            Step::Eq { .. }
+                | Step::Mids(_)
+                | Step::Compressor { .. }
+                | Step::Transient { .. }
+                | Step::Ride(_)
         )
     }
 
@@ -902,6 +910,7 @@ impl Step {
         match self {
             Step::Resonance(cut) => Step::Resonance(deeper(cut)),
             Step::Plosives(cut) => Step::Plosives(deeper(cut)),
+            Step::Mids(cut) => Step::Mids(deeper(cut)),
             &Step::DeEss {
                 freq,
                 threshold,
@@ -978,6 +987,7 @@ impl Step {
         match self {
             Step::Resonance(c) => Step::Resonance(cut(c)),
             Step::Plosives(c) => Step::Plosives(cut(c)),
+            Step::Mids(c) => Step::Mids(cut(c)),
             &Step::DeEss {
                 freq,
                 threshold,
@@ -1107,6 +1117,7 @@ pub fn inserts<'a>(
             Step::Resonance(cut) => (cut, 0.0, RESONANCE_Q),
             // A low shelf.
             Step::Plosives(cut) => (cut, 1.0, 0.7),
+            Step::Mids(cut) => (cut, 0.0, MIDS_Q),
             Step::DeEss {
                 freq,
                 threshold,
@@ -1280,6 +1291,8 @@ struct Rules {
     gate: Option<(f32, f32, f32)>,
     /// Strada-Transient's attack and sustain (%), on percussive sounds.
     transient: Option<(f32, f32)>,
+    /// Where the mids may honk or sound nasal (Hz), and the deepest cut there at the usual dose.
+    mids: Option<(f32, f32, f32)>,
     comp: Comp,
     tone: Tone,
 }
@@ -1294,49 +1307,59 @@ fn rules(i: Instrument) -> Rules {
         zone,
         gate,
         transient: None,
+        mids: None,
         comp,
         tone,
     };
     match i {
-        VocalMale => rules(
-            (40.0, 70.0),
-            false,
-            (180.0, 8000.0),
-            Some((-6.0, 250.0, 0.3)),
-            Comp(3.0, 10.0, 100.0, 4.0, 4.0),
-            tone(
-                [Some(-25.0), Some(-4.0), Some(-11.0), Some(-23.0)],
-                [0.0, 1.0, 3.0, 2.0],
-                [3.0, 3.0, 3.0, 3.0],
-                3500.0,
-            ),
-        ),
-        VocalFemale => rules(
-            (60.0, 90.0),
-            false,
-            (250.0, 9000.0),
-            Some((-6.0, 250.0, 0.3)),
-            Comp(3.0, 10.0, 100.0, 4.0, 4.0),
-            tone(
-                [Some(-35.0), Some(-5.0), Some(-10.0), Some(-21.0)],
-                [0.0, 1.5, 3.0, 2.0],
-                [3.0, 3.0, 3.0, 3.0],
-                3500.0,
-            ),
-        ),
-        BackingVocals => rules(
-            (70.0, 110.0),
-            false,
-            (200.0, 9000.0),
-            Some((-12.0, 250.0, 0.35)),
-            Comp(3.0, 15.0, 120.0, 3.0, 4.0),
-            tone(
-                [Some(-28.0), Some(-8.0), Some(-11.0), Some(-23.0)],
-                [0.0, 1.0, 1.5, 1.5],
-                [3.0, 3.0, 3.0, 3.0],
-                3000.0,
-            ),
-        ),
+        VocalMale => Rules {
+            mids: Some((500.0, 1200.0, 4.0)),
+            ..rules(
+                (60.0, 100.0),
+                false,
+                (180.0, 8000.0),
+                Some((-6.0, 250.0, 0.3)),
+                Comp(3.0, 10.0, 100.0, 4.0, 4.0),
+                tone(
+                    [Some(-25.0), Some(-4.0), Some(-11.0), Some(-23.0)],
+                    [0.0, 1.0, 3.0, 2.0],
+                    [3.0, 3.0, 3.0, 3.0],
+                    3500.0,
+                ),
+            )
+        },
+        VocalFemale => Rules {
+            mids: Some((500.0, 1200.0, 4.0)),
+            ..rules(
+                (80.0, 120.0),
+                false,
+                (250.0, 9000.0),
+                Some((-6.0, 250.0, 0.3)),
+                Comp(3.0, 10.0, 100.0, 4.0, 4.0),
+                tone(
+                    [Some(-35.0), Some(-5.0), Some(-10.0), Some(-21.0)],
+                    [0.0, 1.5, 3.0, 2.0],
+                    [3.0, 3.0, 3.0, 3.0],
+                    3500.0,
+                ),
+            )
+        },
+        BackingVocals => Rules {
+            mids: Some((500.0, 1200.0, 4.0)),
+            ..rules(
+                (90.0, 140.0),
+                false,
+                (200.0, 9000.0),
+                Some((-12.0, 250.0, 0.35)),
+                Comp(3.0, 15.0, 120.0, 3.0, 4.0),
+                tone(
+                    [Some(-28.0), Some(-8.0), Some(-11.0), Some(-23.0)],
+                    [0.0, 1.0, 1.5, 1.5],
+                    [3.0, 3.0, 3.0, 3.0],
+                    3000.0,
+                ),
+            )
+        },
         Whistling => rules(
             (200.0, 400.0),
             true,
@@ -1368,7 +1391,7 @@ fn rules(i: Instrument) -> Rules {
         Snare => Rules {
             transient: Some((20.0, 0.0)),
             ..rules(
-                (40.0, 80.0),
+                (60.0, 90.0),
                 false,
                 (300.0, 1500.0),
                 Some((-12.0, 150.0, 0.35)),
@@ -1377,7 +1400,7 @@ fn rules(i: Instrument) -> Rules {
                     [None, Some(-5.5), Some(-8.5), None],
                     [0.0, 1.0, 4.0, 0.0],
                     [0.0, 3.0, 2.0, 0.0],
-                    4000.0,
+                    3000.0,
                 ),
             )
         },
@@ -1398,8 +1421,8 @@ fn rules(i: Instrument) -> Rules {
             )
         },
         HiHat => rules(
-            (150.0, 300.0),
-            true,
+            (100.0, 200.0),
+            false,
             (1000.0, 10_000.0),
             None,
             Comp(2.0, 20.0, 100.0, 2.0, 9.0),
@@ -1411,7 +1434,7 @@ fn rules(i: Instrument) -> Rules {
             ),
         ),
         Overheads => rules(
-            (60.0, 120.0),
+            (70.0, 150.0),
             false,
             (300.0, 8000.0),
             None,
@@ -1458,7 +1481,7 @@ fn rules(i: Instrument) -> Rules {
         ElectricGuitar => Rules {
             lpf: Some((8000.0, 14_000.0)),
             ..rules(
-                (60.0, 90.0),
+                (70.0, 110.0),
                 false,
                 (150.0, 6000.0),
                 Some((-10.0, 150.0, 0.3)),
@@ -1511,7 +1534,7 @@ fn rules(i: Instrument) -> Rules {
             ),
         ),
         Strings => rules(
-            (35.0, 60.0),
+            (40.0, 90.0),
             false,
             (200.0, 8000.0),
             None,
@@ -1523,19 +1546,22 @@ fn rules(i: Instrument) -> Rules {
                 3000.0,
             ),
         ),
-        Brass => rules(
-            (50.0, 90.0),
-            false,
-            (200.0, 6000.0),
-            None,
-            Comp(3.0, 10.0, 120.0, 3.0, 5.0),
-            tone(
-                [Some(-25.0), Some(-8.0), Some(-9.0), Some(-20.0)],
-                [0.0, 0.0, 1.5, 1.0],
-                [3.0, 3.0, 3.0, 3.0],
-                2500.0,
-            ),
-        ),
+        Brass => Rules {
+            mids: Some((500.0, 800.0, 3.0)),
+            ..rules(
+                (60.0, 130.0),
+                false,
+                (200.0, 6000.0),
+                None,
+                Comp(3.0, 10.0, 120.0, 3.0, 5.0),
+                tone(
+                    [Some(-25.0), Some(-8.0), Some(-9.0), Some(-20.0)],
+                    [0.0, 0.0, 1.5, 1.0],
+                    [3.0, 3.0, 3.0, 3.0],
+                    2500.0,
+                ),
+            )
+        },
         Other => rules(
             (25.0, 40.0),
             false,
@@ -1787,9 +1813,9 @@ fn tone_moves(
         let (freq, q, bell) = match band {
             0 if carries_lows => (
                 if instrument == Kick {
-                    loudest(40.0, 90.0)
+                    loudest(55.0, 90.0)
                 } else {
-                    loudest(45.0, 120.0)
+                    loudest(50.0, 120.0)
                 },
                 1.0,
                 true,
@@ -1854,7 +1880,20 @@ pub fn bring_out(
     let rules = rules(instrument);
     let k = strength.factor();
     let r = &a.report;
-    let mut steps = tone_moves(a, instrument, k, flavor, before);
+    let dose = k * flavor.get(|t| t.moves);
+    let mids = rules.mids.and_then(|(lo, hi, deepest)| {
+        let (freq, excess) = hump(&r.curve, (lo, hi))?;
+        let depth = -((excess - 2.0) * 0.6 * dose).clamp(0.0, deepest * k.max(0.5));
+        let depth = (depth * 2.0).round() / 2.0;
+        (depth <= -1.0).then_some(Step::Mids(Cut {
+            freq: freq.round(),
+            depth,
+            threshold: None,
+        }))
+    });
+    let heard: Vec<Step> = before.iter().cloned().chain(mids.clone()).collect();
+    let mut steps = tone_moves(a, instrument, k, flavor, &heard);
+    steps.extend(mids);
     let Comp(ratio, attack, release, reduction, lra) = rules.comp;
     let moves = lra == 0.0 || r.loudness_range.map_or(r.crest > 20.0, |v| v > lra);
     let reduction = reduction * k * flavor.get(|t| t.comp);
@@ -1877,6 +1916,31 @@ pub fn bring_out(
         steps.push(Step::Ride(points));
     }
     steps
+}
+
+/// The highest point of `curve` within `(lo, hi)` above the line joining the octaves on either
+/// side, smoothed over a third of an octave: where the mids stand out, and by how much (dB).
+fn hump(curve: &[(f32, f32)], (lo, hi): (f32, f32)) -> Option<(f32, f32)> {
+    let mean = |a: f32, b: f32| {
+        let v: Vec<f32> = curve
+            .iter()
+            .filter(|c| (a..=b).contains(&c.0))
+            .map(|c| c.1)
+            .collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32)
+    };
+    let (below, above) = (mean(lo / 2.0, lo)?, mean(hi, hi * 2.0)?);
+    let (at_below, at_above) = ((lo / 2.0 * lo).sqrt(), (hi * hi * 2.0).sqrt());
+    let span = (at_above / at_below).log2();
+    curve
+        .iter()
+        .filter(|c| (lo..=hi).contains(&c.0))
+        .filter_map(|c| {
+            let third = mean(c.0 * 0.89, c.0 * 1.12)?;
+            let line = below + (above - below) * (c.0 / at_below).log2() / span;
+            Some((c.0, third - line))
+        })
+        .max_by(|x, y| x.1.total_cmp(&y.1))
 }
 
 /// A compressor bringing the loud moments down by `reduction` dB.
@@ -2585,7 +2649,7 @@ mod tests {
             panic!("{steps:?}");
         };
         assert!(
-            *hpf > 60.0 && *hpf <= 70.0,
+            *hpf > 85.0 && *hpf <= 100.0,
             "the energy starts high: the filter goes as high as a voice allows ({hpf})"
         );
     }
@@ -2610,6 +2674,30 @@ mod tests {
             .expect("the tone is cut");
         assert!((cut.freq / 2500.0).log2().abs() < 0.1, "{cut:?}");
         assert!(cut.threshold.is_some() && cut.depth <= -2.0 && cut.depth >= -12.0);
+    }
+
+    #[test]
+    fn nasal_mids_on_a_voice_get_a_broad_cut_and_even_ones_none() {
+        let mids = |x: &[f32]| {
+            let a = analyse(x, x, RATE);
+            bring_out(&a, VocalMale, Strength::NORMAL, Flavor::default(), &[])
+                .into_iter()
+                .find_map(|s| match s {
+                    Step::Mids(c) => Some(c),
+                    _ => None,
+                })
+        };
+        let even = noise(6.0, |x| x);
+        assert_eq!(mids(&even), None);
+        let c = Coefficients::design(FilterKind::Peak, 900.0, 1.4, 9.0, f64::from(RATE));
+        let mut f = Biquad::default();
+        let nasal: Vec<f32> = even
+            .iter()
+            .map(|&x| f.process(&c, f64::from(x)) as f32)
+            .collect();
+        let cut = mids(&nasal).expect("the nasal mids are cut");
+        assert!((cut.freq / 900.0).log2().abs() < 0.4, "{cut:?}");
+        assert!(cut.depth <= -1.5 && cut.depth >= -4.0, "{cut:?}");
     }
 
     #[test]

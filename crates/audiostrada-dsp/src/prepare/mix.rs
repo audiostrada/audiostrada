@@ -35,6 +35,16 @@ pub fn response_db(steps: &[Step], freq: f32) -> f32 {
                 )
                 .magnitude_db(at, RATE);
             }
+            Step::Mids(cut) => {
+                db += Coefficients::design(
+                    FilterKind::Peak,
+                    f64::from(cut.freq),
+                    f64::from(super::MIDS_Q),
+                    f64::from(cut.depth),
+                    RATE,
+                )
+                .magnitude_db(at, RATE);
+            }
             Step::Filters { hpf, lpf, steep } => {
                 let stages = if steep { 2.0 } else { 1.0 };
                 for (kind, f) in [(FilterKind::HighPass, hpf), (FilterKind::LowPass, lpf)] {
