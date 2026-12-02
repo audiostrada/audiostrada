@@ -292,7 +292,8 @@ est ce qui est proposé).
   entendu ne change pas. Sans eux, le mix n'est baissé que s'il saturerait, à -1 dBFS, et la
   fenêtre le dit avant d'appliquer. Express Mix n'ajoute pas de limiteur.
 - **Modules réglés à la main** : un module du Channel Strip (filtres, gate, EQ, compresseur) que
-  vous avez allumé et réglé vous-même est laissé tel quel.
+  vous avez allumé et réglé vous-même est laissé tel quel, comme un effet ajouté par Express Mix
+  (Strada-EQ, Strada-DeEss, Strada-Transient) dès que vous changez ses réglages.
 - **Rien à zéro** : avec Nettoyer, Révéler, Balance, Espace et Largeur à 0 et le style
   Transparent, rien n'est touché : le mix est identique à l'original.
 
@@ -326,8 +327,10 @@ est gardé. Appliquer un Express Mix à plusieurs pistes le réactive.
 Les réglages sont ceux du Channel Strip, plus un Strada-EQ après lui pour les résonances et les
 plosives (ses bandes dynamiques quand elles vont et viennent), un Strada-DeEss et un
 Strada-Transient. Relancer l'Express Mix, sur une piste ou toutes, met à jour ce qui a été fait :
-rien n'est ajouté deux fois, et la fenêtre s'ouvre avec les derniers réglages appliqués, gardés
-avec le projet. Les bus d'espace suivent l'ambiance choisie, sauf si leur effet a été changé à la
+rien n'est ajouté deux fois, et la fenêtre s'ouvre avec ce qui a été appliqué la dernière fois,
+gardé avec le projet : les réglages et, pour chaque piste, si elle était incluse, son instrument,
+les étapes cochées et leurs dosages. Une piste absente du dernier Express Mix est marquée
+*Nouvelle* et laissée de côté tant que vous ne l'activez pas. Les bus d'espace suivent l'ambiance choisie, sauf si leur effet a été changé à la
 main. Ce sont des points de départ, à ajuster à l'oreille.
 
 ## Instantanés

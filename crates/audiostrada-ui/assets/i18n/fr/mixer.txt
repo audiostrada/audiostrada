@@ -2100,3 +2100,10 @@ Coupe tout l'Express Mix, pour écouter et exporter le morceau sans lui
 
 Off: Apply switches it back on
 Coupé : Appliquer le réactive
+
+New
+Nouvelle
+
+Not there at the last Express Mix: left out until you switch it on
+Absente du dernier Express Mix : laissée de côté tant que vous ne l'activez pas
+

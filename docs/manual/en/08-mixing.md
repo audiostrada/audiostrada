@@ -275,7 +275,8 @@ part, each with its switch and its amount (50 % is what is proposed).
   stays the same. Without one, the mix is lowered only when it would clip, to -1 dBFS, and the
   window says so before you apply. Express Mix adds no limiter of its own.
 - **Hand-set modules**: a module of the channel strip (filters, gate, EQ, compressor) you switched
-  on and set yourself is left as it is.
+  on and set yourself is left as it is, and so is an effect Express Mix added (Strada-EQ,
+  Strada-DeEss, Strada-Transient) once you change its settings.
 - **Nothing at zero**: with Clean up, Bring out, Balance, Space and Width at 0 and the Transparent
   style, nothing is touched: the mix is identical to the original.
 
@@ -309,8 +310,10 @@ switches it back on.
 The settings are those of the channel strip, plus a Strada-EQ after it for the resonances and the
 plosives (its bands dynamic when they come and go), a Strada-DeEss and a Strada-Transient.
 Running the Express Mix again, on one track or all of them, updates what was done: nothing is
-added twice, and the window opens with the settings last applied, saved with the project. The
-space buses follow the ambience chosen, unless their effect was changed by hand. These are starting
+added twice, and the window opens with what was last applied, saved with the project: the
+settings, and for each track whether it was included, its instrument, its steps ticked and their
+amounts. A track that was not there at the last Express Mix is marked *New* and left out until you
+switch it on. The space buses follow the ambience chosen, unless their effect was changed by hand. These are starting
 points, to adjust by ear.
 
 ## Snapshots

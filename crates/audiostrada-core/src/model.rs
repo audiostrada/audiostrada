@@ -545,6 +545,9 @@ pub struct Prepared {
     pub wrote_gain: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrote_trim: Option<f32>,
+    /// The settings it wrote on the effects it added: one changed since was set by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrote_inserts: Vec<(InsertId, Vec<(String, f32)>)>,
     /// Switched off for a comparison, with what to put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bypassed: Option<Bypassed>,

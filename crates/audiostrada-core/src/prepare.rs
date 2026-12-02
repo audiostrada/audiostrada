@@ -17,6 +17,8 @@ pub const SPACES: [&str; 4] = ["space_room", "space_plate", SPACE, "space_echo"]
 
 /// The key in `Project::extensions` of the settings last applied.
 pub const SETTINGS: &str = "express_mix";
+/// The key of what was chosen for each track: kept, its instrument, its steps.
+pub const TRACKS: &str = "express_mix_tracks";
 
 /// `instrument` marks a space bus.
 pub fn is_space(instrument: &str) -> bool {
@@ -236,6 +238,18 @@ pub fn make_groups(project: &mut Project, groups: &[Group]) -> Vec<TrackId> {
 /// The channel strip modules a preparation sets.
 pub const MODULES: [&str; 4] = ["filters", "gate", "eq", "comp"];
 
+/// The effects a preparation adds, and the names their hands go by beside [`MODULES`].
+pub const EFFECTS: [(&str, &str); 3] = [
+    ("eq", "cuts"),
+    ("deesser", "deess"),
+    ("transient", "transient"),
+];
+
+/// The name the hand on an effect added goes by.
+fn effect_hand(effect: &str) -> Option<&'static str> {
+    EFFECTS.iter().find(|e| e.0 == effect).map(|e| e.1)
+}
+
 /// The module of a channel strip parameter, among [`MODULES`].
 pub fn module_of(param: &str) -> Option<&'static str> {
     match param {
@@ -256,12 +270,44 @@ pub fn module_of(param: &str) -> Option<&'static str> {
 }
 
 /// The channel strip modules set by hand on a track with these effects: switched on where no
-/// preparation was made, or changed since the preparation wrote them.
+/// preparation was made, or changed since the preparation wrote them; then the effects it
+/// added that were changed since (see [`EFFECTS`]).
 pub fn hands(inserts: &[crate::model::Insert], prepared: Option<&Prepared>) -> Vec<&'static str> {
+    let done = prepared.filter(|p| p.cleaned || p.brought_out);
+    let mut found = strip_hands(inserts, done);
+    let Some(done) = done else {
+        return found;
+    };
+    for id in done.inserts.iter().chain(&done.out_inserts) {
+        let Some(insert) = inserts.iter().find(|i| i.id == *id) else {
+            continue;
+        };
+        let Some(hand) = effect_hand(&insert.effect) else {
+            continue;
+        };
+        let changed = done
+            .wrote_inserts
+            .iter()
+            .find(|w| w.0 == *id)
+            .is_some_and(|w| {
+                w.1.iter().any(|(k, v)| {
+                    insert
+                        .params
+                        .get(k)
+                        .is_some_and(|now| (now - v).abs() > 1e-3)
+                })
+            });
+        if (changed || done.hands.iter().any(|h| h == hand)) && !found.contains(&hand) {
+            found.push(hand);
+        }
+    }
+    found
+}
+
+fn strip_hands(inserts: &[crate::model::Insert], done: Option<&Prepared>) -> Vec<&'static str> {
     let Some(strip) = inserts.iter().find(|i| i.effect == routing::STRIP) else {
         return Vec::new();
     };
-    let done = prepared.filter(|p| p.cleaned || p.brought_out);
     // Bypassed, its modules are off: what they were counts.
     let switched = done.and_then(|d| d.bypassed.as_ref());
     let value = |k: &str| {
@@ -552,23 +598,47 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
     let done = project.track(track)?.prepared.clone().unwrap_or_default();
     let done_trim = done.trim;
     let fader = project.track(track)?.gain_db;
-    let cleaning: Vec<&Added> = p.inserts.iter().filter(|a| !a.out).collect();
-    let out: Vec<&Added> = p.inserts.iter().filter(|a| a.out).collect();
+    // Effects it added and the hand changed since stay as they are, and its own.
+    let by_hand_ids: Vec<InsertId> = project.track(track).map_or_default(|t| {
+        t.inserts
+            .iter()
+            .filter(|i| {
+                (done.inserts.contains(&i.id) || done.out_inserts.contains(&i.id))
+                    && effect_hand(&i.effect).is_some_and(|h| p.hands.iter().any(|x| x == h))
+            })
+            .map(|i| i.id)
+            .collect()
+    });
+    let mine = |a: &&Added| effect_hand(&a.effect).is_none_or(|h| !p.hands.iter().any(|x| x == h));
+    let cleaning: Vec<&Added> = p.inserts.iter().filter(|a| !a.out).filter(mine).collect();
+    let out: Vec<&Added> = p.inserts.iter().filter(|a| a.out).filter(mine).collect();
+    let free = |ids: &[InsertId]| -> Vec<InsertId> {
+        ids.iter()
+            .filter(|id| !by_hand_ids.contains(id))
+            .copied()
+            .collect()
+    };
     // The same effects as last time stay in place, only their settings change: nothing is
     // rebuilt under a preparation heard while it is adjusted.
     let (reuse, left) = if done.cleaned && p.clean {
-        reusable(project, track, &done.inserts, &cleaning)
+        reusable(project, track, &free(&done.inserts), &cleaning)
     } else {
         Default::default()
     };
     let (reuse_out, left_out) = if done.brought_out && p.bring_out {
-        reusable(project, track, &done.out_inserts, &out)
+        reusable(project, track, &free(&done.out_inserts), &out)
     } else {
         Default::default()
     };
     let kept = |reuse: &[Option<InsertId>], left: &[InsertId]| -> Vec<InsertId> {
         let held = left.iter().filter(|_| p.hold);
-        reuse.iter().flatten().chain(held).copied().collect()
+        reuse
+            .iter()
+            .flatten()
+            .chain(held)
+            .chain(&by_hand_ids)
+            .copied()
+            .collect()
     };
     take_back(
         project,
@@ -621,8 +691,15 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
             }
         }
     };
+    let by_hand_of = |ids: &[InsertId]| -> Vec<InsertId> {
+        ids.iter()
+            .filter(|id| by_hand_ids.contains(id))
+            .copied()
+            .collect()
+    };
     let inserts = if p.clean {
-        let mut placed = place(project, track, &cleaning, &reuse, strip)?;
+        let mut placed = by_hand_of(&done.inserts);
+        placed.extend(place(project, track, &cleaning, &reuse, strip)?);
         hold(project, &mut placed, &left);
         placed
     } else {
@@ -633,7 +710,8 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
     };
     let out_inserts = if p.bring_out {
         let after = inserts.last().copied().or(strip);
-        let mut placed = place(project, track, &out, &reuse_out, after)?;
+        let mut placed = by_hand_of(&done.out_inserts);
+        placed.extend(place(project, track, &out, &reuse_out, after)?);
         hold(project, &mut placed, &left_out);
         placed
     } else {
@@ -675,6 +753,21 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
             space = true;
         }
     }
+    // What was written on each effect; those set by hand keep what was written first.
+    let wrote_inserts = project.track(track).map_or_default(|t| {
+        inserts
+            .iter()
+            .chain(&out_inserts)
+            .filter_map(|id| {
+                if by_hand_ids.contains(id) {
+                    return done.wrote_inserts.iter().find(|w| w.0 == *id).cloned();
+                }
+                let i = t.inserts.iter().find(|i| i.id == *id)?;
+                let params = i.params.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                Some((*id, params))
+            })
+            .collect()
+    });
     let t = project.track_mut(track)?;
     let mut pan = before.as_ref().and_then(|b| b.pan).filter(|_| !p.bring_out);
     if let Some(to) = p.pan {
@@ -724,6 +817,7 @@ pub fn prepare(project: &mut Project, track: TrackId, p: &Preparation) -> Option
         wrote_pan: pan.map(|_| t.pan),
         wrote_gain: gain.map(|_| t.gain_db),
         wrote_trim: trim.map(|_| t.trim_db),
+        wrote_inserts,
         bypassed: None,
     });
     Some(())
@@ -1447,6 +1541,29 @@ mod tests {
             strip.params["comp"], 0.0,
             "what the preparation set is gone"
         );
+    }
+
+    #[test]
+    fn an_effect_it_added_and_the_hand_changed_stays_as_it_is_when_mixed_again() {
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("Lead vox");
+        prepare(&mut p, t, &cleaning()).unwrap();
+        let eq = p.track(t).unwrap().inserts[1].id;
+        routing::set_insert_param(&mut p, Channel::Track(t), eq, "b1_freq", 2800.0);
+        let track = p.track(t).unwrap();
+        let found = hands(&track.inserts, track.prepared.as_ref());
+        assert_eq!(found, ["cuts"]);
+        let mut again = cleaning();
+        again.inserts[0].params = vec![("b1_used".into(), 1.0), ("b1_freq".into(), 4000.0)];
+        again.hands = found.iter().map(|h| (*h).to_owned()).collect();
+        prepare(&mut p, t, &again).unwrap();
+        let track = p.track(t).unwrap();
+        let effects: Vec<&str> = track.inserts.iter().map(|i| i.effect.as_str()).collect();
+        assert_eq!(effects, [routing::STRIP, "eq", "deesser"], "no second EQ");
+        assert_eq!(track.inserts[1].params["b1_freq"], 2800.0);
+        let done = track.prepared.as_ref().unwrap();
+        assert!(done.inserts.contains(&eq), "still part of the Express Mix");
+        assert_eq!(hands(&track.inserts, Some(done)), ["cuts"]);
     }
 
     #[test]

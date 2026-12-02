@@ -1250,6 +1250,54 @@ fn an_express_mix_switched_off_stays_off_on_cancel_and_comes_back_on_apply() {
 }
 
 #[test]
+fn express_mix_opens_again_with_what_was_chosen_and_new_tracks_left_out() {
+    let mut h = Harness::with_song("express-memory");
+    h.frame(Vec::new());
+    let tracks = named(&h.app.doc.borrow(), &["Keys", "Drums"]);
+    let (keys, drums) = (tracks[0], tracks[1]);
+    let open = |h: &mut Harness, tracks: Vec<audiostrada_core::TrackId>| {
+        h.app.doc.borrow_mut().set_track_selection(tracks);
+        h.act(Action::PrepareTracks);
+        wait_prepared(h);
+    };
+    open(&mut h, tracks.clone());
+    let steps = h.app.prepare.steps_of(keys);
+    assert!(!steps.is_empty(), "something is proposed for the keys");
+    h.app.prepare.set_step(keys, 0, !steps[0].0, 0.8);
+    h.app.prepare.include(drums, false);
+    h.app.prepare.apply_now(&mut h.app.doc.borrow_mut());
+    let mut tone = None;
+    h.app.doc.borrow_mut().history_mut().edit("Bass", |p| {
+        let bass = p.add_track("Bass");
+        let note = Note {
+            start: 0,
+            length: 24_000,
+            key: 36,
+            velocity: 100,
+            channel: 0,
+            probability: 100,
+            muted: false,
+        };
+        routing::add_insert(p, Channel::Track(bass), "synth", Default::default());
+        p.add_midi_clip(bass, 0, 96_000, vec![note]);
+        tone = Some(bass);
+    });
+    let tone = tone.unwrap();
+    open(&mut h, vec![keys, drums, tone]);
+    let shown = h.app.prepare.tracks_shown();
+    assert_eq!(
+        shown,
+        [
+            (keys, true, false),
+            (drums, false, false),
+            (tone, false, true)
+        ]
+    );
+    assert_eq!(h.app.prepare.steps_of(keys)[0], (!steps[0].0, 0.8));
+    h.app.prepare.cancel_now(&mut h.app.doc.borrow_mut());
+}
+
+#[test]
 fn what_is_new_opens_once_after_an_update() {
     let mut h = Harness::new("whats-new");
     h.app.prefs.seen_version = Some("0.0.1".into());

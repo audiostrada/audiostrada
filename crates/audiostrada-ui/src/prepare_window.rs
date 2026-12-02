@@ -193,6 +193,10 @@ struct Row {
     leveling: Option<(Settings, std::thread::JoinHandle<f32>)>,
     /// Channel strip modules set by hand: left as they are.
     hands: Vec<&'static str>,
+    /// Not there at the last Express Mix: left out until ticked.
+    new: bool,
+    /// What was chosen for it last time, given back once it is measured.
+    memory: Option<Memory>,
 }
 
 /// What the right side shows.
@@ -534,35 +538,89 @@ fn propose(
         .collect()
 }
 
-/// The channel strip module a step sets, when it sets one.
+/// The channel strip module or the effect a step sets, by the name its hand goes by (see
+/// `write::hands`).
 fn by_hand(step: &Step) -> Option<&'static str> {
     match step {
         Step::Filters { .. } => Some("filters"),
         Step::Gate { .. } => Some("gate"),
         Step::Eq { .. } => Some("eq"),
         Step::Compressor { .. } => Some("comp"),
+        Step::Resonance(_) | Step::Plosives(_) => Some("cuts"),
+        Step::DeEss { .. } => Some("deess"),
+        Step::Transient { .. } => Some("transient"),
         _ => None,
     }
 }
 
+/// The kind of a step, as kept with the project.
+fn kind(step: &Step) -> &'static str {
+    match step {
+        Step::Filters { .. } => "filters",
+        Step::Resonance(_) => "resonance",
+        Step::Plosives(_) => "plosives",
+        Step::DeEss { .. } => "deess",
+        Step::Gate { .. } => "gate",
+        Step::Eq { .. } => "eq",
+        Step::Compressor { .. } => "comp",
+        Step::Transient { .. } => "transient",
+        Step::Ride(_) => "ride",
+        Step::StripSilence(_) => "strip_silence",
+    }
+}
+
+/// A step as chosen: its kind, ticked or not, its amount.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Pick {
+    kind: String,
+    on: bool,
+    amount: f32,
+}
+
+fn picks(steps: &[Choice]) -> Vec<Pick> {
+    steps
+        .iter()
+        .map(|c| Pick {
+            kind: kind(&c.step).to_owned(),
+            on: c.on,
+            amount: c.amount,
+        })
+        .collect()
+}
+
 /// Keeps in `new` what was ticked and dosed by hand in `old`, step by step of the same kind.
-fn carry(old: &[Choice], new: &mut [Choice]) {
-    let kind = |c: &Choice| std::mem::discriminant(&c.step);
-    let rank = |list: &[Choice], k: usize| {
-        list[..k]
-            .iter()
-            .filter(|c| kind(c) == kind(&list[k]))
-            .count()
-    };
+fn carry(old: &[Pick], new: &mut [Choice]) {
+    let rank = |kinds: &[&str], k: usize| kinds[..k].iter().filter(|x| **x == kinds[k]).count();
+    let olds: Vec<&str> = old.iter().map(|p| p.kind.as_str()).collect();
+    let news: Vec<&str> = new.iter().map(|c| kind(&c.step)).collect();
     for k in 0..new.len() {
-        let n = rank(new, k);
-        if let Some(o) =
-            (0..old.len()).find(|&j| kind(&old[j]) == kind(&new[k]) && rank(old, j) == n)
-        {
+        let n = rank(&news, k);
+        if let Some(o) = (0..old.len()).find(|&j| olds[j] == news[k] && rank(&olds, j) == n) {
             new[k].on = old[o].on;
-            new[k].amount = old[o].amount;
+            new[k].amount = old[o].amount.clamp(0.0, 1.0);
         }
     }
+}
+
+/// What was chosen for a track at the last Apply, saved with the project.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Memory {
+    track: TrackId,
+    included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instrument: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<Pick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    console: Option<Console>,
+}
+
+fn memories(project: &Project) -> Vec<Memory> {
+    project
+        .extensions
+        .get(write::TRACKS)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// The steps kept, each at its amount.
@@ -855,6 +913,51 @@ impl PrepareWindow {
         !self.rows.is_empty() && self.rows.iter().all(|r| matches!(r.state, State::Ready(_)))
     }
 
+    /// Each track: included, new.
+    #[cfg(test)]
+    pub fn tracks_shown(&self) -> Vec<(TrackId, bool, bool)> {
+        self.rows
+            .iter()
+            .map(|r| (r.track, r.included, r.new))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn include(&mut self, track: TrackId, on: bool) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.track == track) {
+            row.included = on;
+            self.dirty = true;
+        }
+    }
+
+    /// The steps of a track: ticked, amount.
+    #[cfg(test)]
+    pub fn steps_of(&self, track: TrackId) -> Vec<(bool, f32)> {
+        match self
+            .rows
+            .iter()
+            .find(|r| r.track == track)
+            .map(|r| &r.state)
+        {
+            Some(State::Ready(r)) => r.steps.iter().map(|c| (c.on, c.amount)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_step(&mut self, track: TrackId, k: usize, on: bool, amount: f32) {
+        if let Some(State::Ready(r)) = self
+            .rows
+            .iter_mut()
+            .find(|r| r.track == track)
+            .map(|r| &mut r.state)
+        {
+            r.steps[k].on = on;
+            r.steps[k].amount = amount;
+            self.dirty = true;
+        }
+    }
+
     /// Before or After, as clicked.
     #[cfg(test)]
     pub fn hear(&mut self, after: bool) {
@@ -1028,9 +1131,30 @@ impl PrepareWindow {
                     level_of: Vec::new(),
                     leveling: None,
                     hands,
+                    new: false,
+                    memory: None,
                 })
             })
             .collect();
+        let memories = memories(doc.project());
+        let several = self.rows.len() > 1;
+        for row in &mut self.rows {
+            row.memory = memories.iter().find(|m| m.track == row.track).cloned();
+            match &row.memory {
+                Some(m) => row.included = m.included || !several,
+                None => row.new = several && !memories.is_empty(),
+            }
+            row.included &= !row.new;
+        }
+        // Their instruments were checked last time: no need to check them again.
+        if self.view == View::Check
+            && self
+                .rows
+                .iter()
+                .all(|r| r.memory.as_ref().is_some_and(|m| m.instrument.is_some()))
+        {
+            self.view = View::Overview;
+        }
         let project = doc.project();
         let off = project.express_off.clone().filter(|_| !self.single());
         let off_on = project.tracks.iter().filter(|t| {
@@ -1102,11 +1226,18 @@ impl PrepareWindow {
                 },
                 State::Analysing(handle, timeline) if handle.is_finished() => match handle.join() {
                     Ok(analysis) if analysis.report.integrated.is_some() => {
-                        let (instrument, guess) = match &row.bus {
+                        let (mut instrument, mut guess) = match &row.bus {
                             Some(bus) => guess_bus(doc, row.track, &bus.members),
                             None => guess(doc, row.track, &analysis, &names),
                         };
-                        let steps = propose(
+                        let memory = row.memory.take();
+                        let remembered = memory
+                            .as_ref()
+                            .and_then(|m| Instrument::from_id(m.instrument.as_deref()?));
+                        if let Some(i) = remembered.filter(|_| guess != Guess::Chosen) {
+                            (instrument, guess) = (i, Guess::Chosen);
+                        }
+                        let mut steps = propose(
                             &analysis,
                             instrument,
                             mode,
@@ -1114,6 +1245,10 @@ impl PrepareWindow {
                             row.bus.as_ref(),
                             &row.hands,
                         );
+                        let memory = memory.filter(|_| remembered == Some(instrument));
+                        if let Some(m) = &memory {
+                            carry(&m.steps, &mut steps);
+                        }
                         row.heard = false;
                         self.dirty = true;
                         State::Ready(Box::new(Ready {
@@ -1122,7 +1257,7 @@ impl PrepareWindow {
                             instrument,
                             guess,
                             steps,
-                            console: None,
+                            console: memory.and_then(|m| m.console),
                         }))
                     }
                     Ok(_) => State::Failed(tr("The track is silent").to_owned()),
@@ -1473,6 +1608,8 @@ impl PrepareWindow {
                 level_of: Vec::new(),
                 leveling: None,
                 hands: Vec::new(),
+                new: false,
+                memory: None,
             });
         }
         self.view = match shown.and_then(|t| self.rows.iter().position(|r| r.track == t)) {
@@ -1690,6 +1827,7 @@ impl PrepareWindow {
             ..self.kept()
         });
         let (flavor, fixed, space) = (self.flavor, self.spaces_fixed.clone(), self.space());
+        let remembered = self.remembered(doc.project());
         self.restore(doc);
         let off = self.off_was.0.is_some();
         doc.history_mut().edit(tr("Express Mix"), |p| {
@@ -1714,6 +1852,9 @@ impl PrepareWindow {
             }
             write_all(p, &plan, (flavor, space), &fixed, console);
             write::tidy_space(p);
+            if let Ok(value) = serde_json::to_value(&remembered) {
+                p.extensions.insert(write::TRACKS.to_owned(), value);
+            }
             if let Some(kept) = &kept {
                 write::master_headroom(p, lowered);
                 if let Ok(value) = serde_json::to_value(kept) {
@@ -1733,6 +1874,32 @@ impl PrepareWindow {
         self.mode = None;
         self.mix = None;
         self.rows.clear();
+    }
+
+    /// What is chosen for each track measured, with what was kept for the others.
+    fn remembered(&self, project: &Project) -> Vec<Memory> {
+        let mut list: Vec<Memory> = memories(project)
+            .into_iter()
+            .filter(|m| project.track(m.track).is_some())
+            .filter(|m| {
+                !self
+                    .rows
+                    .iter()
+                    .any(|r| r.track == m.track && matches!(r.state, State::Ready(_)))
+            })
+            .collect();
+        for row in self.rows.iter().filter(|r| r.group.is_none()) {
+            if let State::Ready(r) = &row.state {
+                list.push(Memory {
+                    track: row.track,
+                    included: row.included,
+                    instrument: Some(r.instrument.id().to_owned()),
+                    steps: picks(&r.steps),
+                    console: r.console,
+                });
+            }
+        }
+        list
     }
 
     /// Closes without keeping anything.
@@ -1780,7 +1947,7 @@ impl PrepareWindow {
                     row.bus.as_ref(),
                     &row.hands,
                 );
-                carry(&r.steps, &mut steps);
+                carry(&picks(&r.steps), &mut steps);
                 r.steps = steps;
             }
         }
@@ -3055,7 +3222,10 @@ fn track_row(
     painter
         .with_clip_rect(Rect::from_min_max(
             pos2(left, rect.top()),
-            pos2(mute_rect.left() - 6.0, rect.bottom()),
+            pos2(
+                mute_rect.left() - if row.new { 70.0 } else { 6.0 },
+                rect.bottom(),
+            ),
         ))
         .text(
             pos2(left, on.center().y),
@@ -3064,6 +3234,9 @@ fn track_row(
             theme::strong(12.5),
             ink,
         );
+    if row.new {
+        new_tag(ui, p, pos2(mute_rect.left() - 8.0, on.center().y));
+    }
     let line = Rect::from_min_max(
         pos2(left, rect.top() + 29.0),
         pos2(rect.right() - 8.0, rect.bottom() - 4.0),
@@ -3130,6 +3303,26 @@ fn track_row(
     (response.clicked(), changed)
 }
 
+/// Marks a track that was not there at the last Express Mix, ending at `right`.
+fn new_tag(ui: &Ui, p: &Palette, right: egui::Pos2) {
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(tr("New").to_owned(), FontId::proportional(10.0), EXPRESS);
+    let rect = Rect::from_min_size(
+        pos2(right.x - galley.size().x - 10.0, right.y - 8.0),
+        vec2(galley.size().x + 10.0, 16.0),
+    );
+    painter.rect_filled(rect, 8.0, theme::mix(p.surface, EXPRESS, 0.18));
+    painter.galley(rect.center() - galley.size() / 2.0, galley, EXPRESS);
+    ui.interact(
+        rect,
+        ui.scope_id().with(("new", right.x as i32, right.y as i32)),
+        Sense::hover(),
+    )
+    .on_hover_text(tr(
+        "Not there at the last Express Mix: left out until you switch it on",
+    ));
+}
+
 /// A track on the check screen, on one line: its color, whether it is included, its name,
 /// its instrument as found (or the listening going on), its mute and solo. True when its
 /// proposal changed.
@@ -3187,7 +3380,10 @@ fn check_row(
     painter
         .with_clip_rect(Rect::from_min_max(
             pos2(name_left, rect.top()),
-            pos2(combo_left - 10.0, rect.bottom()),
+            pos2(
+                combo_left - if row.new { 74.0 } else { 10.0 },
+                rect.bottom(),
+            ),
         ))
         .text(
             pos2(name_left, rect.center().y),
@@ -3196,6 +3392,9 @@ fn check_row(
             theme::strong(13.0),
             ink,
         );
+    if row.new {
+        new_tag(ui, p, pos2(combo_left - 12.0, rect.center().y));
+    }
     let (mute, solo) = doc
         .project()
         .track(row.track)
@@ -4962,6 +5161,11 @@ pub fn run(doc: &mut Document, request: &Request) -> Result<usize, String> {
     }
     if let Some(v) = request.balance {
         window.balance = unit(v);
+    }
+    // Every track asked for is mixed, new or left out last time.
+    for row in &mut window.rows {
+        row.included = true;
+        row.new = false;
     }
     let started = std::time::Instant::now();
     loop {
