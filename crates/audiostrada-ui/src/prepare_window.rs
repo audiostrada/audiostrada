@@ -4852,6 +4852,8 @@ pub fn strip_line(ui: &mut Ui, doc: &mut Document, track: TrackId, width: f32) {
         .as_ref()
         .is_some_and(|d| write::is_space(&d.instrument))
     {
+        // Its room kept: the strip's lists line up with the others'.
+        ui.horizontal(|ui| ui.allocate_exact_size(vec2(width - 2.0, 15.0), Sense::hover()));
         return;
     }
     let done = prepared.as_ref().filter(|d| d.cleaned || d.brought_out);
