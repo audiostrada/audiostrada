@@ -48,4 +48,5 @@ jobs:
             --include '*.deb' --include '*.rpm' --cache-control 'public, max-age=31536000, immutable'
           aws s3 sync repo "$bucket" --endpoint-url "$R2" --exclude '*.deb' --exclude '*.rpm' \
             --cache-control 'no-cache'
-          aws s3 sync repo "$bucket" --endpoint-url "$R2" --delete
+          # The plugins' installers share the bucket: their folder is left alone.
+          aws s3 sync repo "$bucket" --endpoint-url "$R2" --delete --exclude 'plugins/*'
