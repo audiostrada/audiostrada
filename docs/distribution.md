@@ -59,12 +59,12 @@ binaires non signés.
   d'application). La variable `AUDIOSTRADA_BUNDLE_ID` fixe l'identifiant (sinon
   `com.audiostrada.AudioStrada`). Les droits du runtime durci (`packaging/macos/entitlements.plist`)
   autorisent le micro et le chargement de plugins signés par leurs éditeurs.
-- **Windows** : Azure Artifact Signing signe `audiostrada.exe` puis l'installeur. Il faut un compte
-  Artifact Signing validé (organisation), une App Registration ayant le rôle « Artifact
-  Signing Certificate Profile Signer », et :
-  - secrets : `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` ;
-  - variables : `AZURE_SIGNING_ENDPOINT` (celui de la région du compte, par exemple
-    `https://weu.codesigning.azure.net/`), `AZURE_SIGNING_ACCOUNT`, `AZURE_CERTIFICATE_PROFILE`.
+- **Windows** : un certificat Certum cloud (SimplySign) signe `audiostrada.exe`,
+  `audiostrada-mp3.exe` puis l'installeur, avec [ssign](https://github.com/le-syl21/ssign), sans
+  SimplySign Desktop. Le job Windows tourne dans l'environnement GitHub `signing`, qui attend
+  l'approbation du propriétaire et porte les secrets `CERTUM_EMAIL` (e-mail du compte SimplySign)
+  et `CERTUM_OTP` (l'URI `otpauth://` du QR code d'activation, à garder comme une clé privée ;
+  en cas de fuite, redemander une activation à Certum).
 
   Même signé, SmartScreen peut avertir les premières semaines, le temps que la réputation se
   construise.

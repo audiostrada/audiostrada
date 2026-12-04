@@ -62,8 +62,10 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    # Holds the Certum secrets; each run waits for the owner's approval.
+    environment: signing
     env:
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
     steps:
       - uses: actions/checkout@v7
       - name: Release date
@@ -74,20 +76,13 @@ jobs:
       - run: cargo build -p audiostrada-app --profile dist --locked --features $env:AUDIOSTRADA_FEATURES
       - run: cargo build -p audiostrada-mp3 --profile dist --locked
       - name: Sign the program
-        if: env.AZURE_CLIENT_ID != ''
-        uses: azure/artifact-signing-action@v2
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
-          files-folder: ${{ github.workspace }}\target\dist
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+        if: env.CERTUM_EMAIL != ''
+        shell: bash
+        env:
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          cargo install ssign --version 0.1.12 --locked
+          ssign target/dist/audiostrada.exe target/dist/audiostrada-mp3.exe
       - run: choco install innosetup -y --no-progress
       - name: Installer
         shell: pwsh
@@ -95,20 +90,11 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" packaging\windows\audiostrada.iss
       - name: Sign the installer
-        if: env.AZURE_CLIENT_ID != ''
-        uses: azure/artifact-signing-action@v2
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
-          files-folder: ${{ github.workspace }}\target\installer
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+        if: env.CERTUM_EMAIL != ''
+        shell: bash
+        env:
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: ssign target/installer/*.exe
       - uses: actions/upload-artifact@v7
         with:
           name: windows
