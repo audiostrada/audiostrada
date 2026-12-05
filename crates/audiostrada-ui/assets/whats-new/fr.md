@@ -1,3 +1,8 @@
+## 1.0.0
+
+- AudioStrada 1.0 : la première version publique.
+- Windows : le programme et son installateur sont signés.
+
 ## 0.3.1
 
 - Effets : les réglages et les presets changent sans clic, et les paliers d'automation tombent au bon moment.

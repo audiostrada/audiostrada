@@ -1,3 +1,8 @@
+## 1.0.0
+
+- AudioStrada 1.0: the first public release.
+- Windows: the program and its installer are signed.
+
 ## 0.3.1
 
 - Effects: settings and presets change without clicks, and automation steps land on time.
