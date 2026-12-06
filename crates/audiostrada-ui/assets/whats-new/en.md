@@ -1,3 +1,8 @@
+## 1.0.1
+
+- Interface: much lighter on the processor and the graphics card. Moving the mouse draws at most one frame per screen refresh, and the window rests once the song is stopped and silent, even with armed instrument tracks.
+- No crash report any more on a system without fonts.
+
 ## 1.0.0
 
 - AudioStrada 1.0: the first public release.

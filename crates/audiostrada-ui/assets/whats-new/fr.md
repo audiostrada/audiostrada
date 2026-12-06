@@ -1,3 +1,8 @@
+## 1.0.1
+
+- Interface : beaucoup plus légère pour le processeur et la carte graphique. Bouger la souris dessine au plus une image par rafraîchissement de l'écran, et la fenêtre se repose dès que le morceau est arrêté et silencieux, même avec des pistes d'instruments armées.
+- Plus de rapport de plantage sur un système sans polices.
+
 ## 1.0.0
 
 - AudioStrada 1.0 : la première version publique.
