@@ -38,12 +38,20 @@ fn crash_dir() -> Option<PathBuf> {
     crate::config_dir().map(|d| d.join("audiostrada").join("crashes"))
 }
 
+/// The thread eframe looks for the system's fonts in.
+const SYSTEM_FONTS_THREAD: &str = "egui_system_font_provider";
+
 /// Writes a report of every panic to the crashes folder, then lets the panic go on; `log` is
 /// the session's log.
 pub fn install(log: Option<PathBuf>) {
     let _ = LOG.set(log);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Without any font installed the system font lookup fails: the built-in fonts stay.
+        if std::thread::current().name() == Some(SYSTEM_FONTS_THREAD) {
+            tracing::warn!("system fonts unavailable: {info}");
+            return;
+        }
         if !WRITING.swap(true, Ordering::SeqCst) {
             write_crash(info);
             WRITING.store(false, Ordering::SeqCst);
