@@ -258,7 +258,7 @@ impl PreferencesWindow {
                         self.sidebar(ui);
                         ui.add_space(24.0);
                         ui.vertical(|ui| {
-                            ui.set_height(BODY);
+                            ui.set_height(BODY.min(dialog::body_room(ui.ctx())));
                             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                             page_header(ui, self.tab);
                             egui::ScrollArea::vertical()

@@ -19,6 +19,34 @@ const TITLE: f32 = 56.0;
 const ACTIONS: f32 = 52.0;
 /// Width of the labels of [`field`].
 const LABEL: f32 = 200.0;
+/// Room kept around a dialog on its screen: the desktop's panels, the body's margins.
+const SCREEN_MARGIN: f32 = 112.0;
+
+/// The tallest a dialog's body may be on its screen (in the main window when drawn inside it):
+/// a taller body scrolls, so that the actions stay in sight at large interface scales.
+pub(crate) fn body_room(ctx: &egui::Context) -> f32 {
+    let height = if ctx.embed_viewports() {
+        Some(ctx.content_rect().height())
+    } else {
+        ctx.input(|i| i.viewport().monitor_size).map(|m| m.y)
+    };
+    height.map_or(f32::INFINITY, |h| {
+        (h - TITLE - ACTIONS - SCREEN_MARGIN).max(160.0)
+    })
+}
+
+/// Draws a dialog's body, scrolling when its screen has no room for it.
+fn body(ui: &mut Ui, id: &str, width: f32, add: &mut impl FnMut(&mut Ui, Part)) {
+    let room = body_room(ui.ctx());
+    egui::ScrollArea::vertical()
+        .id_salt(("dialog-body", id))
+        .max_height(room)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_width(width);
+            add(ui, Part::Body);
+        });
+}
 
 /// What [`Dialog::show`] asks to be drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +144,7 @@ impl<'a> Dialog<'a> {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     ui.set_width(width - 40.0);
-                    add(ui, Part::Body);
+                    body(ui, self.id, width - 40.0, &mut add);
                 });
             footer(ui, &p, width, |ui| add(ui, Part::Actions));
         };
@@ -158,8 +186,8 @@ impl<'a> Dialog<'a> {
         let place_key = egui::Id::unique(("dialog-place", self.id));
         let width = self.width;
         let size = ctx
-            .data(|d| d.get_temp::<egui::Vec2>(size_key))
-            .unwrap_or(vec2(width, 320.0));
+            .data(|d| d.get_temp::<(egui::Vec2, f32)>(size_key))
+            .map_or(vec2(width, 320.0), |(size, _)| size);
         // Chosen once per opening: a position that changes between frames moves the window.
         let place = ctx
             .data(|d| d.get_temp::<egui::Pos2>(place_key))
@@ -209,16 +237,18 @@ impl<'a> Dialog<'a> {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         ui.set_width(width - 40.0);
-                        add(ui, Part::Body);
+                        body(ui, self.id, width - 40.0, add);
                     });
                 footer(ui, p, width, |ui| add(ui, Part::Actions));
                 // The window follows its content.
                 let wanted = vec2(width, ui.min_rect().height().ceil());
                 let inner = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+                // Asked again after the interface scale changed: the window kept its pixels.
+                let asked = (wanted, ctx.zoom_factor());
                 if inner.is_some_and(|s| (s - wanted).abs().max_elem() > 1.0)
-                    && ctx.data(|d| d.get_temp::<egui::Vec2>(size_key)) != Some(wanted)
+                    && ctx.data(|d| d.get_temp::<(egui::Vec2, f32)>(size_key)) != Some(asked)
                 {
-                    ctx.data_mut(|d| d.insert_temp(size_key, wanted));
+                    ctx.data_mut(|d| d.insert_temp(size_key, asked));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
                 }
             });
