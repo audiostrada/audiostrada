@@ -62,7 +62,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    # Holds the Certum secrets; each run waits for the owner's approval.
+    # Holds the Certum secrets, given only to runs of a version tag (v*).
     environment: signing
     env:
       CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
