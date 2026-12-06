@@ -58,6 +58,8 @@ pub struct SequencerState {
     pending: Option<usize>,
     /// Names being typed for variations.
     naming: std::collections::HashMap<u8, String>,
+    /// The notes, grid and swing last found right (the notes held, so they cannot change).
+    swing_found: Option<(Arc<Vec<Note>>, Grid, f32)>,
 }
 
 impl Default for SequencerState {
@@ -71,6 +73,7 @@ impl Default for SequencerState {
             new_bars: 4,
             pending: None,
             naming: Default::default(),
+            swing_found: None,
         }
     }
 }
@@ -1153,8 +1156,15 @@ pub fn show(
     };
     let grid = grid_of(params, &clip);
     let notes: Arc<Vec<Note>> = clip.notes.clone().unwrap_or_default();
-    if let Some(swing) = swing_of(&notes, &grid, state.swing) {
-        state.swing = swing;
+    let found = state
+        .swing_found
+        .as_ref()
+        .is_some_and(|(n, g, s)| Arc::ptr_eq(n, &notes) && *g == grid && *s == state.swing);
+    if !found {
+        if let Some(swing) = swing_of(&notes, &grid, state.swing) {
+            state.swing = swing;
+        }
+        state.swing_found = Some((Arc::clone(&notes), grid, state.swing));
     }
     let swing = state.swing;
     let chain = chain(&clip.variations, &notes, &grid, swing);

@@ -157,6 +157,9 @@ comments on public items and modules, in the same plain style. No emojis, no em 
   draws a mouse cursor; see `video_capture.rs`.
 - `audiostrada --control PORT` lets `audiostrada mcp --connect PORT` drive a running window
   through the Model Context Protocol (`crates/audiostrada-ui/src/control.rs` lists the tools).
+- `AUDIOSTRADA_FRAME_STATS=1` prints every second the main window's frames, the time spent
+  building them (in all, by panel) and what asked for them (`file:line` of the repaint request;
+  egui's `context.rs` is input).
 - `audiostrada help` lists the command line (render, compare, latency, devices, plugin scan).
 
 ## Windowing: floating windows

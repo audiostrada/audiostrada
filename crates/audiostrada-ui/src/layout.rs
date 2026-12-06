@@ -22,6 +22,20 @@ pub enum Pane {
 }
 
 impl Pane {
+    /// The panel's name in the frame statistics.
+    pub fn stats_name(self) -> &'static str {
+        match self {
+            Pane::Timeline => "timeline",
+            Pane::Mixer => "mixer",
+            Pane::Browser => "browser",
+            Pane::Inspector => "inspector",
+            Pane::Markers => "markers",
+            Pane::PianoRoll => "piano roll",
+            Pane::Rack => "rack",
+            Pane::Strip => "strip",
+        }
+    }
+
     pub const ALL: [Pane; 8] = [
         Pane::Timeline,
         Pane::Mixer,

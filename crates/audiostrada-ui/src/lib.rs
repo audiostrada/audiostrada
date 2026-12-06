@@ -25,6 +25,7 @@ mod effect_shot;
 mod export_window;
 pub mod extension;
 mod favorites;
+mod frame_stats;
 pub(crate) use audiostrada_editors::gear;
 mod host;
 pub use audiostrada_editors::{i18n, trf};
@@ -128,6 +129,8 @@ const REFRESH: Duration = audiostrada_editors::REFRESH;
 pub(crate) use audiostrada_editors::controls::{animate, paint_logo};
 /// Repaint rate at rest (stopped, silent): input still repaints at once.
 const IDLE_REFRESH: Duration = Duration::from_millis(250);
+/// The screen's refresh period, when it does not tell.
+const SCREEN_FRAME: Duration = Duration::from_micros(16_667);
 /// At rest with a plugin's window open.
 const PLUGIN_REFRESH: Duration = Duration::from_millis(50);
 const SCREENSHOT_FRAME: u32 = 60;
@@ -371,6 +374,7 @@ impl Views {
 
 impl PaneContent for Views {
     fn pane_ui(&mut self, ui: &mut egui::Ui, pane: Pane) {
+        let _timed = frame_stats::scope(pane.stats_name());
         match pane {
             // The mixer scrolls its strips itself; in its own window, or tall enough, it shows
             // its lists.
@@ -420,6 +424,10 @@ pub struct AudioStradaApp {
     play_start: u64,
     /// Repaint smoothly until then: something moved (playback, sound, armed tracks).
     lively_until: Instant,
+    /// When the main window's last frame began.
+    frame_started: Instant,
+    /// The refresh period of the main window's screen, and when it was last asked.
+    screen_frame: (Duration, Option<Instant>),
     /// The main or a panel's window moved, resized or (un)maximized: saved on exit.
     windows_changed: bool,
     /// Frames left before maximizing the main window again: asked while it is still hidden
@@ -586,6 +594,8 @@ impl AudioStradaApp {
             midi_inputs: None,
             play_start: 0,
             lively_until: Instant::now(),
+            frame_started: Instant::now(),
+            screen_frame: (SCREEN_FRAME, None),
             windows_changed: false,
             maximize_in: 0,
             pane_opened: HashMap::new(),
@@ -2184,12 +2194,17 @@ impl AudioStradaApp {
             let doc = self.doc.borrow();
             let player = doc.player();
             let master = player.master_meter();
-            let sounding = (0..master.channels()).any(|c| master.rms(c) > 1e-5);
-            if player.engine().playing()
-                || doc.recording().is_some()
-                || sounding
-                || doc.project().tracks.iter().any(|t| t.armed)
-            {
+            // What the meters show: a steady hiss under their floor redraws nothing.
+            let floor = 10f32.powf(audiostrada_editors::widgets::METER_FLOOR / 20.0);
+            let sounding = (0..master.channels()).any(|c| master.rms(c) > floor);
+            // An armed instrument plays through its output, which `sounding` follows; an armed
+            // audio track shows its input.
+            let listening = doc
+                .project()
+                .tracks
+                .iter()
+                .any(|t| t.armed && !doc.is_instrument_track(t.id));
+            if player.engine().playing() || doc.recording().is_some() || sounding || listening {
                 self.lively_until = now + Duration::from_millis(1500);
             }
         }
@@ -3860,6 +3875,16 @@ impl eframe::App for AudioStradaApp {
     /// Everything that must go on while the main window is hidden (covered, minimized) and
     /// a detached panel is used: the engine, devices, and what the panels ask for.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Without vertical sync, every pointer move asks for a frame: input draws at most one
+        // per screen refresh.
+        if !cfg!(test) && self.screenshot.is_none() && ctx.input(|i| !i.events.is_empty()) {
+            let wait = screen_frame(&mut self.screen_frame, frame)
+                .saturating_sub(self.frame_started.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+        self.frame_started = Instant::now();
         if !self.prefs_applied {
             set_plugin_window_parent(frame);
             windowing::install(ctx);
@@ -3892,6 +3917,7 @@ impl eframe::App for AudioStradaApp {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let _timed = frame_stats::scope("windows");
             let minimized = keep_windows_above(ctx, &self.detached);
             self.inbox.borrow_mut().closed.extend(minimized);
         }
@@ -3962,7 +3988,10 @@ impl eframe::App for AudioStradaApp {
         self.reveal_clip(ctx);
         self.follow_selection();
         self.answer_control(ctx);
-        self.doc.borrow_mut().update();
+        {
+            let _timed = frame_stats::scope("document");
+            self.doc.borrow_mut().update();
+        }
         self.stop_at_song_end();
         self.route_midi_outputs();
         ctx.request_repaint_after(self.refresh());
@@ -4160,15 +4189,19 @@ impl eframe::App for AudioStradaApp {
             self.ui_changed();
         }
         self.apply_audio_change(setup.audio);
-        let database = self.doc.borrow().player().plugins().clone();
+        let doc = self.doc.borrow();
         let outcome = self.preferences.show(
             &ctx,
             &mut self.prefs,
             &mut self.audio_settings,
             &self.host,
             self.mac,
-            (&database, self.plugin_scan.as_ref().map(|s| &*s.1)),
+            (
+                doc.player().plugins(),
+                self.plugin_scan.as_ref().map(|s| &*s.1),
+            ),
         );
+        drop(doc);
         if outcome.midi_changed {
             self.open_midi_inputs();
         }
@@ -4294,6 +4327,7 @@ impl eframe::App for AudioStradaApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint_after(self.refresh());
+        frame_stats::frame(self.frame_started.elapsed(), &ctx);
     }
 
     fn on_exit(&mut self) {
@@ -4352,6 +4386,24 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
         screens::set_x11(display && (app.prefs.x11_windows || !wayland));
     }
     eframe::run_native("AudioStrada", options, Box::new(|_cc| Ok(Box::new(app))))
+}
+
+/// The refresh period of the main window's screen, asked every few seconds (the window may
+/// have moved to another screen).
+fn screen_frame(known: &mut (Duration, Option<Instant>), frame: &eframe::Frame) -> Duration {
+    let (period, asked) = known;
+    if asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
+        *asked = Some(Instant::now());
+        *period = frame
+            .winit_window()
+            .and_then(|w| w.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz())
+            .filter(|&mhz| mhz >= 30_000)
+            .map_or(SCREEN_FRAME, |mhz| {
+                Duration::from_secs_f64(1000.0 / f64::from(mhz))
+            });
+    }
+    *period
 }
 
 /// The text of a license file dropped on the window.
