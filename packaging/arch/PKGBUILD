@@ -1,0 +1,27 @@
+# Maintainer: David Jean Louis <support at audiostrada dot com>
+pkgname=audiostrada-bin
+pkgver=1.0.0
+pkgrel=1
+_debrel=1
+pkgdesc='Digital audio workstation: recording, editing, mixing, CLAP, VST3 and LV2 plugins (official build)'
+arch=('x86_64')
+url='https://audiostrada.com'
+license=('GPL-3.0-or-later')
+# The window and graphics libraries are loaded at run time, which namcap does not see.
+depends=('alsa-lib' 'dbus' 'fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd'
+         'libpipewire' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
+         'ttf-font' 'vulkan-icd-loader' 'wayland')
+optdepends=('pipewire: plays with no audio configuration'
+            'jack: JACK backend'
+            'lilv: LV2 plugins')
+provides=('audiostrada')
+conflicts=('audiostrada')
+options=('!strip' '!debug')
+source=("https://github.com/audiostrada/audiostrada/releases/download/v${pkgver}/audiostrada_${pkgver}-${_debrel}_amd64.deb")
+sha256sums=('3a9aa85b26010219bbe204e34960f972c7767055db46d50b28f90d8eb50c54b4')
+
+package() {
+  bsdtar -xf data.tar.xz -C "$pkgdir"
+  # The APT repository's files: pacman updates the package.
+  rm -rf "$pkgdir/etc"
+}

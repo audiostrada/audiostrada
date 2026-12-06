@@ -1,0 +1,62 @@
+name: AUR
+
+# Publishes audiostrada-bin (packaging/arch/PKGBUILD) to the Arch User Repository for every
+# published release, with the release's version and the checksum of its .deb. Needs the AUR
+# account's SSH key in the AUR_SSH_KEY secret; without it the job is skipped.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: aur
+
+jobs:
+  aur:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    env:
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Tools
+        if: env.AUR_SSH_KEY != ''
+        run: pacman -Syu --noconfirm --needed git openssh github-cli
+      - uses: actions/checkout@v7
+        if: env.AUR_SSH_KEY != ''
+      - name: SSH key
+        if: env.AUR_SSH_KEY != ''
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n' > ~/.ssh/config
+          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
+      - name: Publish
+        if: env.AUR_SSH_KEY != ''
+        run: |
+          git config --global --add safe.directory '*'
+          tag="$RELEASE_TAG"
+          [ -n "$tag" ] || tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          version="${tag#v}"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          sum=$(awk -v f="audiostrada_${version}-1_amd64.deb" '$2 == f { print $1 }' SHA256SUMS)
+          test -n "$sum"
+          git clone ssh://aur@aur.archlinux.org/audiostrada-bin.git aur
+          cp packaging/arch/PKGBUILD aur/PKGBUILD
+          sed -i -e "s/^pkgver=.*/pkgver=$version/" -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums=.*/sha256sums=('$sum')/" aur/PKGBUILD
+          useradd -m builder
+          chown -R builder aur
+          su builder -c 'cd aur && makepkg --printsrcinfo > .SRCINFO'
+          cd aur
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "audiostrada-bin is already at $version"
+            exit 0
+          fi
+          git -c user.name='David Jean Louis' -c user.email='support@audiostrada.com' \
+            commit -m "Update to $version"
+          git push origin HEAD:master
