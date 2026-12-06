@@ -2100,6 +2100,7 @@ impl PrepareWindow {
         let builder =
             crate::floating_builder(ctx, id, crate::Floating::Editor(ctx.viewport_id()), builder);
         ctx.show_viewport_immediate(id, builder, |ui, _| {
+            crate::pace_input_frame(ui.ctx());
             crate::window_shortcuts(ui.ctx());
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 asked.close = true;

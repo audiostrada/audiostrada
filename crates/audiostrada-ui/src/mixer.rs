@@ -793,6 +793,7 @@ fn editor_window(
     let builder = crate::floating_builder(ctx, id, crate::Floating::Editor(id), builder);
     let mut add = Some(add);
     let open = ctx.show_viewport_immediate(id, builder, |ui, _| {
+        crate::pace_input_frame(ui.ctx());
         let keys = take_keys(ui.ctx(), keys);
         // Before the widgets, so that Space plays instead of pressing a focused button.
         crate::window_shortcuts(ui.ctx());

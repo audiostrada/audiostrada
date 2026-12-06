@@ -214,6 +214,7 @@ impl<'a> Dialog<'a> {
         let builder = crate::floating_builder(ctx, id, crate::Floating::Dialog, builder);
         let modal = self.modal;
         let closed = ctx.show_viewport_immediate(id, builder, |ui, _| {
+            crate::pace_input_frame(ui.ctx());
             let ctx = ui.ctx().clone();
             let mut closed = ctx.input(|i| i.viewport().close_requested());
             // Before the shortcuts, which may bind it.

@@ -108,6 +108,7 @@ pub fn show(
     let parent = ctx.viewport_id();
     let shared = crate::MainThread(Rc::clone(browser));
     ctx.show_viewport_deferred(id, builder, move |ui, _| {
+        crate::pace_input_frame(ui.ctx());
         if let Ok(mut b) = shared.get().try_borrow_mut()
             && let Some(target) = b.target
         {

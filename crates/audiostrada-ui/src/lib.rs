@@ -99,7 +99,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use audiostrada_core::ProjectPaths;
@@ -2278,6 +2278,7 @@ impl AudioStradaApp {
             );
             let shared = MainThread((Rc::clone(&self.views), Rc::clone(&self.inbox)));
             ctx.show_viewport_deferred(pane_window(pane), builder, move |ui, _class| {
+                pace_input_frame(ui.ctx());
                 let (views, inbox) = shared.get();
                 let ctx = ui.ctx().clone();
                 let mut asked = false;
@@ -4388,6 +4389,32 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
     eframe::run_native("AudioStrada", options, Box::new(|_cc| Ok(Box::new(app))))
 }
 
+/// The main window's screen refresh period (µs), for the other windows' pacing.
+static SCREEN_PERIOD: AtomicU64 = AtomicU64::new(16_667);
+
+/// Without vertical sync, every pointer move over a window asks for a frame: a window other than
+/// the main one, drawn for input, waits until a screen refresh has passed since its last frame.
+pub(crate) fn pace_input_frame(ctx: &egui::Context) {
+    thread_local! {
+        static LAST: RefCell<HashMap<egui::ViewportId, Instant>> = RefCell::default();
+    }
+    let id = ctx.viewport_id();
+    if cfg!(test) || id == egui::ViewportId::ROOT {
+        return;
+    }
+    let input = ctx.input(|i| !i.events.is_empty());
+    let period = Duration::from_micros(SCREEN_PERIOD.load(Ordering::Relaxed));
+    LAST.with_borrow_mut(|last| {
+        if input && let Some(at) = last.get(&id) {
+            let wait = period.saturating_sub(at.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+        last.insert(id, Instant::now());
+    });
+}
+
 /// The refresh period of the main window's screen, asked every few seconds (the window may
 /// have moved to another screen).
 fn screen_frame(known: &mut (Duration, Option<Instant>), frame: &eframe::Frame) -> Duration {
@@ -4402,6 +4429,7 @@ fn screen_frame(known: &mut (Duration, Option<Instant>), frame: &eframe::Frame) 
             .map_or(SCREEN_FRAME, |mhz| {
                 Duration::from_secs_f64(1000.0 / f64::from(mhz))
             });
+        SCREEN_PERIOD.store(period.as_micros() as u64, Ordering::Relaxed);
     }
     *period
 }
