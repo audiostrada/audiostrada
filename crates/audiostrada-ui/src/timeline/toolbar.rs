@@ -83,6 +83,7 @@ pub(crate) enum Glyph {
     Pencil,
     Brush,
     FullScreen,
+    Close,
     Linear,
     Smooth,
     Step,
@@ -750,6 +751,11 @@ fn paint(painter: &Painter, rect: Rect, glyph: Glyph, color: Color32) {
             }
             arrow(c, pos2(c.x - 0.75 * s, c.y));
             arrow(c, pos2(c.x + 0.75 * s, c.y));
+        }
+        Glyph::Close => {
+            let d = 0.6 * s;
+            painter.line_segment([c - vec2(d, d), c + vec2(d, d)], stroke);
+            painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
         }
         Glyph::FullScreen => {
             // Four corners pointing out.

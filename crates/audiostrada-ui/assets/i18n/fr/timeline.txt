@@ -959,6 +959,9 @@ Note editor of the selected MIDI clip
 Back to the window ({key} or Esc)
 Revenir à la fenêtre ({key} ou Échap)
 
+Close the editor (Esc twice)
+Fermer l'éditeur (Échap deux fois)
+
 Full screen: the editor fills the main window ({key})
 Plein écran : l'éditeur remplit la fenêtre principale ({key})
 

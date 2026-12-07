@@ -566,19 +566,25 @@ impl PianoRoll {
                 galley,
                 p.text,
             );
-            let cross =
-                Rect::from_center_size(pos2(row.right() - 12.0, row.center().y), vec2(18.0, 18.0));
-            let close = ui
-                .interact(cross, ui.scope_id().with(("part-close", k)), Sense::click())
-                .on_hover_text(tr("Take this track out of the editor"));
-            ui.painter().text(
-                cross.center(),
-                egui::Align2::CENTER_CENTER,
-                "✕",
-                egui::FontId::proportional(11.0),
-                if close.hovered() { p.text } else { p.weak },
-            );
-            if close.clicked() {
+            // The last clip stays: without it the editor would show nothing.
+            let close = (scene.parts.len() > 1).then(|| {
+                let cross = Rect::from_center_size(
+                    pos2(row.right() - 12.0, row.center().y),
+                    vec2(18.0, 18.0),
+                );
+                let close = ui
+                    .interact(cross, ui.scope_id().with(("part-close", k)), Sense::click())
+                    .on_hover_text(tr("Take this track out of the editor"));
+                ui.painter().text(
+                    cross.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "✕",
+                    egui::FontId::proportional(11.0),
+                    if close.hovered() { p.text } else { p.weak },
+                );
+                close
+            });
+            if close.is_some_and(|c| c.clicked()) {
                 removed = Some(part.clip.id);
             } else if response
                 .on_hover_text(tr(

@@ -33,6 +33,10 @@ fn full_id(id: &str) -> egui::Id {
     egui::Id::unique((id, "full-screen"))
 }
 
+fn close_id(id: &str) -> egui::Id {
+    egui::Id::unique((id, "close"))
+}
+
 fn escape_id(id: &str) -> egui::Id {
     egui::Id::unique((id, "escape"))
 }
@@ -159,6 +163,12 @@ pub(crate) fn window(
             set_full_screen(ctx, id, true);
         }
     }
+    if ctx
+        .data_mut(|d| d.remove_temp::<bool>(close_id(id)))
+        .is_some()
+    {
+        return false;
+    }
     if escape {
         if full {
             set_full_screen(ctx, id, false);
@@ -194,6 +204,12 @@ pub(crate) fn tool_bar(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
                 let full = full_screen(ui.ctx(), id);
+                // Full screen hides the window's title bar and its close button.
+                if full
+                    && button(ui, Glyph::Close, false, tr("Close the editor (Esc twice)")).clicked()
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(close_id(id), true));
+                }
                 let key = full_screen_key_label();
                 let hint = if full {
                     trf!("Back to the window ({key} or Esc)", key = key)
