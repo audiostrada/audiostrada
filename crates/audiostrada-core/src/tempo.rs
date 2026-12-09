@@ -139,6 +139,16 @@ impl TempoMap {
         }
     }
 
+    /// The same map with another tempo and signature at the start; the changes after it stay.
+    pub fn with_start(&self, bpm: f64, numerator: u32, denominator: u32) -> Self {
+        let mut tempos = self.tempos.clone();
+        tempos[0].bpm = bpm;
+        let mut signatures = self.signatures.clone();
+        signatures[0].numerator = numerator;
+        signatures[0].denominator = denominator;
+        Self::new(tempos, signatures)
+    }
+
     pub fn tempos(&self) -> &[TempoPoint] {
         &self.tempos
     }
@@ -269,6 +279,46 @@ mod tests {
         for beat in [0.0, 3.3, 8.0, 12.7] {
             assert!(close(map.seconds_to_beat(map.beat_to_seconds(beat)), beat));
         }
+    }
+
+    #[test]
+    fn changing_the_start_keeps_the_later_changes() {
+        let map = TempoMap::new(
+            vec![
+                TempoPoint {
+                    beat: 0.0,
+                    bpm: 120.0,
+                },
+                TempoPoint {
+                    beat: 16.0,
+                    bpm: 90.0,
+                },
+            ],
+            vec![
+                TimeSignature {
+                    bar: 0,
+                    numerator: 4,
+                    denominator: 4,
+                },
+                TimeSignature {
+                    bar: 4,
+                    numerator: 7,
+                    denominator: 8,
+                },
+            ],
+        )
+        .with_start(100.0, 3, 4);
+        assert!(close(map.bpm_at_beat(0.0), 100.0));
+        assert!(close(map.bpm_at_beat(16.0), 90.0));
+        assert_eq!(
+            (
+                map.signatures()[0].numerator,
+                map.signatures()[0].denominator
+            ),
+            (3, 4)
+        );
+        assert_eq!(map.signatures()[1].numerator, 7);
+        assert!(close(map.beat_to_seconds(16.0), 16.0 * 0.6));
     }
 
     #[test]

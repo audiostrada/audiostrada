@@ -818,7 +818,7 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
     }
     if response.changed() || sig_changed || den_changed || tapped.is_some() {
         doc.history_mut().edit_merged(tr("Tempo"), "tempo", |p| {
-            let tempo = TempoMap::constant(bpm, numerator, denominator);
+            let tempo = p.tempo.with_start(bpm, numerator, denominator);
             audiostrada_core::edit::set_tempo(p, tempo);
         });
     }
