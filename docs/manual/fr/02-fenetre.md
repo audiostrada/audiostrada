@@ -39,8 +39,10 @@ vert quand ils peuvent piloter AudioStrada. Un clic ouvre leur fenêtre (voir *A
   piste*). Tirez son bord pour l'élargir.
 
 Glissez un onglet pour réorganiser les panneaux. Clic droit sur un onglet › *Ouvrir dans sa
-propre fenêtre* met un panneau sur un autre écran (le Mixer en général, [[Ctrl+M]]) ; fermer
-ou réduire cette fenêtre le remet en place.
+propre fenêtre* met un panneau sur un autre écran (le Mixer en général, [[Ctrl+M]]) ; réduire
+cette fenêtre le remet en place. Fermer la fenêtre du Mixer ou du piano roll la cache : afficher
+le panneau la rouvre, et Affichage › Mixer › *Dans sa propre fenêtre* (ou *Piano roll dans sa
+propre fenêtre*) le remet en place. Fermer la fenêtre d'un autre panneau le remet en place.
 
 Les autres fenêtres (effets, plugins, navigateur d'effets, Express Mix, Préférences et les autres
 dialogues) flottent au-dessus de la fenêtre principale et des panneaux, la dernière ouverte

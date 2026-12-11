@@ -419,6 +419,8 @@ pub struct AudioStradaApp {
     feedback: report::Feedback,
     /// Panels shown in their own windows.
     detached: Vec<Pane>,
+    /// Detached panels whose window was closed: showing them opens it again.
+    hidden: Vec<Pane>,
     midi_inputs: Option<audiostrada_midi::devices::MidiInputs>,
     /// Where playback last started, to go back there on stop.
     play_start: u64,
@@ -591,6 +593,7 @@ impl AudioStradaApp {
             crashes: report::CrashOffer::default(),
             feedback: report::Feedback::default(),
             detached,
+            hidden: Vec::new(),
             midi_inputs: None,
             play_start: 0,
             lively_until: Instant::now(),
@@ -1740,7 +1743,8 @@ impl AudioStradaApp {
             | Action::ShowStrip => {
                 if let Some(pane) = Pane::from_action(action) {
                     if self.detached.contains(&pane) {
-                        // Brings its window forward; Detach or closing the window docks it back.
+                        // Opens or brings its window forward; Detach docks it back.
+                        self.hidden.retain(|p| *p != pane);
                         let window = pane_window(pane);
                         ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Focus);
@@ -1818,7 +1822,7 @@ impl AudioStradaApp {
                 // on its own screen.
                 let on = !fullscreen(ctx);
                 let windows = std::iter::once(egui::ViewportId::ROOT)
-                    .chain(self.detached.iter().map(|&pane| pane_window(pane)));
+                    .chain(self.shown_detached().into_iter().map(pane_window));
                 for window in windows {
                     ctx.send_viewport_cmd_to(window, screens::fullscreen(ctx, window, on));
                 }
@@ -2031,6 +2035,7 @@ impl AudioStradaApp {
 
     /// Moves a panel into its own window, e.g. the console on a second screen.
     fn detach(&mut self, pane: Pane) {
+        self.hidden.retain(|p| *p != pane);
         if !self.detached.contains(&pane) {
             layout::set_visible(&mut self.tree, pane, false);
             self.detached.push(pane);
@@ -2087,6 +2092,7 @@ impl AudioStradaApp {
     /// Shows a panel and brings it forward, docked or in its window.
     fn reveal(&mut self, ctx: &egui::Context, pane: Pane) {
         if self.detached.contains(&pane) {
+            self.hidden.retain(|p| *p != pane);
             let window = pane_window(pane);
             ctx.send_viewport_cmd_to(window, egui::ViewportCommand::Focus);
         } else {
@@ -2100,6 +2106,7 @@ impl AudioStradaApp {
     }
 
     fn reattach(&mut self, pane: Pane) {
+        self.hidden.retain(|p| *p != pane);
         if self.detached.contains(&pane) {
             self.detached.retain(|p| *p != pane);
             layout::set_visible(&mut self.tree, pane, true);
@@ -2108,6 +2115,25 @@ impl AudioStradaApp {
             self.prefs.detached = self.detached.clone();
             self.ui_changed();
         }
+    }
+
+    /// A detached panel's window closed: the mixer and the piano roll, which View can dock
+    /// back, stay detached and hidden; the other panels dock back.
+    fn close_window(&mut self, pane: Pane) {
+        if matches!(pane, Pane::Mixer | Pane::PianoRoll) {
+            if self.detached.contains(&pane) && !self.hidden.contains(&pane) {
+                self.hidden.push(pane);
+                self.pane_opened.remove(&pane);
+            }
+        } else {
+            self.reattach(pane);
+        }
+    }
+
+    /// The detached panels whose window is open.
+    fn shown_detached(&self) -> Vec<Pane> {
+        let shown = self.detached.iter().filter(|p| !self.hidden.contains(p));
+        shown.copied().collect()
     }
 
     /// What the document has to say, in the bottom right corner of the main window for a few
@@ -2248,7 +2274,7 @@ impl AudioStradaApp {
             self.windows_changed = true;
         }
         self.dock_minimized_panels(ctx);
-        for pane in self.detached.clone() {
+        for pane in self.shown_detached() {
             let opened = *self.pane_opened.entry(pane).or_insert_with(|| {
                 self.prefs
                     .pane_windows
@@ -2323,7 +2349,7 @@ impl AudioStradaApp {
                     inbox.windows.push((pane, state));
                 }
                 if ctx.input(|i| i.viewport().close_requested()) {
-                    inbox.closed.push(pane);
+                    inbox.hide.push(pane);
                     asked = true;
                 }
                 // The main window's logic runs the requests, even while it is hidden.
@@ -2341,7 +2367,7 @@ impl AudioStradaApp {
         }
     }
 
-    /// A detached panel minimized goes back into the main window, as when it is closed. Its
+    /// A detached panel minimized goes back into the main window. Its
     /// own window no longer runs once minimized (eframe draws nothing it would not show): the
     /// main window looks, at each of its passes. Hidden with the main window minimized, a
     /// panel stays. Windows and macOS also ask the system (see `keep_windows_above`): egui
@@ -2351,9 +2377,8 @@ impl AudioStradaApp {
             return;
         }
         let minimized: Vec<Pane> = self
-            .detached
-            .iter()
-            .copied()
+            .shown_detached()
+            .into_iter()
             .filter(|&p| {
                 ctx.input(|i| {
                     i.raw
@@ -2377,15 +2402,19 @@ impl AudioStradaApp {
                     .extend(self.prefs.keymap.action_for_keysym(sym, mods));
             }
         }
-        let (mut actions, closed) = {
+        let (mut actions, closed, hide) = {
             let mut inbox = self.inbox.borrow_mut();
             (
                 std::mem::take(&mut inbox.actions),
                 std::mem::take(&mut inbox.closed),
+                std::mem::take(&mut inbox.hide),
             )
         };
         for pane in closed {
             self.reattach(pane);
+        }
+        for pane in hide {
+            self.close_window(pane);
         }
         let resized = {
             let mut views = self.views.borrow_mut();
@@ -2452,7 +2481,10 @@ unsafe impl<T> Sync for MainThread<T> {}
 #[derive(Debug, Default)]
 struct DetachedInbox {
     actions: Vec<Action>,
+    /// Panels to dock back (minimized).
     closed: Vec<Pane>,
+    /// Panels whose window was closed.
+    hide: Vec<Pane>,
     blocked: bool,
     keymap: Keymap,
     /// Repaint rate the main window chose (zero before it did).
@@ -2942,7 +2974,8 @@ impl AudioStradaApp {
                             ui,
                             &mut chosen,
                             action,
-                            layout::is_visible(&self.tree, pane) || self.detached.contains(&pane),
+                            layout::is_visible(&self.tree, pane)
+                                || self.shown_detached().contains(&pane),
                         );
                     }
                 });
@@ -3913,13 +3946,13 @@ impl eframe::App for AudioStradaApp {
         }
         #[cfg(any(target_os = "macos", windows))]
         {
-            let minimized = keep_windows_above(ctx, frame, &self.detached);
+            let minimized = keep_windows_above(ctx, frame, &self.shown_detached());
             self.inbox.borrow_mut().closed.extend(minimized);
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             let _timed = frame_stats::scope("windows");
-            let minimized = keep_windows_above(ctx, &self.detached);
+            let minimized = keep_windows_above(ctx, &self.shown_detached());
             self.inbox.borrow_mut().closed.extend(minimized);
         }
         if self
@@ -4153,11 +4186,12 @@ impl eframe::App for AudioStradaApp {
                 self.fit_strip = false;
             }
         }
-        // Docked, the mixer's windows belong to the main window (detached, to the mixer's).
-        if !self.detached.contains(&Pane::Mixer) {
+        // Docked or hidden, the mixer's windows belong to the main window (else to the mixer's).
+        let shown = self.shown_detached();
+        if !shown.contains(&Pane::Mixer) {
             self.views.borrow_mut().mixer.windows(&ctx);
         }
-        if !self.detached.contains(&Pane::Strip) {
+        if !shown.contains(&Pane::Strip) {
             self.views.borrow_mut().strip.windows(&ctx);
         }
         self.detached_windows(&ctx);

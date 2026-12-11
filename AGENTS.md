@@ -182,7 +182,8 @@ on every system, as Reaper's floating windows do.
 - AudioStrada shows as one application in the taskbar, the Dock and Alt+Tab: floating
   windows have no entry of their own.
 - Minimizing the main window hides the floating windows; restoring it brings them back.
-- Closing or minimizing a detached panel docks it back into the main window.
+- Minimizing a detached panel docks it back into the main window. Closing the mixer's or the
+  piano roll's window hides it (View docks them back); closing another panel's docks it back.
 - A window opens centered on the window it was opened from, so on that window's screen. It
   then opens where it was last left, if that is still on a screen.
 - Opening a window that is already open, or clicking its effect in the mixer, brings it to
@@ -344,8 +345,8 @@ or other window managers yet.
   `_KDE_NET_WM_STATE_SKIP_SWITCHER` to every window but the main one; plugin windows get them
   before they are mapped. Mutter refuses to minimize a window skipping the taskbar (and a
   transient one): on GNOME a detached panel cannot be minimized, so it docks back only when
-  closed. Window managers that allow it report `_NET_WM_STATE_HIDDEN`, which `follow_main`
-  returns and docks.
+  closed (the mixer and the piano roll: through View). Window managers that allow it report
+  `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks.
 - Plugin windows are `WM_TRANSIENT_FOR` the main window; the transport's keys are grabbed.
 - **Trying it without touching the desktop:** `dbus-run-session gnome-shell --headless
   --wayland --wayland-display=<name> --virtual-monitor 1920x1080 --virtual-monitor 1920x1080`

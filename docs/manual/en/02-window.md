@@ -36,8 +36,10 @@ drive AudioStrada. A click opens their window (see *AI assistants*).
   timeline as in Logic Pro (View › *Show track strip*). Drag its edge to widen it.
 
 Drag a tab to rearrange the panels. Right-click a tab › *Open in its own window* puts a panel on
-another screen (typically the mixer, [[Ctrl+M]]); closing or minimizing that window docks it
-back.
+another screen (typically the mixer, [[Ctrl+M]]); minimizing that window docks it back.
+Closing the mixer's or the piano roll's window hides it: showing the panel opens it again, and
+View › Mixer › *In its own window* (or *Piano roll in its own window*) docks it back. Closing
+another panel's window docks it back.
 
 The other windows (effects, plugins, the effect browser, Express Mix, Preferences and the other
 dialogs) float above the main window and the panels, the last one opened in front, and go to any

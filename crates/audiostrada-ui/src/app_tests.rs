@@ -1435,8 +1435,8 @@ fn the_track_strip_column_fits_its_strips_and_resizes() {
     assert!(!layout::is_visible(&h.app.tree, Pane::Mixer));
 }
 
-/// A detached panel minimized docks back into the main window, as when it is closed; one
-/// hidden with the main window minimized stays detached. The main window looks: a minimized
+/// A detached panel minimized docks back into the main window; one hidden with the main
+/// window minimized stays detached. The main window looks: a minimized
 /// window no longer runs its own passes.
 #[test]
 fn a_detached_panel_minimized_goes_back_into_the_main_window() {
@@ -1475,4 +1475,25 @@ fn a_detached_panel_minimized_goes_back_into_the_main_window() {
     pass(&mut h, false, false);
     assert!(h.app.detached.is_empty(), "minimized: docked");
     assert!(layout::is_visible(&h.app.tree, Pane::Mixer));
+}
+
+#[test]
+fn closing_the_mixers_window_hides_it_until_it_is_shown_again() {
+    let mut h = Harness::new("closed-mixer");
+    h.app.detach(Pane::Mixer);
+    h.frame(Vec::new());
+    h.app.inbox.borrow_mut().hide.push(Pane::Mixer);
+    h.frame(Vec::new());
+    assert_eq!(h.app.detached, vec![Pane::Mixer], "still in its own window");
+    assert!(h.app.shown_detached().is_empty(), "but closed");
+    assert!(!layout::is_visible(&h.app.tree, Pane::Mixer));
+
+    h.act(Action::ShowMixer);
+    assert_eq!(h.app.shown_detached(), vec![Pane::Mixer], "open again");
+
+    h.app.inbox.borrow_mut().hide.push(Pane::Mixer);
+    h.frame(Vec::new());
+    h.act(Action::DetachMixer);
+    assert!(h.app.detached.is_empty() && h.app.hidden.is_empty());
+    assert!(layout::is_visible(&h.app.tree, Pane::Mixer), "docked back");
 }
