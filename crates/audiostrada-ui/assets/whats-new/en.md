@@ -1,3 +1,13 @@
+## 1.0.2
+
+- Linux: Preferences › Audio can start the JACK server with your own command line, and stops it when AudioStrada quits.
+- Strada-Channel: wider ranges, from 30 Hz to 5 kHz for the low mid, 300 Hz to 16 kHz for the high mid, up to 5 kHz for the high pass and down to 50 Hz for the low pass.
+- Closing the mixer's or the piano roll's own window hides it; View shows it again, or puts it back in the main window.
+- Editors in full screen have a close button, and the note editor always keeps its last clip.
+- Transport: changing the tempo or the time signature keeps the tempo changes further in the song.
+- Dialogs follow the interface scale, and scroll when the screen is too short.
+- Detached panels, editors and dialogs also draw at most one frame per screen refresh.
+
 ## 1.0.1
 
 - Interface: much lighter on the processor and the graphics card. Moving the mouse draws at most one frame per screen refresh, and the window rests once the song is stopped and silent, even with armed instrument tracks.
