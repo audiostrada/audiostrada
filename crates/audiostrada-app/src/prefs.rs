@@ -16,6 +16,8 @@ pub struct AudioPrefs {
     pub buffer_size: Option<u32>,
     pub inputs: Option<u32>,
     pub outputs: Option<u32>,
+    /// Command line starting the JACK server when JACK is chosen and none runs.
+    pub jack_command: Option<String>,
 }
 
 impl AudioPrefs {
@@ -44,6 +46,7 @@ impl AudioPrefs {
             buffer_size: Some(config.buffer_size),
             inputs: Some(config.inputs),
             outputs: Some(config.outputs),
+            jack_command: None,
         }
     }
 }

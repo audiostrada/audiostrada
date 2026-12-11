@@ -10,7 +10,7 @@ use audiostrada_rt::channel::{Receiver, Sender, channel};
 use audiostrada_io::tools::{Meters, TestTone};
 use audiostrada_io::{
     AudioBackend, AudioBuffers, AudioCallback, AudioStream, BackendKind, CallbackTime, DeviceInfo,
-    IoError, StreamConfig, StreamInfo, StreamStatus, auto_backend, backend,
+    IoError, Server, StreamConfig, StreamInfo, StreamStatus, auto_backend, backend, start_jack,
 };
 
 const TONE_FREQUENCY: f32 = 440.0;
@@ -136,6 +136,14 @@ pub struct AudioHost {
     devices: Vec<DeviceInfo>,
     device_generation: u64,
     error: Option<String>,
+    /// The backend asked for, even when another one had to be used.
+    chosen: Option<BackendKind>,
+    /// Command line starting the JACK server when JACK is chosen and none runs.
+    jack_command: String,
+    /// Why the JACK server could not start, for the settings.
+    jack_failure: Option<String>,
+    /// Declared last: the server stops after the stream and the backend.
+    jack_server: Option<Server>,
 }
 
 impl std::fmt::Debug for AudioHost {
@@ -162,6 +170,52 @@ impl AudioHost {
             devices: Vec::new(),
             device_generation: 0,
             error: None,
+            chosen: None,
+            jack_command: String::new(),
+            jack_failure: None,
+            jack_server: None,
+        }
+    }
+
+    /// The backend asked for, which [`AudioHost::kind`] may not be when it was unavailable.
+    pub fn chosen(&self) -> Option<BackendKind> {
+        self.chosen
+    }
+
+    pub fn jack_command(&self) -> &str {
+        &self.jack_command
+    }
+
+    /// The command starting the JACK server, used from the next connection to JACK.
+    pub fn set_jack_command(&mut self, command: &str) {
+        command.trim().clone_into(&mut self.jack_command);
+    }
+
+    pub fn jack_failure(&self) -> Option<&str> {
+        self.jack_failure.as_deref()
+    }
+
+    /// Connects to JACK, first starting its server with the user's command when none runs.
+    fn connect_jack(&mut self) -> Result<Box<dyn AudioBackend>, IoError> {
+        let error = match backend(BackendKind::Jack) {
+            Ok(jack) => return Ok(jack),
+            Err(e) => e,
+        };
+        if self.jack_command.is_empty() || self.jack_server.is_some() {
+            return Err(error);
+        }
+        tracing::info!(command = %self.jack_command, "starting the JACK server");
+        match start_jack(&self.jack_command) {
+            Ok(server) => {
+                self.jack_server = Some(server);
+                self.jack_failure = None;
+                backend(BackendKind::Jack)
+            }
+            Err(e) => {
+                tracing::warn!("cannot start the JACK server: {e}");
+                self.jack_failure = Some(e.to_string());
+                Err(e)
+            }
         }
     }
 
@@ -201,11 +255,24 @@ impl AudioHost {
     /// Connects to the backend and lists its devices; false when none could be reached.
     fn connect(&mut self, kind: Option<BackendKind>) -> bool {
         self.stop();
+        self.chosen = kind;
+        // Another backend: the JACK server started here would keep the sound card.
+        if kind != Some(BackendKind::Jack) && self.jack_server.is_some() {
+            self.backend = None;
+            self.jack_server = None;
+        }
         let connected = match kind {
-            Some(kind) => backend(kind).or_else(|e| {
-                tracing::warn!("{kind} unavailable ({e}), falling back to auto-detection");
-                auto_backend()
-            }),
+            Some(kind) => {
+                let chosen = if kind == BackendKind::Jack {
+                    self.connect_jack()
+                } else {
+                    backend(kind)
+                };
+                chosen.or_else(|e| {
+                    tracing::warn!("{kind} unavailable ({e}), falling back to auto-detection");
+                    auto_backend()
+                })
+            }
             None => auto_backend(),
         };
         match connected {

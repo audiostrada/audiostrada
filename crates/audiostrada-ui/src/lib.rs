@@ -1238,6 +1238,14 @@ impl AudioStradaApp {
                 self.host.apply(config);
                 (self.hooks.audio_changed)(&self.host);
             }
+            SettingsChange::JackCommand(command) => {
+                self.host.set_jack_command(&command);
+                let jack = Some(audiostrada_io::BackendKind::Jack);
+                if self.host.chosen() == jack && self.host.kind() != jack {
+                    self.host.select_backend(audiostrada_io::BackendKind::Jack);
+                }
+                (self.hooks.audio_changed)(&self.host);
+            }
         }
     }
 

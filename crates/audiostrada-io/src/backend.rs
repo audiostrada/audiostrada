@@ -80,6 +80,20 @@ pub fn backend(kind: BackendKind) -> Result<Box<dyn AudioBackend>, IoError> {
     }
 }
 
+/// A server started for a backend, stopped when dropped.
+pub type Server = Box<dyn fmt::Debug + Send>;
+
+/// Starts the JACK server with the user's `command` line and waits until it answers.
+pub fn start_jack(command: &str) -> Result<Server, IoError> {
+    #[cfg(all(target_os = "linux", feature = "jack"))]
+    return crate::jack::JackServer::start(command).map(|s| Box::new(s) as Server);
+    #[cfg(not(all(target_os = "linux", feature = "jack")))]
+    {
+        let _ = command;
+        Err(IoError::BackendUnavailable(BackendKind::Jack))
+    }
+}
+
 /// Picks the first hardware backend that works on this system.
 pub fn auto_backend() -> Result<Box<dyn AudioBackend>, IoError> {
     for &kind in compiled_backends() {

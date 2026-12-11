@@ -42,6 +42,10 @@ canaux, avec la latence qui en résulte. Le son de test joue 440 Hz à -18 dBFS 
 d'entrée montrent ce qui arrive. Sous Linux, **Vérification du système** lance les mêmes contrôles
 que `audiostrada diagnose` et indique comment corriger chaque problème.
 
+Sous Linux, *Démarrer JACK avec* reçoit la ligne de commande d'un serveur JACK, par exemple
+`jackd -d alsa -d hw:0 -r 48000 -p 256`. Quand JACK est choisi et qu'aucun serveur JACK ne
+tourne, AudioStrada le démarre, sans QjackCtl, et l'arrête en se fermant.
+
 ## MIDI
 
 Les entrées MIDI : cochez les claviers et contrôleurs à utiliser. *Actualiser* trouve un appareil

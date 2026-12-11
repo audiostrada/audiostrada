@@ -82,6 +82,65 @@ impl fmt::Debug for JackBackend {
     }
 }
 
+/// A JACK server AudioStrada started from the user's command line, stopped when dropped.
+pub struct JackServer(std::process::Child);
+
+impl JackServer {
+    /// Runs `command` (`jackd -d alsa ...`, through the shell) and waits for the server.
+    pub fn start(command: &str) -> Result<Self, IoError> {
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec {command}"))
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(backend_error)?;
+        let mut server = Self(child);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Ok(Some(status)) = server.0.try_wait() {
+                return Err(backend_error(format!("the JACK server stopped ({status})")));
+            }
+            if Client::new(
+                &format!("{CLIENT_NAME}-probe"),
+                ClientOptions::NO_START_SERVER,
+            )
+            .is_ok()
+            {
+                tracing::info!(command, "JACK server started");
+                return Ok(server);
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(backend_error("the JACK server did not answer"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl fmt::Debug for JackServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("JackServer").field(&self.0.id()).finish()
+    }
+}
+
+impl Drop for JackServer {
+    fn drop(&mut self) {
+        // SIGTERM lets jackd release the card and its shared memory; SIGKILL if it hangs.
+        let pid = self.0.id().to_string();
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status();
+        for _ in 0..30 {
+            if !matches!(self.0.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl JackBackend {
     /// Connects to a running JACK server; never starts one.
     pub fn connect() -> Result<Self, IoError> {

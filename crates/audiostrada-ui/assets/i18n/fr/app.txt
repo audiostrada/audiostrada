@@ -698,6 +698,12 @@ Lecture
 Backend
 Pilote
 
+Start JACK with
+Démarrer JACK avec
+
+Run when JACK is chosen and no JACK server is running; stopped when AudioStrada quits.
+Lancé quand JACK est choisi et qu'aucun serveur JACK ne tourne ; arrêté quand AudioStrada se ferme.
+
 none
 aucun
 

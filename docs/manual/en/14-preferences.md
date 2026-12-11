@@ -41,6 +41,10 @@ give. *Test tone* plays 440 Hz at -18 dBFS; the input meters show what comes in.
 **System check** runs the same checks as `audiostrada diagnose` and shows how to fix each
 problem.
 
+On Linux, *Start JACK with* takes the command line of a JACK server, such as
+`jackd -d alsa -d hw:0 -r 48000 -p 256`. When JACK is chosen and no JACK server is running,
+AudioStrada starts it, without QjackCtl, and stops it when it quits.
+
 ## MIDI
 
 The MIDI inputs: tick the keyboards and controllers to use. *Refresh* finds a device plugged in

@@ -195,6 +195,14 @@ fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
             )
         })
     });
+    host.set_jack_command(
+        prefs
+            .borrow()
+            .audio
+            .jack_command
+            .as_deref()
+            .unwrap_or_default(),
+    );
     let (backend, config, mut recent, ui_prefs) = {
         let prefs = prefs.borrow();
         (
@@ -224,6 +232,8 @@ fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
             Box::new(move |host| {
                 let mut prefs = prefs.borrow_mut();
                 prefs.audio = prefs::AudioPrefs::from_config(host.kind(), host.config());
+                let command = host.jack_command();
+                prefs.audio.jack_command = (!command.is_empty()).then(|| command.to_owned());
                 prefs.save();
             })
         },

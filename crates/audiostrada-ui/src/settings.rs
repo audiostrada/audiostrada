@@ -27,6 +27,8 @@ pub enum SettingsChange {
     None,
     Backend(BackendKind),
     Config(StreamConfig),
+    /// The command line starting the JACK server.
+    JackCommand(String),
 }
 
 #[derive(Debug)]
@@ -35,6 +37,8 @@ pub struct AudioSettingsPanel {
     output_levels: Vec<f32>,
     last_frame: Instant,
     checks: Option<Vec<Check>>,
+    /// The JACK command being typed, applied when the field is left.
+    jack_command: Option<String>,
 }
 
 impl Default for AudioSettingsPanel {
@@ -44,6 +48,7 @@ impl Default for AudioSettingsPanel {
             output_levels: Vec::new(),
             last_frame: Instant::now(),
             checks: None,
+            jack_command: None,
         }
     }
 }
@@ -85,6 +90,15 @@ impl AudioSettingsPanel {
                         }
                     });
                 ui.end_row();
+
+                // Also after a failed start, to correct the command.
+                if host.chosen() == Some(BackendKind::Jack) {
+                    ui.label(tr("Start JACK with"));
+                    if let Some(command) = self.jack_command(ui, host) {
+                        change = SettingsChange::JackCommand(command);
+                    }
+                    ui.end_row();
+                }
 
                 ui.label(tr("Input"));
                 self.device_combo(ui, host, true, &mut config.input_device);
@@ -164,6 +178,35 @@ impl AudioSettingsPanel {
         ui.add_space(12.0);
         self.diagnostics(ui);
         change
+    }
+
+    /// The command line starting the JACK server when JACK is chosen and none runs; the new one
+    /// once the field is left.
+    fn jack_command(&mut self, ui: &mut Ui, host: &AudioHost) -> Option<String> {
+        let mut changed = None;
+        ui.vertical(|ui| {
+            let text = self
+                .jack_command
+                .get_or_insert_with(|| host.jack_command().to_owned());
+            let field = ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(320.0)
+                    .hint_text("jackd -d alsa -d hw:0 -r 48000 -p 256"),
+            );
+            if field.lost_focus() {
+                if text.trim() != host.jack_command() {
+                    changed = Some(text.trim().to_owned());
+                }
+                self.jack_command = None;
+            }
+            field.on_hover_text(tr(
+                "Run when JACK is chosen and no JACK server is running; stopped when AudioStrada quits.",
+            ));
+            if let Some(failure) = host.jack_failure() {
+                ui.colored_label(ERROR, failure);
+            }
+        });
+        changed
     }
 
     fn device_combo(

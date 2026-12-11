@@ -41,7 +41,8 @@ pub mod wasapi;
 mod watch;
 
 pub use backend::{
-    AudioBackend, CallbackFactory, auto_backend, backend, compiled_backends, open_stream,
+    AudioBackend, CallbackFactory, Server, auto_backend, backend, compiled_backends, open_stream,
+    start_jack,
 };
 pub use buffers::{AudioBuffers, ChannelBuffers};
 pub use error::IoError;
