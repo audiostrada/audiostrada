@@ -110,11 +110,11 @@ impl LicenseWindow {
                             }
                         }
                     });
-                    dialog::section(ui, tr("Subscription"), |ui| {
+                    dialog::section(ui, tr("Purchase and renewal"), |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for (text, page) in [
                                 (tr("Buy a license"), "buy"),
-                                (tr("Manage my subscription"), "account"),
+                                (tr("Manage my license"), "account"),
                                 (tr("Find my license"), "recover"),
                             ] {
                                 if ui.button(text).clicked() {

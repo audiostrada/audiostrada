@@ -916,14 +916,14 @@ Ouvrir un fichier…
 Activate
 Activer
 
-Subscription
-Abonnement
+Purchase and renewal
+Achat et renouvellement
 
 Buy a license
 Acheter une licence
 
-Manage my subscription
-Gérer mon abonnement
+Manage my license
+Gérer ma licence
 
 Find my license
 Retrouver ma licence

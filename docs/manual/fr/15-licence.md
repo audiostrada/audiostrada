@@ -2,7 +2,9 @@
 
 AudioStrada est un logiciel libre sous licence GNU GPL : son code source est ouvert, et qui le
 compile lui-même l'utilise sans limite. Les versions officielles (installeurs signés et leurs mises
-à jour) viennent avec un abonnement annuel, Personnel ou Commercial, qui finance le développement.
+à jour) viennent avec une licence, Personnelle ou Commerciale, qui finance le développement :
+chaque version reçue vous reste acquise, avec un an de mises à jour, renouvelées automatiquement
+chaque année jusqu'à ce que vous arrêtiez.
 
 ## Évaluation
 
@@ -19,8 +21,8 @@ son titulaire et jusqu'à quand les mises à jour sont incluses.
   fichier de licence sur la fenêtre marche aussi. La fenêtre se ferme alors et *Licence activée*
   montre la formule, le titulaire et les mises à jour incluses.
 - *Acheter une licence* ouvre la boutique sur audiostrada.com.
-- *Retrouver ma licence* et *Gérer mon abonnement* ouvrent votre compte sur audiostrada.com, pour
-  récupérer la licence, changer l'abonnement ou le résilier.
+- *Retrouver ma licence* et *Gérer ma licence* ouvrent votre compte sur audiostrada.com, pour
+  récupérer la licence, changer son renouvellement ou l'arrêter.
 - *Retirer la licence*, en bas à gauche, l'enlève de cet ordinateur après confirmation.
 
 | Licence | Pour |
@@ -28,9 +30,9 @@ son titulaire et jusqu'à quand les mises à jour sont incluses.
 | **Personnelle** | les musiciens qui gagnent moins de 20 000 € par an grâce à la musique ou à l'audio, même s'ils vendent leurs morceaux ou jouent des concerts payés |
 | **Commerciale** | les studios, les entreprises et les professionnels, pour un travail commercial de toute taille |
 
-C'est le même logiciel. Les versions reçues pendant l'abonnement restent à vous : à la fin de
-l'abonnement, la fenêtre indique jusqu'à quand les mises à jour étaient comprises, et AudioStrada
-continue de fonctionner.
+C'est le même logiciel. Les versions reçues pendant vos mises à jour restent à vous : quand le
+renouvellement s'arrête, la fenêtre indique jusqu'à quand les mises à jour étaient comprises, et
+AudioStrada continue de fonctionner.
 
 ## Mises à jour
 

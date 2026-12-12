@@ -2,7 +2,9 @@
 
 AudioStrada is free software under the GNU GPL: its source code is open, and whoever builds it
 from source uses it with no limit. The official builds (signed installers and their updates)
-come with a yearly subscription, Personal or Commercial, which pays for the development.
+come with a licence, Personal or Commercial, which pays for the development: every version you
+receive is yours for good, with a year of updates, renewed automatically each year until you
+stop it.
 
 ## Evaluation
 
@@ -19,8 +21,8 @@ holder and until when updates are included.
   file on the window works too. The window then closes and *License activated* shows the plan,
   the holder and the updates included.
 - *Buy a license* opens the shop on audiostrada.com.
-- *Find my license* and *Manage my subscription* open your account on audiostrada.com, to get
-  the licence again, change the subscription or cancel it.
+- *Find my license* and *Manage my license* open your account on audiostrada.com, to get the
+  licence again, change its renewal or stop it.
 - *Remove the license*, at the bottom left, takes it off this computer once confirmed.
 
 | Licence | For |
@@ -28,8 +30,8 @@ holder and until when updates are included.
 | **Personal** | musicians who earn less than 20,000 € a year from music or audio work, even when they sell their tracks or play paid gigs |
 | **Commercial** | studios, companies and professionals, for commercial work of any size |
 
-Both are the same software. The versions you received while subscribed stay yours: when the
-subscription ends, the window says until when updates were included, and AudioStrada keeps
+Both are the same software. The versions you received during your updates stay yours: when the
+renewal stops, the window says until when updates were included, and AudioStrada keeps
 working.
 
 ## Updates
