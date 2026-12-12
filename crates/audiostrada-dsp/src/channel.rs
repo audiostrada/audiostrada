@@ -739,7 +739,10 @@ mod tests {
             channel.set_param(index(id), value);
         }
         assert_eq!(channel.latency(), 96);
-        assert_eq!(crate::declared_latency("channel", &values, 48_000), Some(96));
+        assert_eq!(
+            crate::declared_latency("channel", &values, 48_000),
+            Some(96)
+        );
 
         values[index("gate")] = 0.0;
         channel.set_param(index("gate"), 0.0);
