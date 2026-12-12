@@ -49,6 +49,24 @@ pub const INFO: EffectInfo = EffectInfo {
         switch("low_bell", "Low bell", 0.0),
         switch("high_bell", "High bell", 0.0),
         switch("auto_gain", "Auto gain", 0.0),
+        switch("gate_lookahead", "Gate lookahead", 0.0),
+        param(
+            "gate_key_hpf",
+            "Gate detection high pass",
+            20.0,
+            5000.0,
+            20.0,
+            "Hz",
+        ),
+        param(
+            "gate_key_lpf",
+            "Gate detection low pass",
+            50.0,
+            20000.0,
+            20000.0,
+            "Hz",
+        ),
+        switch("gate_listen", "Gate detection listen", 0.0),
     ],
     meters: &METER_NAMES,
     instrument: false,
@@ -257,8 +275,13 @@ mod p {
     pub const LOW_BELL: usize = 33;
     pub const HIGH_BELL: usize = 34;
     pub const AUTO_GAIN: usize = 35;
+    pub const GATE_LOOKAHEAD: usize = 36;
+    pub const GATE_LISTEN: usize = 39;
 }
-const COUNT: usize = 36;
+const COUNT: usize = 40;
+
+/// The gate's lookahead when switched on: enough to catch a drum's first transient.
+pub const GATE_LOOKAHEAD_MS: f32 = 2.0;
 
 /// Butterworth sections: one for 12 dB/oct, two for 24.
 const Q12: [f64; 1] = [std::f64::consts::FRAC_1_SQRT_2];
@@ -408,7 +431,7 @@ impl Channel {
 
     /// Hands the gate's and the compressor's settings to them.
     fn forward_all(&mut self) {
-        for i in p::GATE_FIRST..p::COMP {
+        for i in (p::GATE_FIRST..p::COMP).chain(p::GATE_LOOKAHEAD..=p::GATE_LISTEN) {
             self.forward(i);
         }
         for i in p::COMP_FIRST..p::EQ {
@@ -474,6 +497,12 @@ impl Channel {
             6 => self.gate.set_param(1, value),
             7 => self.gate.set_param(2, value),
             8 => self.gate.set_param(4, value),
+            36 => self
+                .gate
+                .set_param(6, if value >= 0.5 { GATE_LOOKAHEAD_MS } else { 0.0 }),
+            37 => self.gate.set_param(7, value),
+            38 => self.gate.set_param(8, value),
+            39 => self.gate.set_param(9, value),
             10 => self.comp.set_param(0, value),
             11 => self.comp.set_param(1, value),
             12 => self.comp.set_param(2, value),
@@ -698,6 +727,25 @@ impl Effect for Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_lookahead_latency_is_declared() {
+        let index = |id: &str| INFO.params.iter().position(|p| p.id == id).unwrap();
+        let mut values: Vec<f32> = INFO.params.iter().map(|p| p.default).collect();
+        let mut channel = Channel::default();
+        channel.prepare(48_000, 256);
+        for (id, value) in [("gate", 1.0), ("gate_lookahead", 1.0)] {
+            values[index(id)] = value;
+            channel.set_param(index(id), value);
+        }
+        assert_eq!(channel.latency(), 96);
+        assert_eq!(crate::declared_latency("channel", &values, 48_000), Some(96));
+
+        values[index("gate")] = 0.0;
+        channel.set_param(index("gate"), 0.0);
+        assert_eq!(channel.latency(), 0, "a gate off adds nothing");
+        assert_eq!(crate::declared_latency("channel", &values, 48_000), Some(0));
+    }
 
     #[test]
     fn the_spectra_are_measured_while_the_window_is_open() {

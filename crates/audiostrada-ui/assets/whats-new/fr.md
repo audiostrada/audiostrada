@@ -2,6 +2,7 @@
 
 - Linux : Préférences › Audio peut démarrer le serveur JACK avec votre propre ligne de commande, et l'arrête quand AudioStrada se ferme.
 - Strada-Channel : des plages plus larges, de 30 Hz à 5 kHz pour le bas-médium, de 300 Hz à 16 kHz pour le haut-médium, jusqu'à 5 kHz pour le passe-haut et jusqu'à 50 Hz pour le passe-bas.
+- Strada-Channel : le gate gagne une anticipation qui garde l'attaque de chaque coup, des filtres passe-haut et passe-bas sur sa détection (un tom ne s'ouvre plus sur la caisse claire) et une écoute de la détection.
 - Fermer la fenêtre du Mixer ou du piano roll la cache ; Affichage la rouvre, ou la remet dans la fenêtre principale.
 - Les éditeurs en plein écran ont un bouton de fermeture, et l'éditeur de notes garde toujours son dernier clip.
 - Transport : changer le tempo ou la signature garde les changements de tempo plus loin dans le morceau.

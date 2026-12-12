@@ -5046,6 +5046,12 @@ Graves en cloche
 A bell around its frequency instead of a shelf
 Une cloche autour de sa fréquence plutôt qu'un plateau
 
+Opens 2 ms early, keeping the attack of each hit
+S'ouvre 2 ms en avance, pour garder l'attaque de chaque coup
+
+Hear what the gate listens to, through its detection filters
+Écouter ce que le gate entend, à travers ses filtres de détection
+
 Freq
 Fréq.
 

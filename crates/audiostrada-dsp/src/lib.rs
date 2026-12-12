@@ -479,11 +479,18 @@ pub fn declared_latency(id: &str, values: &[f32], rate: u32) -> Option<u32> {
             };
             let colored =
                 value("comp") >= 0.5 && value("comp_type").round() as usize != compressor::CLEAN;
-            Some(if colored {
+            let comp = if colored {
                 compressor::COLOR_LATENCY
             } else {
                 0
-            })
+            };
+            let lookahead = value("gate") >= 0.5 && value("gate_lookahead") >= 0.5;
+            let gate = if lookahead {
+                (channel::GATE_LOOKAHEAD_MS * 0.001 * rate as f32).round() as u32
+            } else {
+                0
+            };
+            Some(comp + gate)
         }
         _ => None,
     }

@@ -729,6 +729,18 @@ Plage du gate
 Gate release
 Relâchement du gate
 
+Gate lookahead
+Anticipation du gate
+
+Gate detection high pass
+Passe-haut de détection du gate
+
+Gate detection low pass
+Passe-bas de détection du gate
+
+Gate detection listen
+Écoute de la détection du gate
+
 Gate threshold
 Seuil du gate
 

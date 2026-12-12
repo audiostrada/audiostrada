@@ -2552,7 +2552,7 @@
     "unit": ""
    },
    {
-    "default": 1.5,
+    "default": 1,
     "id": "tape.bump",
     "max": 6,
     "min": 0,
@@ -5818,7 +5818,7 @@
     "unit": "%"
    },
    {
-    "default": 45,
+    "default": 70,
     "id": "reverb.treble",
     "max": 100,
     "min": 10,
@@ -5826,7 +5826,7 @@
     "unit": "%"
    },
    {
-    "default": 120,
+    "default": 140,
     "id": "reverb.bass",
     "max": 200,
     "min": 50,
@@ -9986,7 +9986,7 @@
     "unit": "dB"
    },
    {
-    "default": 2,
+    "default": 0,
     "id": "treble",
     "max": 12,
     "min": -12,
@@ -10749,7 +10749,7 @@
     "unit": "%"
    },
    {
-    "default": 20,
+    "default": 10,
     "id": "drive",
     "max": 100,
     "min": 0,
@@ -10852,7 +10852,7 @@
     "unit": "%"
    },
    {
-    "default": 12,
+    "default": 8,
     "id": "reverb",
     "max": 100,
     "min": 0,
@@ -11376,7 +11376,7 @@
     "unit": "ms"
    },
    {
-    "default": 1.2000000476837158,
+    "default": 3.299999952316284,
     "id": "length",
     "max": 5,
     "min": 0.10000000149011612,
@@ -11750,7 +11750,7 @@
    {
     "default": 80,
     "id": "hpf",
-    "max": 1000,
+    "max": 5000,
     "min": 20,
     "name": "High pass",
     "unit": "Hz"
@@ -11759,7 +11759,7 @@
     "default": 20000,
     "id": "lpf",
     "max": 20000,
-    "min": 1000,
+    "min": 50,
     "name": "Low pass",
     "unit": "Hz"
    },
@@ -11912,8 +11912,8 @@
    {
     "default": 400,
     "id": "lmf_freq",
-    "max": 2000,
-    "min": 150,
+    "max": 5000,
+    "min": 30,
     "name": "Low mid",
     "unit": "Hz"
    },
@@ -11936,8 +11936,8 @@
    {
     "default": 2500,
     "id": "hmf_freq",
-    "max": 8000,
-    "min": 600,
+    "max": 16000,
+    "min": 300,
     "name": "High mid",
     "unit": "Hz"
    },
@@ -12042,6 +12042,38 @@
     "max": 1,
     "min": 0,
     "name": "Auto gain",
+    "unit": ""
+   },
+   {
+    "default": 0,
+    "id": "gate_lookahead",
+    "max": 1,
+    "min": 0,
+    "name": "Gate lookahead",
+    "unit": ""
+   },
+   {
+    "default": 20,
+    "id": "gate_key_hpf",
+    "max": 5000,
+    "min": 20,
+    "name": "Gate detection high pass",
+    "unit": "Hz"
+   },
+   {
+    "default": 20000,
+    "id": "gate_key_lpf",
+    "max": 20000,
+    "min": 50,
+    "name": "Gate detection low pass",
+    "unit": "Hz"
+   },
+   {
+    "default": 0,
+    "id": "gate_listen",
+    "max": 1,
+    "min": 0,
+    "name": "Gate detection listen",
     "unit": ""
    }
   ]
@@ -15453,7 +15485,7 @@
     "unit": "%"
    },
    {
-    "default": 45,
+    "default": 70,
     "id": "treble",
     "max": 100,
     "min": 10,
@@ -15461,7 +15493,7 @@
     "unit": "%"
    },
    {
-    "default": 120,
+    "default": 140,
     "id": "bass",
     "max": 200,
     "min": 50,
@@ -16944,7 +16976,7 @@
     "unit": ""
    },
    {
-    "default": 1.5,
+    "default": 1,
     "id": "bump",
     "max": 6,
     "min": 0,

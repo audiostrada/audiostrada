@@ -16,7 +16,7 @@ use crate::i18n::tr;
 use crate::{theme, trf};
 
 /// Columns each module takes on the grid, by [`MODULES`].
-const COLUMNS: [usize; 5] = [2, 2, 3, 6, 2];
+const COLUMNS: [usize; 5] = [2, 3, 3, 6, 2];
 const GAP: f32 = 8.0;
 const PAD: f32 = 8.0;
 const HEADER: f32 = 30.0;
@@ -558,10 +558,36 @@ fn modules(ui: &mut Ui, params: &mut Params, meters: &[f32]) {
                 grid.knob(ui, params, 1, 1, "lpf", tr("Low pass"), tint);
             }
             "gate" => {
+                let switches = [
+                    (
+                        0,
+                        2,
+                        "gate_lookahead",
+                        tr("Lookahead"),
+                        tr("Opens 2 ms early, keeping the attack of each hit"),
+                    ),
+                    (
+                        2,
+                        1,
+                        "gate_listen",
+                        tr("Listen"),
+                        tr("Hear what the gate listens to, through its detection filters"),
+                    ),
+                ];
+                for (column, span, id, label, hint) in switches {
+                    grid.span(ui, 0, column, span, |ui| {
+                        let lit = params.get(id) >= 0.5;
+                        let response = pill_switch(ui, lit, label).on_hover_text(hint);
+                        let changed = response.clicked().then_some(if lit { 0.0 } else { 1.0 });
+                        params.set(id, changed, &response);
+                    });
+                }
                 grid.knob(ui, params, 1, 0, "gate_threshold", tr("Threshold"), tint);
                 grid.knob(ui, params, 1, 1, "gate_range", tr("Range"), tint);
+                grid.knob(ui, params, 1, 2, "gate_key_hpf", tr("High pass"), tint);
                 grid.knob(ui, params, 2, 0, "gate_attack", tr("Attack"), tint);
                 grid.knob(ui, params, 2, 1, "gate_release", tr("Release"), tint);
+                grid.knob(ui, params, 2, 2, "gate_key_lpf", tr("Low pass"), tint);
                 let closed = (-meters.first().copied().unwrap_or(0.0)).clamp(0.0, 40.0) / 40.0;
                 grid.meter(ui, (1.0 - closed, tr("Open")), theme::PLAY, on);
             }

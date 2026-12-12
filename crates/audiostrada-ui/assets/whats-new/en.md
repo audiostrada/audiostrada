@@ -2,6 +2,7 @@
 
 - Linux: Preferences › Audio can start the JACK server with your own command line, and stops it when AudioStrada quits.
 - Strada-Channel: wider ranges, from 30 Hz to 5 kHz for the low mid, 300 Hz to 16 kHz for the high mid, up to 5 kHz for the high pass and down to 50 Hz for the low pass.
+- Strada-Channel: the gate gets a lookahead that keeps the attack of each hit, high and low pass filters on its detection (a tom no longer opens on the snare) and a listen switch.
 - Closing the mixer's or the piano roll's own window hides it; View shows it again, or puts it back in the main window.
 - Editors in full screen have a close button, and the note editor always keeps its last clip.
 - Transport: changing the tempo or the time signature keeps the tempo changes further in the song.
