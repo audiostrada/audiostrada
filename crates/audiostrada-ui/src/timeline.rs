@@ -1,8 +1,8 @@
 //! Arrangement timeline: ruler, track headers, clips with waveforms, editing with a Smart Tool.
 //!
 //! Dragging previews the edit on a copy of the project; releasing commits it as one undo step.
-//! Smart Tool zones on a clip: edges trim, top corners set fades, Ctrl-drag changes the clip
-//! gain, the body moves (Alt copies).
+//! Smart Tool zones on a clip: edges trim, top corners set fades, the top edge's middle changes
+//! the clip gain, the body moves (Ctrl or Alt copies).
 
 use std::cell::RefCell;
 use std::collections::HashMap;

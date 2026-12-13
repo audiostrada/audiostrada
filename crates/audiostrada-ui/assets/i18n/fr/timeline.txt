@@ -536,8 +536,8 @@ Alt+Maj+molette
 Alt+wheel, around the pointer
 Alt+molette, autour du pointeur
 
-Alt-drag a clip to copy it
-Alt-glisser un clip pour le copier
+Ctrl-drag or Alt-drag a clip to copy it
+Ctrl-glisser ou Alt-glisser un clip pour le copier
 
 Ctrl+wheel (or pinch), around the pointer
 Ctrl+molette (ou pincement), autour du pointeur
@@ -599,8 +599,8 @@ Ou l'outil ciseaux, ou Ctrl+Alt+clic sur un clip
 Track height
 Hauteur des pistes
 
-Upper half of a clip: a range; lower half and name: move (Alt copies); edges: trim (Alt stretches); top corners: fades
-Moitié haute d'un clip : une plage ; moitié basse et nom : déplacer (Alt copie) ; bords : rogner (Alt étire) ; coins hauts : fondus
+Upper half of a clip: a range; lower half and name: move (Ctrl or Alt copies); edges: trim (Alt stretches); top corners: fades
+Moitié haute d'un clip : une plage ; moitié basse et nom : déplacer (Ctrl ou Alt copie) ; bords : rogner (Alt étire) ; coins hauts : fondus
 
 Waveform zoom
 Zoom des formes d'onde

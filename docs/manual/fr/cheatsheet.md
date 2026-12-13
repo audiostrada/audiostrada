@@ -29,14 +29,13 @@
 
 | | |
 |---|---|
-| moitié basse | déplacer ([[Alt]] : copier) |
+| moitié basse | déplacer ([[Ctrl]] ou [[Alt]] : copier) |
 | moitié haute | plage |
 | bords | rogner |
 | bord droit + [[Alt]] | étirer |
 | coins hauts | fondus |
 | milieu d'un fondu | courber |
 | milieu du bord haut | volume du clip |
-| [[Ctrl]]-glisser | volume du clip |
 | [[Ctrl+Alt]]-glisser | glisser le contenu |
 | [[Shift]]-glisser | plage, toujours |
 

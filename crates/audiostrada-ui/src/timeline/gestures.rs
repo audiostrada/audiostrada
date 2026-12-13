@@ -103,11 +103,10 @@ impl TimelineView {
                 DragKind::Stretch
             } else if pos.x > rect.right() - EDGE_ZONE {
                 DragKind::TrimEnd
-            } else if modifiers.command {
-                DragKind::Gain
             } else {
+                // Ctrl copies too: many Linux desktops keep Alt-drag to move windows.
                 DragKind::Move {
-                    copy: modifiers.alt,
+                    copy: modifiers.alt || modifiers.command,
                 }
             };
             Some((kind, clip_id))

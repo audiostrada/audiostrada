@@ -92,8 +92,7 @@ them, or picks the Pro Tools, Logic or Reaper preset. On macOS, [[Cmd]] replaces
 | [[Alt]]+wheel | track height |
 | [[Alt+Shift]]+wheel | waveform zoom |
 | [[Shift]]-drag | select a range |
-| [[Alt]]-drag a clip | copy it |
-| [[Ctrl]]-drag a clip | clip volume |
+| [[Ctrl]]-drag or [[Alt]]-drag a clip | copy it |
 | [[Ctrl+Alt]]-drag a clip | slip its content |
 | [[Alt]]-drag a clip's right edge | time stretch |
 | Double-click a fader or a knob | back to its default |

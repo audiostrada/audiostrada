@@ -37,14 +37,13 @@ What a drag does depends on where it starts on a clip:
 
 | Where | Drag does |
 |---|---|
-| Lower half of the body, or the name bar | Move ([[Alt]]: copy, onto another track too) |
+| Lower half of the body, or the name bar | Move ([[Ctrl]] or [[Alt]]: copy, onto another track too) |
 | Upper half of the body | Select a range, across clips and tracks; a click puts the playhead there |
 | Left or right edge | Trim |
 | Right edge with [[Alt]] | Time stretch, pitch kept |
 | Top corners | Fade in, fade out |
 | Middle of a fade's curve | Bend the curve |
 | Middle of the top edge | Clip volume |
-| Body with [[Ctrl]] | Clip volume |
 | Body with [[Ctrl+Alt]] | Slip the audio inside the clip, which stays in place |
 
 On tracks shorter than 56 pixels, the whole body moves the clip. [[Shift]]-drag always selects a

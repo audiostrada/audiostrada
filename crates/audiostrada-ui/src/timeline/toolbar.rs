@@ -60,7 +60,7 @@ impl Tool {
     fn gesture(self) -> &'static str {
         match self {
             Tool::Smart => tr(
-                "Upper half of a clip: a range; lower half and name: move (Alt copies); \
+                "Upper half of a clip: a range; lower half and name: move (Ctrl or Alt copies); \
                  edges: trim (Alt stretches); top corners: fades",
             ),
             Tool::Range => tr("Drag across clips and tracks to select a range"),
@@ -143,7 +143,7 @@ fn gesture(glyph: Glyph) -> Option<&'static str> {
              and the bar at the bottom can be dragged",
         ),
         Glyph::Split => tr("Or the scissors tool, or Ctrl+Alt+click on a clip"),
-        Glyph::Duplicate => tr("Alt-drag a clip to copy it"),
+        Glyph::Duplicate => tr("Ctrl-drag or Alt-drag a clip to copy it"),
         _ => return None,
     })
 }

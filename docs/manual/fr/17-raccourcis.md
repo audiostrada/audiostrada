@@ -92,8 +92,7 @@ lequel, ou choisit le jeu Pro Tools, Logic ou Reaper. Sous macOS, [[Cmd]] rempla
 | [[Alt]]+molette | hauteur des pistes |
 | [[Alt+Shift]]+molette | zoom de forme d'onde |
 | [[Shift]]-glisser | sélectionner une plage |
-| [[Alt]]-glisser un clip | le copier |
-| [[Ctrl]]-glisser un clip | volume du clip |
+| [[Ctrl]]-glisser ou [[Alt]]-glisser un clip | le copier |
 | [[Ctrl+Alt]]-glisser un clip | glisser son contenu |
 | [[Alt]]-glisser le bord droit d'un clip | étirer dans le temps |
 | Double-clic sur un fader ou un bouton | retour à sa valeur par défaut |

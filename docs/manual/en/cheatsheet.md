@@ -29,14 +29,13 @@
 
 | | |
 |---|---|
-| lower half | move ([[Alt]]: copy) |
+| lower half | move ([[Ctrl]] or [[Alt]]: copy) |
 | upper half | range |
 | edges | trim |
 | right edge + [[Alt]] | stretch |
 | top corners | fades |
 | fade's middle | bend the curve |
 | top edge, middle | clip volume |
-| [[Ctrl]]-drag | clip volume |
 | [[Ctrl+Alt]]-drag | slip the content |
 | [[Shift]]-drag | range, always |
 

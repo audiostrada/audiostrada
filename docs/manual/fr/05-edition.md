@@ -37,14 +37,13 @@ L'effet d'un glisser dépend de l'endroit où il commence sur un clip :
 
 | Endroit | Glisser fait |
 |---|---|
-| Moitié basse du corps, ou bande du nom | Déplacer ([[Alt]] : copier, aussi vers une autre piste) |
+| Moitié basse du corps, ou bande du nom | Déplacer ([[Ctrl]] ou [[Alt]] : copier, aussi vers une autre piste) |
 | Moitié haute du corps | Sélectionner une plage, à travers clips et pistes ; un clic y place la tête de lecture |
 | Bord gauche ou droit | Rogner |
 | Bord droit avec [[Alt]] | Étirer dans le temps, hauteur conservée |
 | Coins hauts | Fondu d'entrée, fondu de sortie |
 | Milieu de la courbe d'un fondu | Courber le fondu |
 | Milieu du bord haut | Volume du clip |
-| Corps avec [[Ctrl]] | Volume du clip |
 | Corps avec [[Ctrl+Alt]] | Glisser l'audio dans le clip, qui reste en place |
 
 Sur les pistes de moins de 56 pixels de haut, tout le corps déplace le clip. [[Shift]]-glisser
