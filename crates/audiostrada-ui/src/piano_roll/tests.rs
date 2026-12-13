@@ -232,7 +232,7 @@ fn copy_paste_duplicate_nudge_and_transpose() {
     roll.selected = vec![0];
     assert!(roll.nudge(&EditSettings::default(), true));
     assert!(!keys(&doc, clip).contains(&(0, 60)));
-    roll.transpose(12);
+    assert_eq!(roll.transpose(12), Some(72), "the key to sound");
     assert!(keys(&doc, clip).iter().any(|&(_, k)| k == 72));
     roll.selected = vec![0];
     assert!(roll.cut());

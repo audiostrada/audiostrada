@@ -935,13 +935,11 @@ impl PianoRoll {
     }
 
     /// Moves the selected notes up or down by semitones (by scale steps when notes are kept in
-    /// the scale).
-    pub fn transpose(&mut self, semitones: i32) {
-        let Some(scene) = self.scene() else {
-            return;
-        };
+    /// the scale). Returns the new key of the first selected note, to sound it.
+    pub fn transpose(&mut self, semitones: i32) -> Option<u8> {
+        let scene = self.scene()?;
         if self.selected.is_empty() {
-            return;
+            return None;
         }
         let (mut notes, owner) = (scene.notes, scene.owner);
         for &i in &self.selected {
@@ -954,7 +952,13 @@ impl PianoRoll {
                 };
             }
         }
+        let first = self
+            .selected
+            .first()
+            .and_then(|&i| notes.get(i))
+            .map(|n| n.key);
         self.commit(tr("Transpose notes"), notes, owner);
+        first
     }
 
     /// Applies `change` to the selected notes, or all, of each part alone, as one undo step.
@@ -1370,8 +1374,10 @@ impl PianoRoll {
             .map(|(_, _, by)| by)
             .sum::<i32>()
         });
-        if moves != 0 {
-            self.transpose(moves);
+        if moves != 0
+            && let Some(key) = self.transpose(moves)
+        {
+            self.added = Some((key, ui.input(|i| i.time) + AUDITION));
         }
     }
 

@@ -74,8 +74,9 @@ temps et [[Alt]]+molette sur les touches, autour du pointeur. Le bouton du milie
 le bouton cadre ajuste aux notes. La vue suit la tête de lecture pendant la lecture ; cliquez
 dans la règle pour la déplacer.
 
-Les notes sonnent quand vous cliquez sur les touches à gauche, ajoutez ou déplacez une note ; les
-touches s'allument quand les notes jouent. Un double-clic sur une touche sélectionne ses notes.
+Les notes sonnent quand vous cliquez sur les touches à gauche, ajoutez ou déplacez une note, ou
+déplacez la sélection avec les flèches (la première note sonne) ; les touches s'allument quand
+les notes jouent. Un double-clic sur une touche sélectionne ses notes.
 
 ## Gamme et accords
 

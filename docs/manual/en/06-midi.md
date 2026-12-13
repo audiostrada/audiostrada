@@ -69,8 +69,9 @@ The wheel scrolls through the keys ([[Shift]]: in time), [[Ctrl]]+wheel zooms ti
 [[Alt]]+wheel the keys, around the pointer. The middle button drags the view; the frame button
 fits the notes. The view follows the playhead while playing; click the ruler to move it.
 
-Notes sound while you click the keys on the left, add a note or drag one; the keys light up as
-notes play. Double-click a key to select its notes.
+Notes sound while you click the keys on the left, add a note, drag one or move the selection
+with the arrows (the first note sounds); the keys light up as notes play. Double-click a key to
+select its notes.
 
 ## Scale and chords
 
