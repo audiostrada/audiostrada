@@ -172,6 +172,13 @@ impl WindowState {
             None => builder,
         }
     }
+
+    /// `apply` for a viewport opened once the interface is zoomed: egui scales its size by the
+    /// zoom, which `read` already counted.
+    pub fn apply_zoomed(self, builder: egui::ViewportBuilder, zoom: f32) -> egui::ViewportBuilder {
+        let size = self.size.map(|s| s / zoom);
+        Self { size, ..self }.apply(builder)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -329,6 +336,17 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_opened_while_zoomed_comes_back_at_the_size_it_was_left() {
+        let state = WindowState {
+            size: [1000.0, 500.0],
+            position: None,
+            maximized: false,
+        };
+        let builder = state.apply_zoomed(egui::ViewportBuilder::default(), 1.25);
+        assert_eq!(builder.inner_size, Some(egui::vec2(800.0, 400.0)));
+    }
 
     #[test]
     fn missing_settings_take_their_defaults() {

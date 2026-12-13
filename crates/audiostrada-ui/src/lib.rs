@@ -2304,10 +2304,11 @@ impl AudioStradaApp {
                 ctx,
                 pane_window(pane),
                 Floating::Panel,
-                opened.apply(
+                opened.apply_zoomed(
                     egui::ViewportBuilder::default()
                         .with_title(pane_window_title(pane))
                         .with_min_inner_size([240.0, 160.0]),
+                    ctx.zoom_factor(),
                 ),
             );
             let shared = MainThread((Rc::clone(&self.views), Rc::clone(&self.inbox)));
