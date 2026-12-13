@@ -64,7 +64,8 @@ state they were left. On Wayland, the system decides where windows go.
 Several projects can be open at once, each in its tab: File › *New project tab*
 ([[Ctrl+Alt+N]]) or *Open project in a new tab* ([[Ctrl+Alt+O]]). One project plays at a time;
 the others wait in the background with their panels as they were. [[Ctrl+Tab]] goes to the next
-tab, [[Ctrl+W]] closes the current one.
+tab, [[Ctrl+W]] closes the current one; in another window (an editor, a dialog, a detached
+panel) it closes that window.
 
 ## Command palette
 

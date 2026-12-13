@@ -2629,6 +2629,16 @@ fn take_piano_keys(ctx: &egui::Context) {
 fn pressed_actions(ctx: &egui::Context, keymap: &Keymap) -> Vec<Action> {
     // Only typing in a text field holds plain keys back; a clicked button keeps focus too.
     let typing = ctx.text_edit_focused();
+    let mut actions = pressed_keys(ctx, keymap, typing);
+    // In another window, closing the tab closes that window, as its close button does.
+    if ctx.viewport_id() != egui::ViewportId::ROOT && actions.contains(&Action::CloseTab) {
+        actions.retain(|a| *a != Action::CloseTab);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    actions
+}
+
+fn pressed_keys(ctx: &egui::Context, keymap: &Keymap, typing: bool) -> Vec<Action> {
     ctx.input_mut(|i| {
         let mut actions = Vec::new();
         i.events.retain(|e| {
@@ -4536,6 +4546,40 @@ mod tests {
             .drop_without_applying_deltas();
         assert_eq!(inbox.borrow().actions, [Action::PlayPause]);
         INBOX.with(|i| *i.borrow_mut() = None);
+    }
+
+    #[test]
+    fn closing_the_tab_from_another_window_closes_that_window() {
+        let ctx = egui::Context::default();
+        let keymap = Keymap::default();
+        let ctrl_w = |viewport_id| egui::RawInput {
+            viewport_id,
+            viewports: std::iter::once((viewport_id, egui::ViewportInfo::default())).collect(),
+            events: vec![Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        ctx.run_ui(ctrl_w(egui::ViewportId::ROOT), |ui| {
+            actions = pressed_actions(ui.ctx(), &keymap)
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(actions, [Action::CloseTab]);
+        let editor = egui::ViewportId::from_hash_of("editor");
+        let output = ctx.run_ui(ctrl_w(editor), |ui| {
+            actions = pressed_actions(ui.ctx(), &keymap)
+        });
+        assert!(actions.is_empty());
+        assert!(
+            output.viewport_output[&editor]
+                .commands
+                .contains(&egui::ViewportCommand::Close)
+        );
     }
 
     #[test]
