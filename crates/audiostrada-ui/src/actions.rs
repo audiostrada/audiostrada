@@ -148,6 +148,7 @@ actions! {
     MasterTrack => ("View", "Master track in the timeline"),
     TransportAtBottom => ("View", "Transport at the bottom"),
     LargeTransport => ("View", "Large transport"),
+    FollowPlayhead => ("View", "Follow the playhead"),
     DetachPianoRoll => ("View", "Piano roll in its own window"),
     CommandPalette => ("View", "Command palette…"),
     Preferences => ("View", "Preferences…"),

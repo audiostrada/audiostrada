@@ -488,6 +488,9 @@ impl PianoRoll {
             self.scale_chip(ui, scene);
             editor_frame::separator(ui);
             view = editor_frame::view_buttons(ui, current, tr("Frame the notes"));
+            if editor_frame::follow_toggle(ui) {
+                crate::send_action(ui.ctx(), crate::actions::Action::FollowPlayhead);
+            }
         });
         if let Some(tool) = picked {
             self.tool = Tool::of(tool);

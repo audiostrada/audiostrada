@@ -288,6 +288,22 @@ pub(crate) fn snap_toggle(ui: &mut Ui, on: bool, hint: &str) -> bool {
         .clicked()
 }
 
+/// The switch of View › Follow the playhead, in an editor's bar.
+pub(crate) fn follow_toggle(ui: &mut Ui) -> bool {
+    let p = crate::theme::current(ui);
+    let on = crate::follows_playhead(ui.ctx());
+    let hint = tr("The view pages along with the playhead while playing");
+    crate::theme::labeled_toggle(
+        ui,
+        crate::theme::Icon::Play,
+        tr("Follow"),
+        on,
+        p.accent,
+        hint,
+    )
+    .clicked()
+}
+
 /// What the view's buttons ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewButton {

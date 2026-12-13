@@ -1773,6 +1773,11 @@ impl AudioStradaApp {
                 self.prefs.transport_large = !self.prefs.transport_large;
                 self.ui_changed();
             }
+            Action::FollowPlayhead => {
+                self.prefs.follow_playhead = !self.prefs.follow_playhead;
+                set_follow_playhead(ctx, self.prefs.follow_playhead);
+                self.ui_changed();
+            }
             Action::MasterTrack => {
                 let shown = {
                     let mut views = self.views.borrow_mut();
@@ -2541,6 +2546,16 @@ pub(crate) fn shortcut_labels(action: Action) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the timeline and the note editors page along with the playhead while playing.
+pub(crate) fn follows_playhead(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique("follow-playhead")))
+        .unwrap_or(true)
+}
+
+pub(crate) fn set_follow_playhead(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("follow-playhead"), on));
+}
+
 /// Runs `action` in the main window at its next frame, from a button of another window.
 pub(crate) fn send_action(ctx: &egui::Context, action: Action) {
     let Some(inbox) = INBOX.with(|i| i.borrow().clone()) else {
@@ -3065,6 +3080,8 @@ impl AudioStradaApp {
                 });
                 let master = self.views.borrow().timeline.show_master;
                 check(ui, &mut chosen, Action::MasterTrack, master);
+                let follow = self.prefs.follow_playhead;
+                check(ui, &mut chosen, Action::FollowPlayhead, follow);
                 check(
                     ui,
                     &mut chosen,

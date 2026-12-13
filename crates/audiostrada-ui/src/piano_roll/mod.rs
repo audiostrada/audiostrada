@@ -389,6 +389,9 @@ pub struct PianoRoll {
     drawn: u64,
     /// A note just added with a click, sounding until the given time.
     added: Option<(u8, f64)>,
+    /// The playhead was in view, or the transport was stopped, at the last frame: the view
+    /// pages along with it. Elsewhere it waits for the playhead to come into view.
+    paging: bool,
     /// Note under the pointer at the last frame.
     hovered: Option<usize>,
     /// Fit the view to the notes at the next frame.
@@ -560,6 +563,7 @@ impl PianoRoll {
             sounding: None,
             drawn: 0,
             added: None,
+            paging: true,
             hovered: None,
             fit: false,
             area: Rect::NOTHING,
@@ -1129,6 +1133,8 @@ impl PianoRoll {
         self.update_rows(&scene);
         if std::mem::take(&mut self.fit) {
             self.fit_view(&scene, area);
+            // Framed while playing elsewhere, the view stays on the notes.
+            self.paging = false;
         }
         self.navigate(ui, full, area);
         // Pages along with the playhead while playing.
@@ -1136,13 +1142,18 @@ impl PianoRoll {
             let doc = self.doc.borrow();
             (doc.player().position(), doc.player().engine().playing())
         };
-        if playing && self.drag.is_none() {
+        if playing {
             let x = self.frame(area).x(position);
-            if x > area.right() - 8.0 || x < area.left() {
+            let outside = x > area.right() - 8.0 || x < area.left();
+            if outside && self.paging && self.drag.is_none() && crate::follows_playhead(ui.ctx()) {
                 self.view.scroll =
                     position as f64 - f64::from(area.width()) * self.view.zoom * 0.05;
+            } else {
+                self.paging = !outside;
             }
             ui.ctx().request_repaint();
+        } else {
+            self.paging = true;
         }
         self.view.clamp(area.height());
 

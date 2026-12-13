@@ -67,7 +67,9 @@ The piano roll has its own grid, down to 1/32 with triplets; hold [[Ctrl]] to pl
 
 The wheel scrolls through the keys ([[Shift]]: in time), [[Ctrl]]+wheel zooms time and
 [[Alt]]+wheel the keys, around the pointer. The middle button drags the view; the frame button
-fits the notes. The view follows the playhead while playing; click the ruler to move it.
+fits the notes. The view follows the playhead while playing; click the ruler to move it. A clip
+opened elsewhere keeps its notes in view until the playhead reaches them. *Follow* in the bar
+(View › *Follow the playhead*) turns following off, in the timeline too.
 
 Notes sound while you click the keys on the left, add a note, drag one or move the selection
 with the arrows (the first note sounds); the keys light up as notes play. Double-click a key to

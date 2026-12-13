@@ -259,6 +259,8 @@ pub struct UiPrefs {
     pub transport_bottom: bool,
     /// The transport drawn larger, to read it from afar.
     pub transport_large: bool,
+    /// The timeline and the note editors page along with the playhead while playing.
+    pub follow_playhead: bool,
     /// How the timeline draws waveforms.
     pub waveforms: crate::timeline::WaveView,
     /// AI assistants may drive AudioStrada through the control channel (MCP).
@@ -306,6 +308,7 @@ impl Default for UiPrefs {
             counter: crate::transport::Counter::default(),
             transport_bottom: false,
             transport_large: false,
+            follow_playhead: true,
             waveforms: crate::timeline::WaveView::default(),
             assistants: false,
             assistants_port: crate::integrations::DEFAULT_PORT,
@@ -320,6 +323,7 @@ impl UiPrefs {
         ctx.set_visuals(self.theme.visuals(&self.custom));
         ctx.all_styles_mut(crate::theme::style);
         ctx.set_zoom_factor(self.scale.clamp(0.5, 3.0));
+        crate::set_follow_playhead(ctx, self.follow_playhead);
     }
 
     /// Applies the plugin sandbox setting to plugins loaded from now on.

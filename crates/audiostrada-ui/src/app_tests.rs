@@ -224,6 +224,18 @@ fn a_wheel_over_a_window_without_the_keyboard_gets_the_keys_held_in_the_other() 
 }
 
 #[test]
+fn following_the_playhead_turns_off_and_on() {
+    let mut h = Harness::with_song("follow");
+    h.frame(Vec::new());
+    assert!(h.app.prefs.follow_playhead && crate::follows_playhead(&h.ctx));
+    h.act(Action::FollowPlayhead);
+    h.frame(Vec::new());
+    assert!(!h.app.prefs.follow_playhead && !crate::follows_playhead(&h.ctx));
+    h.act(Action::FollowPlayhead);
+    assert!(h.app.prefs.follow_playhead && crate::follows_playhead(&h.ctx));
+}
+
+#[test]
 fn the_transport_moves_to_the_bottom_and_grows() {
     let mut h = Harness::with_song("transport");
     h.frame(Vec::new());

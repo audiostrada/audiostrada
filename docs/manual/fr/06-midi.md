@@ -72,7 +72,9 @@ pour placer les notes librement.
 La molette fait défiler les touches ([[Shift]] : dans le temps), [[Ctrl]]+molette zoome dans le
 temps et [[Alt]]+molette sur les touches, autour du pointeur. Le bouton du milieu déplace la vue ;
 le bouton cadre ajuste aux notes. La vue suit la tête de lecture pendant la lecture ; cliquez
-dans la règle pour la déplacer.
+dans la règle pour la déplacer. Un clip ouvert ailleurs garde ses notes en vue jusqu'à ce que la
+tête de lecture les atteigne. *Suivre* dans la barre (Affichage › *Suivre la lecture*) coupe ce
+suivi, dans la timeline aussi.
 
 Les notes sonnent quand vous cliquez sur les touches à gauche, ajoutez ou déplacez une note, ou
 déplacez la sélection avec les flèches (la première note sonne) ; les touches s'allument quand

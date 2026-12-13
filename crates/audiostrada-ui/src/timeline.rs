@@ -1024,7 +1024,8 @@ impl TimelineView {
         let jumped =
             (position != self.last_position && !playing) | std::mem::take(&mut self.reveal);
         self.last_position = position;
-        if (playing || jumped) && self.drag.is_none() {
+        let follow = playing && crate::follows_playhead(ui.ctx());
+        if (follow || jumped) && self.drag.is_none() {
             let visible = f64::from(lanes.width()) * self.zoom;
             if (position as f64) > self.scroll + visible * 0.95 || (position as f64) < self.scroll {
                 self.scroll = (position as f64 - visible * 0.05).max(0.0);

@@ -2125,3 +2125,12 @@ Médiums nasillards à {freq} : {gain} dB
 Strada-EQ, a broad cut where the mids stand out
 Strada-EQ, une coupe large là où les médiums ressortent
 
+Follow the playhead
+Suivre la lecture
+
+Follow
+Suivre
+
+The view pages along with the playhead while playing
+La vue tourne la page avec la tête de lecture pendant la lecture
+
