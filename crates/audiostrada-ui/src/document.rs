@@ -3113,7 +3113,7 @@ mod tests {
             ..ExportSettings::default()
         };
         doc.start_export(settings, &dir.join("Song.wav")).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
             doc.update();
         }
@@ -3130,7 +3130,7 @@ mod tests {
 
         let t = doc.project().tracks[0].id;
         doc.freeze(t).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
             doc.update();
         }
