@@ -789,6 +789,7 @@ impl AudioThread {
         let (s, r) = (Arc::clone(&stop), Arc::clone(&region));
         // Read before answering Activate: the engine may send a block right after.
         let mut last = region.header().request.load(Ordering::Acquire);
+        let (ready, set_up) = std::sync::mpsc::channel();
         let handle = std::thread::Builder::new()
             .name("plugin audio".into())
             .spawn(move || {
@@ -796,6 +797,7 @@ impl AudioThread {
                 let interval = audiostrada_rt::thread::realtime_allowed()
                     .then(|| audiostrada_rt::workgroup::Interval::join_new(c"plugin audio"))
                     .flatten();
+                let _ = ready.send(());
                 let _flush = audiostrada_rt::NoDenormals::new();
                 let mut changes = Vec::with_capacity(MAX_CHANGES);
                 let mut events = Vec::with_capacity(MAX_MIDI);
@@ -818,6 +820,8 @@ impl AudioThread {
                 }
             })
             .map_err(|e| e.to_string())?;
+        // Its workgroup may take a while to make: the first blocks must not wait for it.
+        let _ = set_up.recv();
         Ok(Self {
             stop,
             region,
