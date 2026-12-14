@@ -171,8 +171,10 @@ its neighbours', which widens the mix as a real console does. Each track can tak
 (*Track console*). The power button beside the menu switches every colour off at the same level,
 to compare.
 
-A console's character depends on the level it gets: **Gain staging › Apply** sets each audio
-track's input gain so that it plays around -18 dBFS (the selected tracks, or all of them).
+A console's character depends on the level it gets. At the bottom of the console's menu (the
+**Console** button in the mixer's bar), **Gain staging › Apply** sets each audio track's input
+gain so that it plays around -18 dBFS (the selected tracks, or all of them). For one track,
+**Auto** next to **Ø** in the Channel's editor does the same.
 
 ## Strada-Channel
 

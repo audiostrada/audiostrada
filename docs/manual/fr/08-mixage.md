@@ -179,9 +179,10 @@ part : ses composants diffèrent un peu de ceux de ses voisines, ce qui élargit
 une vraie console. Chaque piste peut prendre une autre console (*Console de la piste*). Le bouton
 marche/arrêt à côté du menu coupe toutes les couleurs au même niveau, pour comparer.
 
-Le caractère d'une console dépend du niveau qu'elle reçoit : **Réglage des gains › Appliquer**
-règle le gain d'entrée de chaque piste audio pour qu'elle joue vers -18 dBFS (les pistes
-sélectionnées, ou toutes).
+Le caractère d'une console dépend du niveau qu'elle reçoit. En bas du menu de la console (le
+bouton **Console** de la barre du mixer), **Réglage des gains › Appliquer** règle le gain
+d'entrée de chaque piste audio pour qu'elle joue vers -18 dBFS (les pistes sélectionnées, ou
+toutes). Pour une seule piste, **Auto** à côté de **Ø** dans l'éditeur du Channel fait de même.
 
 ## Strada-Channel
 
