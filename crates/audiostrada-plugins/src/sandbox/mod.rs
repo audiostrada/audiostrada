@@ -793,6 +793,9 @@ impl AudioThread {
             .name("plugin audio".into())
             .spawn(move || {
                 let _ = audiostrada_rt::thread::promote_audio_thread(period);
+                let interval = audiostrada_rt::thread::realtime_allowed()
+                    .then(|| audiostrada_rt::workgroup::Interval::join_new(c"plugin audio"))
+                    .flatten();
                 let _flush = audiostrada_rt::NoDenormals::new();
                 let mut changes = Vec::with_capacity(MAX_CHANGES);
                 let mut events = Vec::with_capacity(MAX_MIDI);
@@ -804,7 +807,13 @@ impl AudioThread {
                         continue;
                     }
                     last = r.header().request.load(Ordering::Acquire);
+                    if let Some(interval) = &interval {
+                        interval.start(period);
+                    }
                     serve(&r, processor.as_mut(), &mut changes, &mut events);
+                    if let Some(interval) = &interval {
+                        interval.finish();
+                    }
                     r.done.set(last);
                 }
             })

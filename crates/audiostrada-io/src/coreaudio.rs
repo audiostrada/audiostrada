@@ -26,9 +26,10 @@ use objc2_audio_toolbox::{
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectPropertyAddress,
     AudioObjectSetPropertyData, kAudioDevicePropertyBufferFrameSize,
-    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreamConfiguration,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectUnknown,
+    kAudioDevicePropertyIOThreadOSWorkgroup, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectUnknown,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags,
@@ -667,9 +668,15 @@ impl AudioBackend for CoreAudioBackend {
             )?,
             _ => Self::open_duplex(main, inputs, outputs, rate, runner)?,
         };
+        // The engine's workers join the I/O thread's workgroup.
+        let workgroup = get_device_property::<usize>(main, kAudioDevicePropertyIOThreadOSWorkgroup)
+            .unwrap_or(0);
+        // SAFETY: null or the workgroup Core Audio just gave.
+        unsafe { audiostrada_rt::workgroup::set_device_workgroup(workgroup as *mut c_void) };
         Ok(Box::new(CoreAudioStream {
             info,
             status,
+            workgroup,
             _state: state,
         }))
     }
@@ -794,6 +801,8 @@ impl CoreAudioBackend {
 struct CoreAudioStream {
     info: StreamInfo,
     status: Arc<StreamStatus>,
+    /// The device's workgroup (`os_workgroup_t`), kept as a number to stay `Send`.
+    workgroup: usize,
     _state: Running,
 }
 
@@ -802,6 +811,12 @@ impl fmt::Debug for CoreAudioStream {
         f.debug_struct("CoreAudioStream")
             .field("info", &self.info)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for CoreAudioStream {
+    fn drop(&mut self) {
+        audiostrada_rt::workgroup::clear_device_workgroup(self.workgroup as *mut c_void);
     }
 }
 

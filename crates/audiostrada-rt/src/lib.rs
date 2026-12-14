@@ -6,6 +6,7 @@ pub mod fpu;
 pub mod log;
 pub mod resident;
 pub mod thread;
+pub mod workgroup;
 
 pub use alloc::{alloc_violations, permit_alloc, rt_section};
 pub use channel::{Receiver, Sender, channel};

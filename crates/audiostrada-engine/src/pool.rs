@@ -225,6 +225,8 @@ fn worker(shared: &Shared, period: std::time::Duration, realtime: bool) {
     let mut seen = 0;
     let mut idle = 0u32;
     let mut lowered = false;
+    let joins = realtime && audiostrada_rt::thread::realtime_allowed();
+    let mut member = audiostrada_rt::workgroup::DeviceMember::new();
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
@@ -244,6 +246,9 @@ fn worker(shared: &Shared, period: std::time::Duration, realtime: bool) {
         if !lowered && shared.lowered.load(Ordering::Relaxed) {
             audiostrada_rt::thread::lower_current_thread();
             lowered = true;
+        }
+        if joins && !lowered {
+            member.follow();
         }
         shared.busy.fetch_add(1, Ordering::SeqCst);
         if shared.active.load(Ordering::SeqCst) {
