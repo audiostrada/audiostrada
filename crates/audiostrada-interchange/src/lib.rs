@@ -310,4 +310,62 @@ mod tests {
         assert!((gain.points[1].value + 12.0).abs() < 0.01);
         assert_eq!(q.markers[0].position, 144_000);
     }
+
+    #[test]
+    fn tracks_inside_the_master_and_lone_bus_channels_are_imported() {
+        let dir = audiostrada_core::scratch::dir("dawproject-nested");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        audiostrada_media::write_wav(
+            &wav,
+            &audiostrada_media::AudioData::new(vec![tone.clone(), tone], 48_000),
+        )
+        .unwrap();
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project version="1.0">
+  <Transport><Tempo unit="bpm" value="120"/></Transport>
+  <Structure>
+    <Track contentType="audio notes" id="t0" name="Master">
+      <Channel role="master" audioChannels="2" id="c0"/>
+      <Track contentType="audio" id="t1" name="Guitar">
+        <Channel role="regular" audioChannels="2" destination="c0" id="c1">
+          <Sends><Send destination="c2"><Volume unit="linear" value="0.5"/></Send></Sends>
+        </Channel>
+      </Track>
+    </Track>
+    <Channel role="effect" audioChannels="2" name="Reverb" id="c2"/>
+  </Structure>
+  <Arrangement>
+    <Lanes timeUnit="seconds">
+      <Lanes track="t1">
+        <Clips>
+          <Clip time="1" duration="1">
+            <Audio channels="2" duration="1" sampleRate="48000">
+              <File path="audio/tone.wav"/>
+            </Audio>
+          </Clip>
+        </Clips>
+      </Lanes>
+    </Lanes>
+  </Arrangement>
+</Project>"#;
+        let out = dir.join("nested.dawproject");
+        let mut zip = crate::zip::Writer::new(std::fs::File::create(&out).unwrap());
+        zip.add("project.xml", xml.as_bytes(), true).unwrap();
+        zip.add("audio/tone.wav", &std::fs::read(&wav).unwrap(), false)
+            .unwrap();
+        zip.finish().unwrap();
+
+        let imported = import(&out).unwrap();
+        let q = file::load(&imported.file).unwrap();
+        let names: Vec<&str> = q.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Guitar", "Reverb"]);
+        let (guitar, reverb) = (&q.tracks[0], &q.tracks[1]);
+        assert_eq!((guitar.parent, reverb.kind), (None, TrackKind::Bus));
+        assert_eq!(guitar.clips.len(), 1, "its audio");
+        assert_eq!(guitar.clips[0].start, 48_000);
+        assert_eq!(guitar.sends.len(), 1);
+        assert_eq!(guitar.sends[0].target, reverb.id);
+    }
 }

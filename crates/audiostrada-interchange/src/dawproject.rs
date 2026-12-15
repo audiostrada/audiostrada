@@ -258,8 +258,28 @@ impl Import<'_> {
         sends: &mut Vec<(TrackId, String, f32, bool)>,
     ) {
         if node.has_tag_name("Channel") {
-            if node.attribute("role") == Some("master") {
-                self.channel(node, None, sends);
+            match node.attribute("role") {
+                Some("master") => self.channel(node, None, sends),
+                // A bus with no track of its own.
+                role => {
+                    let id = self
+                        .build
+                        .project
+                        .add_track(node.attribute("name").unwrap_or("Bus"));
+                    if let Some(t) = self.build.project.track_mut(id) {
+                        t.parent = parent;
+                        t.kind = if role == Some("vca") {
+                            TrackKind::Vca
+                        } else {
+                            TrackKind::Bus
+                        };
+                        if let Some(color) = node.attribute("color").and_then(color) {
+                            t.color = color;
+                        }
+                        t.stereo = node.attribute("audioChannels") != Some("1");
+                    }
+                    self.channel(node, Some(id), sends);
+                }
             }
             return;
         }
@@ -273,6 +293,10 @@ impl Import<'_> {
         if role == "master" {
             if let Some(c) = channel {
                 self.channel(c, None, sends);
+            }
+            // Some exports put every track inside the master's.
+            for sub in node.children().filter(|c| c.has_tag_name("Track")) {
+                self.structure(sub, parent, sends);
             }
             return;
         }
