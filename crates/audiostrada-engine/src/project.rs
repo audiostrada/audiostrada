@@ -521,6 +521,23 @@ impl ChannelNodes {
         }
     }
 
+    /// What `steps` delay the signal by: of parallel branches, the slowest one.
+    fn delay(&self, steps: &[Step]) -> u32 {
+        steps
+            .iter()
+            .map(|step| match step {
+                Step::Insert(id) => self
+                    .inserts
+                    .iter()
+                    .find(|n| n.id == *id)
+                    .map_or(0, |n| n.declared),
+                Step::Parallel(_, branches) => {
+                    branches.iter().map(|b| self.delay(b)).max().unwrap_or(0)
+                }
+            })
+            .sum()
+    }
+
     /// Last node before the fader, where pre-fader sends are taken.
     fn pre_fader(&self) -> NodeId {
         self.steps
@@ -577,6 +594,9 @@ fn console_index(console: audiostrada_core::console::Console) -> usize {
         0
     }
 }
+
+/// A send level no one hears.
+const SILENT_DB: f32 = -200.0;
 
 /// Lanes that drive a parameter: enabled, with points, on a track whose mode reads them.
 fn automated(project: &Project) -> HashSet<(Channel, AutomationTarget)> {
@@ -1201,6 +1221,27 @@ impl ProjectPlayer {
                 }
                 removed_nodes.extend(nodes.sends.iter().map(|s| s.node));
                 removed_nodes.extend(nodes.midi_out.iter().map(|m| m.node));
+                // Their plugins' state is kept for when the removal is undone.
+                let clips = nodes.clips.into_values().map(|c| c.channel);
+                for slot in std::iter::once(nodes.channel)
+                    .chain(clips)
+                    .flat_map(|c| c.inserts)
+                {
+                    self.plugins.retire(slot, true);
+                }
+                topology = true;
+            }
+        }
+        // Plugins taken out of their channel, before any is made: one moved to another channel
+        // goes on from its state, as does one whose removal is undone.
+        for (channel, nodes) in chains(&mut self.master, &mut self.monitor, &mut self.tracks) {
+            let channel = channel.unwrap_or(Channel::Master);
+            let gone = |n: &mut InsertNodes| {
+                matches!(n.kind, InsertKind::Plugin(_))
+                    && routing::find_insert(project, channel, n.id).is_none()
+            };
+            for slot in nodes.inserts.extract_if(.., gone) {
+                removed_nodes.push(self.plugins.retire(slot, true));
                 topology = true;
             }
         }
@@ -1305,12 +1346,17 @@ impl ProjectPlayer {
                     .as_ref()
                     .is_some_and(|a| a.sends_only.contains(&track.id)),
             );
-            let polarity = if track.invert { -1.0 } else { 1.0 };
-            nodes
-                .channel
-                .input_gain
-                .set(polarity * db_to_gain(track.trim_db));
-            let console = audiostrada_core::console::of_track(project, track.id);
+            // The render of a frozen track went through its input stage already.
+            let (input_gain, console) = if track.frozen.is_some() {
+                (1.0, Default::default())
+            } else {
+                let polarity = if track.invert { -1.0 } else { 1.0 };
+                (
+                    polarity * db_to_gain(track.trim_db),
+                    audiostrada_core::console::of_track(project, track.id),
+                )
+            };
+            nodes.channel.input_gain.set(input_gain);
             // Fed by other tracks: it sums, as a console's bus.
             let bus = project.tracks.iter().any(|t| {
                 (t.parent == Some(track.id) && t.master_send)
@@ -1897,7 +1943,7 @@ impl ProjectPlayer {
     ) -> Result<Recorder, String> {
         let nodes = self.tracks.get(&track).ok_or("unknown track")?;
         let strip = nodes.channel.strip;
-        let delay: u32 = nodes.channel.inserts.iter().map(|i| i.declared).sum();
+        let delay = nodes.channel.delay(&nodes.channel.steps);
         let sources: Vec<(Port, usize)> = self
             .engine
             .graph()
@@ -2295,8 +2341,22 @@ impl ProjectPlayer {
                         .entry((channel, lane.target.clone()))
                         .or_insert_with(|| Arc::new(AtomicBool::new(false))),
                 );
+                // A muted send stays silent whatever its curve says.
+                let muted = matches!((channel, &lane.target), (Channel::Track(id), AutomationTarget::Send(to))
+                if project.track(id).is_some_and(|t| {
+                    t.sends.iter().any(|s| s.target == *to && s.mute)
+                }));
+                let points = if muted {
+                    Arc::from([audiostrada_core::automation::AutomationPoint::new(
+                        0,
+                        SILENT_DB,
+                        Default::default(),
+                    )])
+                } else {
+                    Arc::from(lane.points.as_slice())
+                };
                 lanes.push(AutomationLane {
-                    points: lane.points.into(),
+                    points,
                     target,
                     conversion,
                     overridden,
@@ -4377,6 +4437,31 @@ mod tests {
         assert!(out[9700..19000].iter().all(|&s| (s - 0.25).abs() < 0.02));
         assert_eq!(f.player.to_project(9600), 4800);
         let _ = Arc::clone(f.media.audio(&f.file).unwrap());
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    #[test]
+    fn a_muted_send_stays_silent_under_its_automation() {
+        let mut f = fixture("muted-send", vec![0.5; 9600]);
+        f.media.retain(&media_paths(f.history.project(), None));
+        assert!(f.media.wait(Duration::from_secs(10)));
+        f.history.edit("Send", |p| {
+            let t = p.tracks[0].id;
+            let bus = routing::add_bus(p, "bus");
+            routing::add_send(p, t, bus).unwrap();
+            let track = p.track_mut(t).unwrap();
+            track.master_send = false;
+            track.sends[0].mute = true;
+            let mut lane =
+                audiostrada_core::automation::AutomationLane::new(AutomationTarget::Send(bus));
+            lane.add(0, 0.0, Default::default());
+            track.automation.push(lane);
+        });
+        let mut processor = f.player.processor(48_000, 64);
+        f.player.sync(f.history.project(), None, &f.media);
+        f.player.engine_mut().play();
+        let out = render(&mut processor, 40);
+        assert!(out[1000..].iter().all(|s| s.abs() < 1e-3));
         std::fs::remove_dir_all(&f.dir).unwrap();
     }
 }

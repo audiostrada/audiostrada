@@ -9,6 +9,8 @@ use crate::AudioData;
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const HEADER_LEN: u32 = 36;
+/// Most audio a WAV file can tell the size of.
+const MAX_DATA: u64 = (u32::MAX - HEADER_LEN) as u64;
 
 pub fn write_wav(path: &Path, data: &AudioData) -> std::io::Result<()> {
     let mut writer = WavWriter::create(path, data.channels() as u16, data.sample_rate())?;
@@ -23,7 +25,7 @@ pub fn write_wav(path: &Path, data: &AudioData) -> std::io::Result<()> {
 }
 
 /// Sets the sizes of a WAV file from [`WavWriter`] that was not finished (AudioStrada stopped
-/// while recording); returns its frames.
+/// while recording); returns its frames. Past 4 GB, those the format can count.
 pub fn repair_wav(path: &Path) -> std::io::Result<u64> {
     use std::io::Read;
     let mut file = std::fs::OpenOptions::new()
@@ -37,13 +39,16 @@ pub fn repair_wav(path: &Path) -> std::io::Result<u64> {
     }
     let block = u64::from(u16::from_le_bytes([header[32], header[33]]).max(1));
     let len = file.metadata()?.len();
-    let frames = (len - 44) / block;
-    let data_len = (frames * block).min(u64::from(u32::MAX - HEADER_LEN)) as u32;
+    let frames = (len - 44).min(MAX_DATA) / block;
+    let data_len = (frames * block) as u32;
     file.seek(SeekFrom::Start(4))?;
     file.write_all(&(HEADER_LEN + data_len).to_le_bytes())?;
     file.seek(SeekFrom::Start(40))?;
     file.write_all(&data_len.to_le_bytes())?;
-    file.set_len(44 + u64::from(data_len))?;
+    // The end of a frame cut short; never audio past what the sizes can tell.
+    if len - 44 <= MAX_DATA {
+        file.set_len(44 + u64::from(data_len))?;
+    }
     file.sync_all()?;
     Ok(frames)
 }
@@ -122,6 +127,11 @@ impl WavWriter {
         self.frames
     }
 
+    /// Most frames a file of this format holds (4 GB).
+    pub fn max_frames(&self) -> u64 {
+        MAX_DATA / (u64::from(self.channels) * u64::from(self.width)).max(1)
+    }
+
     /// Writes one frame of `channels` samples.
     pub fn write_frame(&mut self, samples: &[f32]) -> std::io::Result<()> {
         debug_assert_eq!(samples.len(), usize::from(self.channels));
@@ -132,16 +142,23 @@ impl WavWriter {
         Ok(())
     }
 
-    /// Writes the chunk sizes and closes the file; returns the number of frames.
+    /// Writes the chunk sizes and closes the file; returns the number of frames. Fails when
+    /// they are more than the format can tell.
     pub fn finish(mut self) -> std::io::Result<u64> {
-        let data_len = (self.frames * u64::from(self.channels) * u64::from(self.width))
-            .min(u64::from(u32::MAX - HEADER_LEN)) as u32;
+        let frames = self.frames.min(self.max_frames());
+        let data_len = (frames * u64::from(self.channels) * u64::from(self.width)) as u32;
         self.out.seek(SeekFrom::Start(4))?;
         self.out.write_all(&(HEADER_LEN + data_len).to_le_bytes())?;
         self.out.seek(SeekFrom::Start(40))?;
         self.out.write_all(&data_len.to_le_bytes())?;
         self.out.flush()?;
         self.out.get_ref().sync_all()?;
+        if frames < self.frames {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                "a WAV file cannot hold more than 4 GB",
+            ));
+        }
         Ok(self.frames)
     }
 }

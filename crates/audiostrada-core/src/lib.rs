@@ -11,6 +11,7 @@ pub mod groups;
 pub mod history;
 pub mod legacy;
 pub mod model;
+pub mod names;
 pub mod prepare;
 pub mod profile;
 pub mod routing;

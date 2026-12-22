@@ -9,9 +9,10 @@
 use std::sync::Arc;
 
 use crate::audio_edit::AudioEdits;
+use crate::automation::{AutomationLane, AutomationTarget};
 use crate::model::{
-    Clip, ClipId, MAX_CLIP_GAIN_DB, MIN_GAIN_DB, Marker, MarkerId, Note, Playlist, Project,
-    SourceId, Track, TrackId, TrackKind,
+    Clip, ClipId, Insert, InsertId, MAX_CLIP_GAIN_DB, MIN_GAIN_DB, Marker, MarkerId, Note,
+    Playlist, Project, SourceId, Track, TrackId, TrackKind,
 };
 use crate::tempo::TempoMap;
 
@@ -27,26 +28,12 @@ pub fn duplicate_track(project: &mut Project, id: TrackId) -> Option<TrackId> {
     copy.name = format!("{} (copy)", copy.name);
     copy.armed = false;
     copy.solo = false;
-    for clip in copy
-        .clips
-        .iter_mut()
-        .chain(copy.alternates.iter_mut().flat_map(|p| p.clips.iter_mut()))
-        .chain(copy.takes.iter_mut().flat_map(|p| p.clips.iter_mut()))
-    {
+    copy.printed_from = None;
+    for clip in copy.all_clips_mut() {
         clip.id = project.new_clip_id();
     }
-    let mut renamed = std::collections::HashMap::new();
     for insert in &mut copy.inserts {
-        let fresh = project.new_insert_id();
-        renamed.insert(insert.id, fresh);
-        insert.id = fresh;
-    }
-    for lane in &mut copy.automation {
-        if let crate::automation::AutomationTarget::Param { insert, .. } = &mut lane.target
-            && let Some(fresh) = renamed.get(insert)
-        {
-            *insert = *fresh;
-        }
+        crate::routing::renew_ids(project, insert, &mut copy.automation);
     }
     let new = copy.id;
     project.tracks.insert(last + 1, std::sync::Arc::new(copy));
@@ -84,7 +71,17 @@ pub fn delete_range(project: &mut Project, tracks: &[TrackId], start: u64, end: 
     if end <= start {
         return;
     }
-    let inside = split_range(project, tracks, start, end);
+    split_range(project, tracks, start, end);
+    // A clip going past an edge by less than a split can leave goes whole.
+    let inside: Vec<ClipId> = project
+        .tracks
+        .iter()
+        .filter(|t| tracks.contains(&t.id))
+        .flat_map(|t| t.clips.iter())
+        .filter(|c| c.start < end && c.end() > start)
+        .filter(|c| c.start + MIN_LENGTH > start && c.end() < end.saturating_add(MIN_LENGTH))
+        .map(|c| c.id)
+        .collect();
     delete_clips(project, &inside, false);
     if ripple {
         let later: Vec<ClipId> = project
@@ -99,29 +96,10 @@ pub fn delete_range(project: &mut Project, tracks: &[TrackId], start: u64, end: 
     }
 }
 
-/// Opens `length` samples of silence at `at` on every track, moving later clips, markers and
-/// automation points.
+/// Opens `length` samples of silence at `at` on every track, moving everything later (see
+/// [`crate::section::insert`]).
 pub fn insert_silence(project: &mut Project, at: u64, length: u64) {
-    if length == 0 {
-        return;
-    }
-    let all: Vec<TrackId> = project.tracks.iter().map(|t| t.id).collect();
-    split_range(project, &all, at, at);
-    for id in all {
-        if let Some(t) = project.track_mut(id) {
-            for c in t.clips.iter_mut().filter(|c| c.start >= at) {
-                c.start += length;
-            }
-            for lane in &mut t.automation {
-                for p in lane.points.iter_mut().filter(|p| p.time >= at) {
-                    p.time += length;
-                }
-            }
-        }
-    }
-    for m in project.markers.iter_mut().filter(|m| m.position >= at) {
-        m.position += length;
-    }
+    crate::section::insert(project, at, length);
 }
 
 /// Shortest clip a trim can leave, in samples.
@@ -271,7 +249,7 @@ pub(crate) fn clamp_fades(clip: &mut Clip) {
 }
 
 /// Cuts `clip` at `at` (strictly inside it) and returns the right part, with the id `id`.
-fn split_off(clip: &mut Clip, at: u64, id: ClipId) -> Clip {
+pub(crate) fn split_off(clip: &mut Clip, at: u64, id: ClipId) -> Clip {
     let cut = at - clip.start;
     let mut right = clip.clone();
     right.id = id;
@@ -474,8 +452,14 @@ pub fn set_crossfade_shape(
     }
 }
 
-/// Moves clips by `delta` samples (never before 0) and `track_offset` tracks.
+/// Moves clips by `delta` samples (never before 0, keeping their spacing) and `track_offset`
+/// tracks.
 pub fn move_clips(project: &mut Project, ids: &[ClipId], delta: i64, track_offset: isize) {
+    let first = ids
+        .iter()
+        .filter_map(|&id| clip(project, id))
+        .map(|c| c.start);
+    let delta = delta.max(-(first.min().unwrap_or(0) as i64));
     let before = clips_around(project, ids);
     let track_count = project.tracks.len() as isize;
     let mut destinations: Vec<TrackId> = Vec::new();
@@ -737,7 +721,29 @@ pub fn split_at(project: &mut Project, tracks: &[TrackId], cuts: &[u64]) {
     }
 }
 
-/// Can `b`, which follows `a`, join it: the same audio still in its original place.
+/// The effects of a clip and their automation, their ids replaced by their order.
+fn effects_by_order(c: &Clip) -> (Vec<Insert>, Vec<AutomationLane>) {
+    let mut inserts = c.inserts.clone();
+    let mut order = Vec::new();
+    for insert in &mut inserts {
+        insert.for_each_mut(&mut |i| {
+            order.push(i.id);
+            i.id = InsertId(order.len() as u64);
+        });
+    }
+    let mut lanes = c.automation.clone();
+    for lane in &mut lanes {
+        if let AutomationTarget::Param { insert, .. } = &mut lane.target
+            && let Some(at) = order.iter().position(|id| id == insert)
+        {
+            *insert = InsertId(at as u64 + 1);
+        }
+    }
+    (inserts, lanes)
+}
+
+/// Can `b`, which follows `a`, join it: the same audio still in its original place, with the
+/// same retouches and effects.
 fn joinable(a: &Clip, b: &Clip) -> bool {
     a.notes.is_none()
         && b.notes.is_none()
@@ -748,6 +754,8 @@ fn joinable(a: &Clip, b: &Clip) -> bool {
         && a.muted == b.muted
         && b.start >= a.end()
         && i128::from(b.offset) - i128::from(b.start) == i128::from(a.offset) - i128::from(a.start)
+        && a.edits == b.edits
+        && effects_by_order(a) == effects_by_order(b)
 }
 
 /// Heal: joins neighbouring clips of `tracks` that still play the same audio in its original
@@ -1138,7 +1146,11 @@ pub fn record_take(project: &mut Project, track: TrackId, take: Clip) -> ClipId 
         if let Some(mut lane) = placed {
             lane.id = ClipId(next);
             next += 1;
-            let number = t.takes.iter().filter(|l| l.name != BEFORE_TAKES).count() + 1;
+            let numbers = t.takes.iter().filter_map(|l| l.name.strip_prefix("Take "));
+            let number = numbers
+                .filter_map(|n| n.parse::<u32>().ok())
+                .max()
+                .map_or(1, |n| n.saturating_add(1));
             t.takes.push(Playlist {
                 name: format!("Take {number}"),
                 clips: vec![lane],
@@ -1213,7 +1225,7 @@ pub fn comp_take(
         let frames: std::collections::BTreeMap<SourceId, u64> = project
             .sources
             .iter()
-            .map(|(id, s)| (*id, s.frames))
+            .map(|(id, s)| (*id, s.frames_at(project.sample_rate)))
             .collect();
         if let Some(t) = project.track_mut(track) {
             for c in &mut t.clips {
@@ -2408,5 +2420,73 @@ mod tests {
         }
         assert!(!p.track(t).unwrap().show_takes);
         remove_take(&mut p, t, 0);
+    }
+
+    #[test]
+    fn a_group_moved_past_the_start_keeps_its_spacing() {
+        let mut p = Project::new("t", 48_000);
+        let notes = Vec::new;
+        let t = p.add_track("a");
+        let a = p.add_midi_clip(t, 1_000, 500, notes()).unwrap();
+        let b = p.add_midi_clip(t, 3_000, 500, notes()).unwrap();
+        move_clips(&mut p, &[a, b], -5_000, 0);
+        assert_eq!(clip(&p, a).unwrap().start, 0);
+        assert_eq!(clip(&p, b).unwrap().start, 2_000);
+    }
+
+    #[test]
+    fn a_range_deletes_a_clip_ending_just_past_it() {
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("a");
+        p.add_midi_clip(t, 995, 1_010, Vec::new()).unwrap();
+        delete_range(&mut p, &[t], 1_000, 2_000, false);
+        assert!(p.track(t).unwrap().clips.is_empty());
+    }
+
+    #[test]
+    fn heal_leaves_apart_clips_with_other_retouches_or_effects() {
+        use crate::routing::{Channel, add_insert};
+        let (mut p, t, _) = project();
+        let whole = p.track(t).unwrap().clips[0].clone();
+        p.track_mut(t).unwrap().clips = vec![whole.clone()];
+        add_insert(&mut p, Channel::Clip(whole.id), "eq", Default::default()).unwrap();
+        let right = split(&mut p, whole.start + whole.length / 2, &[whole.id])[0];
+        p.separate_clip_inserts();
+        let cut = p.clone();
+        assert_eq!(heal(&mut p, &[t], 0, u64::MAX), 1, "the same effects join");
+        let mut p = cut;
+        clip_mut(&mut p, right).unwrap().inserts[0].bypass = true;
+        assert_eq!(heal(&mut p, &[t], 0, u64::MAX), 0);
+        clip_mut(&mut p, right).unwrap().inserts[0].bypass = false;
+        clip_mut(&mut p, right).unwrap().edits = Some(Arc::new(AudioEdits::default()));
+        assert_eq!(heal(&mut p, &[t], 0, u64::MAX), 0);
+    }
+
+    #[test]
+    fn a_duplicated_track_renews_the_effects_of_its_branches() {
+        use crate::routing::{Channel, add_insert, add_parallel, flatten, inserts, move_within};
+        let mut p = Project::new("t", 48_000);
+        let t = p.add_track("a");
+        let channel = Channel::Track(t);
+        let parallel = add_parallel(&mut p, channel, 0).unwrap();
+        let eq = add_insert(&mut p, channel, "eq", Default::default()).unwrap();
+        move_within(&mut p, channel, eq, (Some((parallel, 1)), 0)).unwrap();
+        let target = |insert| AutomationTarget::Param {
+            insert,
+            param: "b1_gain".into(),
+        };
+        let lane = AutomationLane::new(target(eq));
+        p.track_mut(t).unwrap().automation.push(lane);
+        let copy = duplicate_track(&mut p, t).unwrap();
+        let renewed: Vec<InsertId> = flatten(inserts(&p, Channel::Track(copy)))
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert!(!renewed.contains(&parallel) && !renewed.contains(&eq));
+        assert_eq!(
+            p.track(copy).unwrap().automation[0].target,
+            target(renewed[1])
+        );
+        assert!(p.peek_id() > p.highest_id());
     }
 }

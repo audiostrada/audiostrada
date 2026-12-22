@@ -15,15 +15,22 @@ use audiostrada_core::{base64, vst3_id};
 
 use crate::{Build, Warning, db};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Block {
     tag: String,
     args: Vec<String>,
     lines: Vec<Vec<String>>,
     children: Vec<Block>,
+    /// How many of `lines` come before each child.
+    lines_before: Vec<usize>,
 }
 
 impl Block {
+    fn push(&mut self, child: Block) {
+        self.children.push(child);
+        self.lines_before.push(self.lines.len());
+    }
+
     fn line(&self, key: &str) -> Option<&[String]> {
         self.lines
             .iter()
@@ -103,7 +110,7 @@ fn parse(text: &str) -> Option<Block> {
         } else if line == ">" {
             let done = stack.pop()?;
             match stack.last_mut() {
-                Some(parent) => parent.children.push(done),
+                Some(parent) => parent.push(done),
                 None => root = Some(done),
             }
         } else if let Some(top) = stack.last_mut()
@@ -114,7 +121,7 @@ fn parse(text: &str) -> Option<Block> {
     }
     while let Some(done) = stack.pop() {
         match stack.last_mut() {
-            Some(parent) => parent.children.push(done),
+            Some(parent) => parent.push(done),
             None => root = Some(done),
         }
     }
@@ -145,6 +152,7 @@ pub(crate) fn import(
         // Points in seconds: their beats follow from the tempos before them.
         let mut beat = 0.0;
         let mut last = (0.0, bpm);
+        let mut bars = crate::Bars::new(numerator, denominator);
         for p in env.lines_of("PT") {
             let (Some(t), Some(v)) = (
                 p.first().and_then(|v| v.parse::<f64>().ok()),
@@ -161,12 +169,7 @@ pub(crate) fn import(
             {
                 let (n, d) = (sig & 0xFFFF, sig >> 16);
                 if n > 0 && d > 0 {
-                    let per_bar = f64::from(numerator) * 4.0 / f64::from(denominator);
-                    signatures.push(TimeSignature {
-                        bar: (beat / per_bar).round() as u32,
-                        numerator: n,
-                        denominator: d,
-                    });
+                    signatures.push(bars.change(beat, n, d));
                 }
             }
             last = (t, v);
@@ -327,12 +330,17 @@ fn envelope(
 
 /// The plugins of an FX chain; Reaper's own effects and JS scripts stay out.
 fn fx(build: &mut Build, chain: &Block, channel: Channel) {
-    let bypassed: Vec<bool> = chain
-        .lines_of("BYPASS")
-        .map(|b| b.first().is_some_and(|v| v == "1"))
-        .collect();
-    for (index, b) in chain.children.iter().enumerate() {
-        let bypass = bypassed.get(index).copied().unwrap_or(false);
+    let mut seen = 0;
+    for (b, &before) in chain.children.iter().zip(&chain.lines_before) {
+        // Each plugin follows its BYPASS line; the other blocks (its envelopes...) do not.
+        let own = chain.lines[seen..before]
+            .iter()
+            .rfind(|l| l.first().is_some_and(|k| k == "BYPASS"));
+        seen = before;
+        if own.is_none() && !matches!(b.tag.as_str(), "VST" | "CLAP" | "JS" | "AU" | "DX" | "LV2") {
+            continue;
+        }
+        let bypass = own.is_some_and(|l| l.get(1).is_some_and(|v| v == "1"));
         let label = b.args.first().cloned().unwrap_or_default();
         let key = match b.tag.as_str() {
             "CLAP" => b.args.get(1).map(|id| format!("clap:{id}")),
@@ -452,7 +460,61 @@ fn vst3_state(b: &Block) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// An item as its active take plays it: the first take comes with the item's own lines, the
+/// others each after a `TAKE` line, `TAKE SEL` for the active one.
+fn active_take(item: &Block) -> Block {
+    let is_take = |l: &Vec<String>| l.first().is_some_and(|k| k == "TAKE");
+    let first = item.lines.iter().position(is_take);
+    let first = first.unwrap_or(item.lines.len());
+    let selected = item
+        .lines
+        .iter()
+        .position(|l| is_take(l) && l[1..].iter().any(|w| w == "SEL"));
+    let children = |from: usize, to: usize| {
+        item.children
+            .iter()
+            .zip(&item.lines_before)
+            .filter(move |(_, at)| (from..=to).contains(*at))
+            .map(|(b, _)| b.clone())
+            .collect()
+    };
+    let Some(selected) = selected else {
+        return Block {
+            lines: item.lines[..first].to_vec(),
+            children: children(0, first),
+            ..Block::default()
+        };
+    };
+    let end = item.lines[selected + 1..]
+        .iter()
+        .position(is_take)
+        .map_or(item.lines.len(), |n| selected + 1 + n);
+    let mut lines = Vec::new();
+    for l in &item.lines[selected + 1..end] {
+        let mut l = l.clone();
+        // `TAKEVOLPAN pan volume law`, as the first take's `VOLPAN trim pan volume law`.
+        if l.first().is_some_and(|k| k == "TAKEVOLPAN") {
+            l.splice(0..1, ["VOLPAN".to_owned(), "1".to_owned()]);
+        }
+        lines.push(l);
+    }
+    // The item's own lines, without those of its first take.
+    let of_take = ["NAME", "VOLPAN", "SOFFS", "PLAYRATE"];
+    lines.extend(
+        item.lines[..first]
+            .iter()
+            .filter(|l| l.first().is_none_or(|k| !of_take.contains(&k.as_str())))
+            .cloned(),
+    );
+    Block {
+        lines,
+        children: children(selected + 1, end),
+        ..Block::default()
+    }
+}
+
 fn item(build: &mut Build, dir: &Path, item: &Block, track: TrackId, tempo: &TempoMap, rate: u32) {
+    let item = &active_take(item);
     let samples = |s: f64| (s.max(0.0) * f64::from(rate)).round() as u64;
     let position = item.num("POSITION", 0).unwrap_or(0.0);
     let length = item.num("LENGTH", 0).unwrap_or(0.0);
@@ -784,5 +846,52 @@ mod tests {
         want.extend(int(0));
         want.extend(0.5f32.to_le_bytes());
         assert_eq!(vst2_state(&root.children[0]), Some(want));
+    }
+
+    #[test]
+    fn the_selected_take_of_an_item_plays() {
+        let text = "<REAPER_PROJECT\n<ITEM\nPOSITION 2\nLENGTH 1\nNAME first\nVOLPAN 1 0 0.5 -1\nSOFFS 3\n<SOURCE WAVE\nFILE \"a.wav\"\n>\nTAKE SEL\nNAME second\nTAKEVOLPAN 0 0.25 -1\nSOFFS 7\n<SOURCE WAVE\nFILE \"b.wav\"\n>\nTAKE\nNAME third\n<SOURCE WAVE\nFILE \"c.wav\"\n>\n>\n>";
+        let root = parse(text).unwrap();
+        let item = root.blocks("ITEM").next().unwrap();
+        let take = active_take(item);
+        assert_eq!(take.line("NAME").unwrap()[0], "second");
+        assert_eq!(
+            (take.num("POSITION", 0), take.num("SOFFS", 0)),
+            (Some(2.0), Some(7.0))
+        );
+        assert_eq!(take.num("VOLPAN", 2), Some(0.25));
+        assert_eq!(take.children.len(), 1);
+        assert_eq!(take.children[0].line("FILE").unwrap()[0], "b.wav");
+        let first = active_take(&parse(&text.replace("TAKE SEL", "TAKE")).unwrap().children[0]);
+        assert_eq!(first.line("NAME").unwrap()[0], "first");
+        assert_eq!(first.children[0].line("FILE").unwrap()[0], "a.wav");
+    }
+
+    #[test]
+    fn envelopes_between_plugins_do_not_shift_their_bypass() {
+        let text = "<REAPER_PROJECT\n<FXCHAIN\nBYPASS 0 0 0\n<CLAP \"CLAP: A\" a.b\n>\n<PARMENV 1 0 1 0.5\n>\nBYPASS 1 0 0\n<CLAP \"CLAP: B\" c.d\n>\n>\n>";
+        let root = parse(text).unwrap();
+        let paths = ProjectPaths::new("/tmp/x/x.strada");
+        let mut build = Build::new(&paths, "x", 48_000);
+        let track = Channel::Track(build.project.add_track("a"));
+        fx(&mut build, &root.children[0], track);
+        let bypass: Vec<bool> = routing::inserts(&build.project, track)
+            .iter()
+            .map(|i| i.bypass)
+            .collect();
+        assert_eq!(bypass, [false, true]);
+        assert!(
+            build
+                .warnings
+                .iter()
+                .all(|w| !matches!(w, Warning::Left(_)))
+        );
+    }
+
+    #[test]
+    fn bars_are_counted_from_the_signature_before() {
+        let mut bars = crate::Bars::new(4, 4);
+        assert_eq!(bars.change(8.0, 3, 4).bar, 2);
+        assert_eq!(bars.change(14.0, 4, 4).bar, 4);
     }
 }

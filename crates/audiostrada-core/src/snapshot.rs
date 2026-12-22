@@ -11,6 +11,12 @@ use crate::model::{InsertId, Project, TrackId};
 pub struct InsertState {
     pub bypass: bool,
     pub params: BTreeMap<String, f32>,
+    /// Gain after the effect; unknown to older snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f32>,
+    /// Level, mute and solo of each branch of a parallel chain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<(f32, bool, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,14 +44,20 @@ impl MixSnapshot {
         let all = project
             .tracks
             .iter()
-            .flat_map(|t| t.inserts.iter())
-            .chain(project.master.inserts.iter());
-        for i in all {
+            .map(|t| &t.inserts)
+            .chain([&project.master.inserts]);
+        for i in all.flat_map(|list| crate::routing::flatten(list)) {
             inserts.insert(
                 i.id,
                 InsertState {
                     bypass: i.bypass,
                     params: i.params.clone(),
+                    gain_db: Some(i.gain_db),
+                    branches: i
+                        .branches
+                        .iter()
+                        .map(|b| (b.gain_db, b.mute, b.solo))
+                        .collect(),
                 },
             );
         }
@@ -106,10 +118,17 @@ impl MixSnapshot {
 
 fn apply_inserts(inserts: &mut [crate::model::Insert], states: &BTreeMap<InsertId, InsertState>) {
     for insert in inserts {
-        if let Some(state) = states.get(&insert.id) {
+        insert.for_each_mut(&mut |insert| {
+            let Some(state) = states.get(&insert.id) else {
+                return;
+            };
             insert.bypass = state.bypass;
             insert.params = state.params.clone();
-        }
+            insert.gain_db = state.gain_db.unwrap_or(insert.gain_db);
+            for (branch, &(gain, mute, solo)) in insert.branches.iter_mut().zip(&state.branches) {
+                (branch.gain_db, branch.mute, branch.solo) = (gain, mute, solo);
+            }
+        });
     }
 }
 
@@ -150,5 +169,26 @@ mod tests {
         p.snapshots.push(snapshot);
         let back = crate::file::from_json(&crate::file::to_json(&p).unwrap()).unwrap();
         assert_eq!(back.snapshots, p.snapshots, "saved with the project");
+    }
+
+    #[test]
+    fn effects_in_parallel_branches_are_recalled() {
+        let mut p = Project::new("t", 48_000);
+        let channel = Channel::Track(p.add_track("a"));
+        let parallel = routing::add_parallel(&mut p, channel, 0).unwrap();
+        let eq = routing::add_insert(&mut p, channel, "eq", Default::default()).unwrap();
+        routing::move_within(&mut p, channel, eq, (Some((parallel, 1)), 0)).unwrap();
+        let snapshot = MixSnapshot::capture(&p, "A");
+        routing::set_insert_param(&mut p, channel, eq, "b1_gain", 6.0);
+        routing::set_insert_gain(&mut p, channel, eq, -3.0);
+        routing::branch_mut(&mut p, channel, parallel, 1)
+            .unwrap()
+            .mute = true;
+        snapshot.recall(&mut p);
+        let insert = routing::find_insert(&p, channel, eq).unwrap();
+        assert!(insert.params.is_empty());
+        assert_eq!(insert.gain_db, 0.0);
+        let chain = routing::find_insert(&p, channel, parallel).unwrap();
+        assert!(!chain.branches[1].mute);
     }
 }

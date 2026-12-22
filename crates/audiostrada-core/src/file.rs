@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::{Project, SourceId};
+use crate::names;
 
 pub const EXTENSION: &str = "strada";
 const FORMAT: &str = "audiostrada-project";
@@ -202,52 +203,175 @@ fn migrate(value: Value, version: u32) -> Result<Value, ProjectError> {
 /// Copies `file` into the project's audio folder under a free name; returns the path to store
 /// in the project (relative). A file already in the folder is used as is.
 pub fn import_media(paths: &ProjectPaths, file: &Path) -> Result<PathBuf, ProjectError> {
-    let audio_dir = paths.audio_dir();
-    if file.starts_with(&audio_dir) {
+    import_into(paths, &paths.audio_dir(), file)
+}
+
+/// As [`import_media`], for a file of an effect (or a folder of captures, one level deep) into
+/// the project's `Models` folder.
+pub fn import_model(paths: &ProjectPaths, file: &Path) -> Result<PathBuf, ProjectError> {
+    import_into(paths, &paths.models_dir(), file)
+}
+
+fn import_into(paths: &ProjectPaths, dir: &Path, file: &Path) -> Result<PathBuf, ProjectError> {
+    if file.starts_with(dir) {
         return Ok(paths.relativize(file));
     }
-    fs::create_dir_all(&audio_dir)?;
     let name = file
         .file_name()
-        .ok_or_else(|| ProjectError::Format(format!("not a file: {}", file.display())))?;
-    let size = fs::metadata(file)?.len();
-    let mut target = audio_dir.join(name);
-    let mut n = 2;
-    while target.exists() {
-        if fs::metadata(&target).map(|m| m.len()).ok() == Some(size) {
+        .ok_or_else(|| ProjectError::Format(format!("not a file: {}", file.display())))?
+        .to_string_lossy();
+    fs::metadata(file)?;
+    fs::create_dir_all(dir)?;
+    let mut n = 1;
+    let target = loop {
+        let target = dir.join(names::numbered(&name, n));
+        if !target.exists() {
+            break target;
+        }
+        if same_content(file, &target)? {
             return Ok(paths.relativize(&target));
         }
-        let stem = Path::new(name)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let ext = Path::new(name)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
-        target = audio_dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
+    };
+    if file.is_dir() {
+        fs::create_dir_all(&target)?;
+        for inner in files_in(file)? {
+            fs::copy(&inner, target.join(inner.file_name().unwrap_or_default()))?;
+        }
+    } else {
+        fs::copy(file, &target)?;
     }
-    fs::copy(file, &target)?;
     Ok(paths.relativize(&target))
 }
 
-/// Copies every source located outside `paths`' folder into its audio folder (media of an
-/// untitled project, or of the previous location for "Save As"). Returns the new paths.
+/// The files right inside a folder, by name.
+fn files_in(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Whether two files, or the files of two folders, hold the same bytes.
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    if a.is_dir() != b.is_dir() {
+        return Ok(false);
+    }
+    if a.is_dir() {
+        let (a, b) = (files_in(a)?, files_in(b)?);
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        for (a, b) in a.iter().zip(&b) {
+            if a.file_name() != b.file_name() || !same_content(a, b)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let (a, b) = (fs::File::open(a)?, fs::File::open(b)?);
+    let size = a.metadata()?.len();
+    if size != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let (mut a, mut b, mut rest) = (a, b, size);
+    while rest > 0 {
+        let n = rest.min(1 << 16) as usize;
+        a.read_exact(&mut left[..n])?;
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        rest -= n as u64;
+    }
+    Ok(true)
+}
+
+/// Where the files of a project went when gathered into a new folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    pub sources: Vec<(SourceId, PathBuf)>,
+    /// Files of effects, by the path the project had for them.
+    pub models: std::collections::HashMap<PathBuf, PathBuf>,
+    pub reference: Option<PathBuf>,
+}
+
+impl Collected {
+    /// Points the project at the gathered files.
+    pub fn apply(&self, project: &mut Project) {
+        for (id, path) in &self.sources {
+            if let Some(s) = project.sources.get_mut(id) {
+                s.path = path.clone();
+            }
+        }
+        if let (Some(r), Some(path)) = (&mut project.reference, &self.reference) {
+            r.path = path.clone();
+        }
+        if !self.models.is_empty() {
+            project.for_each_insert_mut(&mut |insert| {
+                for file in insert.files.values_mut() {
+                    if let Some(path) = self.models.get(file) {
+                        *file = path.clone();
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Copies every file located outside `paths`' folder into it (media of an untitled project, or
+/// of the previous location for "Save As"): sources, effect files and the reference track. An
+/// effect file or reference that is missing keeps its absolute path. Returns the new paths.
 pub fn collect_media(
     project: &Project,
     paths: &ProjectPaths,
     previous: Option<&ProjectPaths>,
-) -> Result<Vec<(SourceId, PathBuf)>, ProjectError> {
-    let mut moved = Vec::new();
+) -> Result<Collected, ProjectError> {
+    // Where a stored path leads, when that is outside the new folder.
+    let outside = |stored: &Path| {
+        let current = previous.map_or_else(|| stored.to_path_buf(), |p| p.resolve(stored));
+        (current.is_absolute() && !current.starts_with(paths.dir())).then_some(current)
+    };
+    let mut collected = Collected::default();
     for (id, source) in &project.sources {
-        let current = previous.map_or_else(|| source.path.clone(), |p| p.resolve(&source.path));
-        if current.is_relative() || current.starts_with(paths.dir()) {
-            continue;
+        if let Some(current) = outside(&source.path) {
+            let path = import_media(paths, &current)?;
+            collected.sources.push((*id, path));
         }
-        moved.push((*id, import_media(paths, &current)?));
     }
-    Ok(moved)
+    if let Some(current) = project.reference.as_ref().and_then(|r| outside(&r.path)) {
+        collected.reference = Some(if current.exists() {
+            import_media(paths, &current)?
+        } else {
+            current
+        });
+    }
+    let clips = project.tracks.iter().flat_map(|t| t.all_clips());
+    let lists = clips
+        .map(|c| &c.inserts)
+        .chain(project.tracks.iter().map(|t| &t.inserts))
+        .chain([&project.master.inserts]);
+    for insert in lists.flat_map(|list| crate::routing::flatten(list)) {
+        for stored in insert.files.values() {
+            if collected.models.contains_key(stored) {
+                continue;
+            }
+            if let Some(current) = outside(stored) {
+                let path = if current.exists() {
+                    import_model(paths, &current)?
+                } else {
+                    current
+                };
+                collected.models.insert(stored.clone(), path);
+            }
+        }
+    }
+    Ok(collected)
 }
 
 /// Saves the project, keeping the previous file as a `.bak` backup and as a numbered version.
@@ -460,7 +584,10 @@ mod tests {
             frames: 1,
         });
         let moved = collect_media(&p, &paths, None).unwrap();
-        assert_eq!(moved, vec![(id, PathBuf::from("Audio Files/take (2).wav"))]);
+        assert_eq!(
+            moved.sources,
+            vec![(id, PathBuf::from("Audio Files/take (2).wav"))]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -484,5 +611,23 @@ mod tests {
             paths.autosave(),
             PathBuf::from("/music/Song/Song.strada.autosave")
         );
+    }
+
+    #[test]
+    fn two_files_of_one_name_and_size_stay_apart() {
+        let dir = temp_dir("same-size");
+        let paths = ProjectPaths::in_new_folder(&dir, "Song");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for (folder, bytes) in [(&a, b"one"), (&b, b"two")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("kick.wav"), bytes).unwrap();
+        }
+        let first = import_media(&paths, &a.join("kick.wav")).unwrap();
+        let second = import_media(&paths, &b.join("kick.wav")).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(paths.resolve(&second)).unwrap(), b"two");
+        assert_eq!(import_model(&paths, &a).unwrap(), PathBuf::from("Models/a"));
+        assert_eq!(import_model(&paths, &a).unwrap(), PathBuf::from("Models/a"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

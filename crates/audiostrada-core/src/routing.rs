@@ -521,15 +521,11 @@ pub fn solo_audible(project: &Project) -> Option<Soloed> {
     }
     let mut audible = HashSet::new();
     for &id in &soloed {
-        audible.extend(subtree(project, id));
-        let mut stack = vec![id];
+        // Its members too keep what they send to (a reverb) audible.
+        let mut stack = subtree(project, id);
         while let Some(current) = stack.pop() {
-            if audible.insert(current) || current == id {
-                stack.extend(
-                    destinations(project, current)
-                        .into_iter()
-                        .filter(|d| !audible.contains(d)),
-                );
+            if audible.insert(current) {
+                stack.extend(destinations(project, current));
             }
         }
     }
@@ -680,12 +676,20 @@ pub fn branch_mut(
         .get_mut(branch)
 }
 
-/// Gives an insert copy (and the inserts of its branches) new ids.
-fn renew_ids(project: &mut Project, insert: &mut Insert) {
-    insert.id = project.new_insert_id();
-    for branch in &mut insert.branches {
-        for inner in &mut branch.inserts {
-            renew_ids(project, inner);
+/// Gives an insert copy (and the inserts of its branches) new ids, and `lanes`, the copies of
+/// their automation.
+pub(crate) fn renew_ids(project: &mut Project, insert: &mut Insert, lanes: &mut [AutomationLane]) {
+    let mut renamed = std::collections::HashMap::new();
+    insert.for_each_mut(&mut |i| {
+        let fresh = project.new_insert_id();
+        renamed.insert(i.id, fresh);
+        i.id = fresh;
+    });
+    for lane in lanes {
+        if let AutomationTarget::Param { insert, .. } = &mut lane.target
+            && let Some(fresh) = renamed.get(insert)
+        {
+            *insert = *fresh;
         }
     }
 }
@@ -858,7 +862,7 @@ pub fn add_insert_copy(
         return None;
     }
     let mut copy = insert.clone();
-    renew_ids(project, &mut copy);
+    renew_ids(project, &mut copy, &mut []);
     copy.monitor = copy.monitor && channel == Channel::Master;
     copy.sidechain = None;
     let id = copy.id;
@@ -940,17 +944,18 @@ pub fn place_insert(
             index -= 1;
         }
     }
-    let ours = |l: &AutomationLane| l.target.is_param_of(id);
+    // Its own, and those of its branches.
+    let ids: Vec<InsertId> = flatten(std::slice::from_ref(&insert))
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    let is_ours = |t: &AutomationTarget| ids.iter().any(|&id| t.is_param_of(id));
+    let ours = |l: &AutomationLane| is_ours(&l.target);
     let mut lanes: Vec<AutomationLane> = lanes_mut(project, from)
         .map(|l| l.iter().filter(|l| ours(l)).cloned().collect())
         .unwrap_or_default();
     if copy {
-        renew_ids(project, &mut insert);
-        for lane in &mut lanes {
-            if let AutomationTarget::Param { insert: i, .. } = &mut lane.target {
-                *i = insert.id;
-            }
-        }
+        renew_ids(project, &mut insert, &mut lanes);
     } else {
         inserts_mut(project, from)?.retain(|i| i.id != id);
         if from != to {
@@ -959,7 +964,7 @@ pub fn place_insert(
             }
             let track = to.track(project);
             for m in project.midi_map.iter_mut() {
-                if m.target.is_param_of(id) {
+                if is_ours(&m.target) {
                     m.track = track;
                 }
             }
@@ -1528,5 +1533,34 @@ mod tests {
             retarget_send(&mut p, a, other, delay),
             Err(RoutingError::Duplicate)
         );
+    }
+
+    #[test]
+    fn a_soloed_bus_keeps_the_reverb_of_its_tracks() {
+        let (mut p, a, b, bus) = project();
+        set_parent(&mut p, a, Some(bus)).unwrap();
+        let reverb = add_bus(&mut p, "reverb");
+        add_send(&mut p, a, reverb).unwrap();
+        p.track_mut(bus).unwrap().solo = true;
+        let heard = solo_audible(&p).unwrap();
+        assert!(heard.audible.contains(&a) && heard.audible.contains(&reverb));
+        assert!(!heard.heard(b));
+    }
+
+    #[test]
+    fn a_moved_parallel_chain_keeps_the_automation_of_its_branches() {
+        let (mut p, a, b, _) = project();
+        let (from, to) = (Channel::Track(a), Channel::Track(b));
+        let parallel = add_parallel(&mut p, from, 0).unwrap();
+        let eq = add_insert(&mut p, from, "eq", BTreeMap::new()).unwrap();
+        move_within(&mut p, from, eq, (Some((parallel, 0)), 0)).unwrap();
+        let lane = AutomationLane::new(AutomationTarget::Param {
+            insert: eq,
+            param: "b1_gain".into(),
+        });
+        p.track_mut(a).unwrap().automation.push(lane);
+        place_insert(&mut p, (from, parallel), (to, false, 0), false).unwrap();
+        assert!(p.track(a).unwrap().automation.is_empty());
+        assert!(p.track(b).unwrap().automation[0].target.is_param_of(eq));
     }
 }

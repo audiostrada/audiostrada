@@ -494,9 +494,11 @@ pub(crate) fn save_chain_menu(
         .filter(|i| i.monitor == monitor)
         .cloned()
         .map(|mut i| {
-            for file in i.files.values_mut() {
-                *file = doc.resolve(file);
-            }
+            i.for_each_mut(&mut |i| {
+                for file in i.files.values_mut() {
+                    *file = doc.resolve(file);
+                }
+            });
             i
         })
         .collect();

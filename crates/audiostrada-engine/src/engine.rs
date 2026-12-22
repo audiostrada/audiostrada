@@ -326,6 +326,8 @@ impl Engine {
         let Some(garbage) = &mut self.garbage else {
             return;
         };
+        // Read first: a schedule returned just before the disconnection is then drained below.
+        let disconnected = garbage.is_disconnected();
         let mut returned = Vec::new();
         for item in garbage.drain() {
             match item {
@@ -337,7 +339,6 @@ impl Engine {
                 Garbage::Returned(schedule) => returned.push(schedule),
             }
         }
-        let disconnected = garbage.is_disconnected();
         for mut schedule in returned {
             self.give_back(&mut schedule);
             self.running.clear();

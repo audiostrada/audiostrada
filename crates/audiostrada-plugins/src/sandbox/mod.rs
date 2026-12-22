@@ -480,6 +480,7 @@ impl PluginInstance for SandboxInstance {
             crashed: Arc::clone(&self.crashed),
             alive: Arc::clone(&self.processor_alive),
             transport: crate::Transport::default(),
+            late: Late::new(),
         }))
     }
 
@@ -640,6 +641,39 @@ pub struct SandboxProcessor {
     alive: Arc<AtomicBool>,
     /// Given with the next block.
     transport: crate::Transport,
+    late: Late,
+}
+
+/// Values and notes the host was too busy to take, given first with the next block: a lost
+/// note-off would sound forever.
+struct Late {
+    params: Vec<(u32, f64)>,
+    midi: Vec<MidiEvent>,
+}
+
+impl Late {
+    fn new() -> Self {
+        Self {
+            params: Vec::with_capacity(4 * MAX_CHANGES),
+            midi: Vec::with_capacity(4 * MAX_MIDI),
+        }
+    }
+
+    /// Never allocates: past their room, values and notes are dropped.
+    fn hold(&mut self, params: &[(u32, f64)], midi: &[MidiEvent]) {
+        for &(id, value) in params {
+            if let Some(held) = self.params.iter_mut().find(|(i, _)| *i == id) {
+                held.1 = value;
+            } else if self.params.len() < self.params.capacity() {
+                self.params.push((id, value));
+            }
+        }
+        for &event in midi {
+            if self.midi.len() < self.midi.capacity() {
+                self.midi.push(MidiEvent { time: 0, ..event });
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for SandboxProcessor {
@@ -669,6 +703,7 @@ impl SandboxProcessor {
         if header.done.load(Ordering::Acquire) != self.seq
             && !r.done.wait_while(self.seq.wrapping_sub(1), timeout)
         {
+            self.late.hold(params_in, midi);
             return;
         }
         let l = &r.layout;
@@ -686,20 +721,30 @@ impl SandboxProcessor {
             };
             header.keyed.store(keyed, Ordering::Relaxed);
             let changes = r.slice::<Change>(l.params_in, MAX_CHANGES);
-            let count = params_in.len().min(MAX_CHANGES);
-            for (slot, &(id, value)) in changes.iter_mut().zip(&params_in[..count]) {
+            let held = self.late.params.len().min(MAX_CHANGES);
+            let count = params_in.len().min(MAX_CHANGES - held);
+            let values = self.late.params[..held].iter().chain(&params_in[..count]);
+            for (slot, &(id, value)) in changes.iter_mut().zip(values) {
                 *slot = Change { id, _pad: 0, value };
             }
-            header.params_in.store(count as u32, Ordering::Relaxed);
+            header
+                .params_in
+                .store((held + count) as u32, Ordering::Relaxed);
+            self.late.params.drain(..held);
             let events = r.slice::<Midi>(l.midi, MAX_MIDI);
-            let count = midi.len().min(MAX_MIDI);
-            for (slot, e) in events.iter_mut().zip(&midi[..count]) {
+            let held = self.late.midi.len().min(MAX_MIDI);
+            let notes = midi.len().min(MAX_MIDI - held);
+            let given = self.late.midi[..held].iter().chain(&midi[..notes]);
+            for (slot, e) in events.iter_mut().zip(given) {
                 *slot = Midi {
                     time: e.time,
                     data: [e.data[0], e.data[1], e.data[2], 0],
                 };
             }
-            header.midi.store(count as u32, Ordering::Relaxed);
+            header.midi.store((held + notes) as u32, Ordering::Relaxed);
+            self.late.midi.drain(..held);
+            // What did not fit goes with the next block.
+            self.late.hold(&params_in[count..], &midi[notes..]);
             r.slice::<crate::Transport>(l.transport, 1)[0] = self.transport;
         }
         header.frames.store(n as u32, Ordering::Relaxed);
@@ -1609,6 +1654,7 @@ mod tests {
             crashed: Arc::new(AtomicBool::new(false)),
             alive: Arc::clone(&alive),
             transport: crate::Transport::default(),
+            late: Late::new(),
         };
         (processor, name, alive)
     }
@@ -1758,5 +1804,38 @@ mod tests {
         let (changed, waited) = waiter.join().unwrap();
         assert!(!changed);
         assert!(waited < Duration::from_secs(1), "{waited:?}");
+    }
+
+    #[test]
+    fn notes_a_busy_host_missed_go_with_the_next_block() {
+        let (mut processor, _, _) = engine_side(16);
+        processor.set_offline(false);
+        let (mut left, mut right) = ([0.0f32; 8], [0.0f32; 8]);
+        let mut play = |processor: &mut SandboxProcessor, value, note| {
+            processor.process(
+                &mut left,
+                &mut right,
+                &[(4, value)],
+                &[note],
+                &mut |_, _| {},
+            );
+        };
+        // No host answers: the first block is handed over, the next ones find it busy.
+        play(&mut processor, 0.1, MidiEvent::note_on(0, 0, 60, 100));
+        assert!(processor.late.midi.is_empty());
+        play(&mut processor, 0.2, MidiEvent::note_on(3, 0, 60, 0));
+        play(&mut processor, 0.3, MidiEvent::note_on(5, 0, 62, 0));
+        assert_eq!(processor.late.params, [(4, 0.3)]);
+        assert_eq!(processor.late.midi.len(), 2);
+        processor
+            .region
+            .header()
+            .done
+            .store(processor.seq, Ordering::Release);
+        play(&mut processor, 0.4, MidiEvent::note_on(1, 0, 64, 100));
+        assert!(processor.late.midi.is_empty() && processor.late.params.is_empty());
+        let header = processor.region.header();
+        assert_eq!(header.midi.load(Ordering::Relaxed), 3);
+        assert_eq!(header.params_in.load(Ordering::Relaxed), 2);
     }
 }

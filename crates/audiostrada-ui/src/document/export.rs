@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
-use audiostrada_core::{ClipId, Frozen, Project, Source, TrackId, TrackKind, routing};
+use audiostrada_core::{
+    ClipId, Frozen, Project, Source, Track, TrackId, TrackKind, names, routing,
+};
 use audiostrada_engine::export::{OfflineRender, Rendered};
 use audiostrada_media::{FileFormat, encode, resample};
 use serde::{Deserialize, Serialize};
@@ -130,13 +132,24 @@ fn clips_only(
     inserts: Vec<audiostrada_core::Insert>,
 ) -> Option<Project> {
     let mut copy = isolate(project, track)?;
-    copy.tracks.retain(|t| t.id == track);
-    let t = std::sync::Arc::make_mut(copy.tracks.first_mut()?);
+    let members = routing::subtree(project, track);
+    copy.tracks
+        .retain(|t| t.id == track || !members.contains(&t.id));
+    let t = copy.track_mut(track)?;
+    bare_input(t);
     t.clips.retain(keep);
     t.inserts = inserts;
     t.automation.clear();
     t.frozen = None;
     Some(copy)
+}
+
+/// Leaves out a track's input stage (trim, polarity, console): what is rendered goes through
+/// it again on the track.
+fn bare_input(t: &mut Track) {
+    t.trim_db = 0.0;
+    t.invert = false;
+    t.console = Some(Default::default());
 }
 
 /// What `left` and `right` play (clips only, at unity), hard left and hard right.
@@ -145,6 +158,7 @@ fn stereo_pair(project: &Project, left: TrackId, right: TrackId) -> Project {
     copy.tracks.retain(|t| t.id == left || t.id == right);
     for t in &mut copy.tracks {
         let t = std::sync::Arc::make_mut(t);
+        bare_input(t);
         // The pan law adds 3 dB at the sides.
         t.gain_db = -3.0103;
         t.pan = if t.id == left { -1.0 } else { 1.0 };
@@ -159,6 +173,8 @@ fn stereo_pair(project: &Project, left: TrackId, right: TrackId) -> Project {
         t.frozen = None;
         t.fx_off = false;
     }
+    copy.tracks.extend(keys(project, &[left, right]));
+    copy.console = Default::default();
     copy.master.gain_db = 0.0;
     copy.master.inserts.clear();
     copy.master.automation.clear();
@@ -380,8 +396,6 @@ fn write(
     })
 }
 
-/// A copy of the project where only `track` (with its folder content) is heard, after its
-/// inserts and before its fader.
 /// Where `project` is measured: from its start to its last clip, a gap longer than a minute
 /// kept to its first minute (its silence still counts). A clip left hours away adds a minute
 /// to measure, not hours.
@@ -411,6 +425,70 @@ fn played(project: &Project) -> Vec<(u64, u64)> {
     out
 }
 
+/// Silent copies of the tracks keying the sidechains of `heard`, with what plays into them:
+/// they reach no output, and last no longer than what is heard.
+fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
+    let sidechains = |t: &Track| -> Vec<TrackId> {
+        let clips = t.clips.iter().flat_map(|c| routing::flatten(&c.inserts));
+        routing::flatten(&t.inserts)
+            .into_iter()
+            .chain(clips)
+            .filter_map(|i| i.sidechain)
+            .collect()
+    };
+    let end = project
+        .tracks
+        .iter()
+        .filter(|t| heard.contains(&t.id))
+        .flat_map(|t| t.clips.iter().map(|c| c.end()))
+        .max()
+        .unwrap_or(0);
+    let mut wanted: Vec<TrackId> = Vec::new();
+    let mut next: Vec<TrackId> = heard
+        .iter()
+        .filter_map(|&id| project.track(id))
+        .flat_map(sidechains)
+        .collect();
+    while let Some(id) = next.pop() {
+        if heard.contains(&id) || wanted.contains(&id) {
+            continue;
+        }
+        let Some(t) = project.track(id) else {
+            continue;
+        };
+        wanted.push(id);
+        next.extend(sidechains(t));
+        next.extend(routing::subtree(project, id));
+        let feeding = |t: &&Arc<Track>| t.sends.iter().any(|s| s.target == id);
+        next.extend(project.tracks.iter().filter(feeding).map(|t| t.id));
+    }
+    project
+        .tracks
+        .iter()
+        .filter(|t| wanted.contains(&t.id))
+        .map(|t| {
+            let (gain_db, mute) = routing::effective_gain(project, t.id);
+            let mut t = Track::clone(t);
+            t.console = Some(audiostrada_core::console::of_track(project, t.id));
+            (t.gain_db, t.mute) = (gain_db, mute);
+            t.solo = false;
+            t.vca = None;
+            t.sends.retain(|s| wanted.contains(&s.target));
+            if t.parent.is_none_or(|p| !wanted.contains(&p)) {
+                t.parent = None;
+                t.master_send = false;
+            }
+            t.clips.retain(|c| c.start < end);
+            for c in &mut t.clips {
+                c.length = c.length.min(end - c.start);
+            }
+            Arc::new(t)
+        })
+        .collect()
+}
+
+/// A copy of the project where only `track` (with its folder content) is heard, after its
+/// inserts and before its fader. The tracks keying its sidechains play along, silent.
 fn isolate(project: &Project, track: TrackId) -> Option<Project> {
     let mut copy = project.clone();
     let inside = routing::subtree(project, track);
@@ -424,8 +502,10 @@ fn isolate(project: &Project, track: TrackId) -> Option<Project> {
         let m = std::sync::Arc::make_mut(m);
         m.sends.retain(|s| inside.contains(&s.target));
         m.vca = None;
+        m.console = m.console.or(Some(project.console));
     }
     let mut t = copy.track(track)?.clone();
+    t.console = t.console.or(Some(project.console));
     t.gain_db = 0.0;
     t.pan = 0.0;
     t.mute = false;
@@ -442,7 +522,10 @@ fn isolate(project: &Project, track: TrackId) -> Option<Project> {
     });
     copy.tracks = std::iter::once(std::sync::Arc::new(t))
         .chain(members)
+        .chain(keys(project, &inside))
         .collect();
+    // The tracks keep the console; the master is not part of what is rendered.
+    copy.console = Default::default();
     copy.master.gain_db = 0.0;
     copy.master.inserts.clear();
     copy.master.automation.clear();
@@ -458,7 +541,6 @@ impl Document {
         }
     }
 
-    /// Starts exporting to `target` (the mix file; stems go next to it).
     /// Renders `track` alone (after its inserts, before its fader) or the whole mix, from
     /// `start` to `end`, here and now, to be measured: (left, right, rate).
     pub fn render_to_measure(
@@ -510,12 +592,6 @@ impl Document {
             if let Some(trim) = t.prepared.as_ref().and_then(|p| p.trim) {
                 t.trim_db = trim;
             }
-        }
-        // The master's console is not measured; the tracks of a bus keep theirs.
-        let console = std::mem::take(&mut project.console);
-        for t in &mut project.tracks {
-            let t = Arc::make_mut(t);
-            t.console = t.console.or(Some(console));
         }
         if project.length() == 0 {
             return Err(tr("The track plays nothing").into());
@@ -583,6 +659,7 @@ impl Document {
         }
     }
 
+    /// Starts exporting to `target` (the mix file; stems go next to it).
     pub fn start_export(&mut self, settings: ExportSettings, target: &Path) -> Result<(), String> {
         if self.exporting.is_some() {
             return Err(tr("an export is already running").into());
@@ -679,11 +756,18 @@ impl Document {
             });
         }
         if settings.stems {
+            let mut taken = std::collections::HashSet::new();
             for track in project
                 .tracks
                 .iter()
                 .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
             {
+                // Tracks of one name, in any case, get a file each.
+                let name = names::clean(&track.name);
+                let name = (1..)
+                    .map(|n| names::numbered(&name, n))
+                    .find(|n| taken.insert(n.to_lowercase()))
+                    .unwrap_or_default();
                 let mut soloed = project.clone();
                 for t in &mut soloed.tracks {
                     std::sync::Arc::make_mut(t).solo = t.id == track.id;
@@ -691,7 +775,7 @@ impl Document {
                 pending.push(Job {
                     settings: settings.clone(),
                     project: soloed,
-                    output: dir.join(format!("{stem} - {}.{ext}", file_name(&track.name))),
+                    output: dir.join(format!("{stem} - {name}.{ext}")),
                     kind: JobKind::Mix,
                     start,
                     end,
@@ -1003,7 +1087,7 @@ impl Document {
             let length = source.frames_at(rate);
             let source = p.add_source(source);
             if let Some(c) = audiostrada_core::edit::clip_mut(p, clip) {
-                // Gain, fades, stretch and pitch are in the rendered audio now.
+                // Gain, fades, stretch, pitch, retouches and effects are in the rendered audio.
                 c.source = source;
                 c.offset = 0;
                 c.stretch = 1.0;
@@ -1011,6 +1095,9 @@ impl Document {
                 c.gain_db = 0.0;
                 c.fade_in = 0;
                 c.fade_out = 0;
+                c.edits = None;
+                c.inserts.clear();
+                c.automation.clear();
                 if tail {
                     c.length = length;
                 }
@@ -1151,6 +1238,8 @@ impl Document {
             let new = p.add_track(&format!("{} (bounce)", original.name));
             p.add_clip(new, source, 0);
             if let Some(t) = p.track_mut(new) {
+                // The original's console is in the render.
+                t.console = Some(Default::default());
                 t.color = original.color;
                 t.parent = original.parent;
                 t.stereo = true;
@@ -1227,5 +1316,52 @@ mod tests {
         assert_eq!(played(&p)[0], (0, 42_000 + 60_000));
         assert_eq!(played(&p)[1], (9_000_000, 9_012_000));
         assert_eq!(played(&p).len(), 2);
+    }
+
+    #[test]
+    fn clips_are_rendered_without_the_input_stage_of_their_track() {
+        use audiostrada_core::console::{Console, ConsoleModel};
+        let mut p = Project::new("p", 48_000);
+        let t = p.add_track("t");
+        p.console = Console {
+            model: ConsoleModel::Iron,
+            amount: 50.0,
+        };
+        let track = p.track_mut(t).unwrap();
+        (track.trim_db, track.invert) = (6.0, true);
+        let clips = clips_only(&p, t, |_| true, Vec::new()).unwrap();
+        assert_eq!(
+            (clips.tracks[0].trim_db, clips.tracks[0].invert),
+            (0.0, false)
+        );
+        assert!(!audiostrada_core::console::of_track(&clips, t).colors());
+        // A freeze keeps the stage (the engine then leaves it out), but not the master's console.
+        let frozen = isolate(&p, t).unwrap();
+        assert_eq!(frozen.tracks[0].trim_db, 6.0);
+        assert!(audiostrada_core::console::of_track(&frozen, t).colors());
+        assert!(!frozen.console.colors());
+    }
+
+    #[test]
+    fn a_track_rendered_alone_keeps_its_sidechain_key_silent() {
+        let mut p = Project::new("p", 48_000);
+        let bass = p.add_track("bass");
+        let drums = routing::add_bus(&mut p, "drums");
+        let kick = p.add_track("kick");
+        let other = p.add_track("other");
+        routing::set_parent(&mut p, kick, Some(drums)).unwrap();
+        p.add_midi_clip(bass, 0, 1_000, Vec::new());
+        p.add_midi_clip(kick, 0, 5_000, Vec::new());
+        let channel = routing::Channel::Track(bass);
+        let id = routing::add_insert(&mut p, channel, "compressor", Default::default()).unwrap();
+        routing::find_insert_mut(&mut p, channel, id)
+            .unwrap()
+            .sidechain = Some(drums);
+        let alone = isolate(&p, bass).unwrap();
+        assert!(alone.track(other).is_none());
+        assert!(!alone.track(drums).unwrap().master_send);
+        let kick = alone.track(kick).unwrap();
+        assert_eq!((kick.parent, kick.master_send), (Some(drums), true));
+        assert_eq!(alone.length(), 1_000, "no longer than the track itself");
     }
 }

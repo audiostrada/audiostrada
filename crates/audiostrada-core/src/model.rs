@@ -628,6 +628,23 @@ pub struct ReferenceTrack {
     pub matched: bool,
 }
 
+impl Track {
+    /// Its clips, those of its other playlists and of its take lanes.
+    pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.clips
+            .iter()
+            .chain(self.alternates.iter().flat_map(|p| &p.clips))
+            .chain(self.takes.iter().flat_map(|p| &p.clips))
+    }
+
+    pub fn all_clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
+        self.clips
+            .iter_mut()
+            .chain(self.alternates.iter_mut().flat_map(|p| &mut p.clips))
+            .chain(self.takes.iter_mut().flat_map(|p| &mut p.clips))
+    }
+}
+
 /// A track rendered with its inserts, to save processing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frozen {
@@ -707,6 +724,16 @@ pub struct Insert {
     /// A plugin's name as another DAW gave it, shown while the plugin is not installed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+impl Insert {
+    /// Calls `f` on this insert, then on those of its branches.
+    pub fn for_each_mut(&mut self, f: &mut impl FnMut(&mut Insert)) {
+        f(self);
+        for inner in self.branches.iter_mut().flat_map(|b| &mut b.inserts) {
+            inner.for_each_mut(f);
+        }
+    }
 }
 
 /// A branch of a parallel chain: its inserts and its level in the mix.
@@ -1031,27 +1058,40 @@ impl Project {
         }
     }
 
+    /// Calls `f` on every insert: of the tracks, their clips and the master, in branches too.
+    pub fn for_each_insert_mut(&mut self, f: &mut impl FnMut(&mut Insert)) {
+        for track in &mut self.tracks {
+            if track.inserts.is_empty() && track.all_clips().all(|c| c.inserts.is_empty()) {
+                continue;
+            }
+            let t = Arc::make_mut(track);
+            t.inserts.iter_mut().for_each(|i| i.for_each_mut(f));
+            for clip in t.all_clips_mut() {
+                clip.inserts.iter_mut().for_each(|i| i.for_each_mut(f));
+            }
+        }
+        self.master
+            .inserts
+            .iter_mut()
+            .for_each(|i| i.for_each_mut(f));
+    }
+
     /// Largest id in use.
     pub fn highest_id(&self) -> u64 {
         let mut highest = self.sources.keys().map(|s| s.0).max().unwrap_or(0);
         for t in &self.tracks {
             highest = highest.max(t.id.0);
-            for c in t
-                .clips
-                .iter()
-                .chain(t.alternates.iter().flat_map(|p| p.clips.iter()))
-                .chain(t.takes.iter().flat_map(|p| p.clips.iter()))
-            {
+            for c in t.all_clips() {
                 highest = highest.max(c.id.0);
                 for i in crate::routing::flatten(&c.inserts) {
                     highest = highest.max(i.id.0);
                 }
             }
-            for i in &t.inserts {
+            for i in crate::routing::flatten(&t.inserts) {
                 highest = highest.max(i.id.0);
             }
         }
-        for i in &self.master.inserts {
+        for i in crate::routing::flatten(&self.master.inserts) {
             highest = highest.max(i.id.0);
         }
         for m in &self.markers {

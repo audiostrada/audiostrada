@@ -4,8 +4,8 @@
 //! changes, and the loop and punch ranges.
 
 use crate::automation::{AutomationLane, AutomationPoint, CurveShape, value_at};
-use crate::edit::{MIN_LENGTH, clamp_fades};
-use crate::model::{Clip, ClipId, Project};
+use crate::edit::{MIN_LENGTH, clamp_fades, split_off};
+use crate::model::{Clip, ClipId, Project, Track};
 use crate::tempo::{TempoMap, TempoPoint, TimeSignature};
 
 /// Fades put on the edges a cut leaves in audio, so that they do not click.
@@ -35,6 +35,48 @@ pub fn remove(project: &mut Project, start: u64, end: u64) {
     }
     remove_tempo(project, start, end);
     map_ranges(project, shift);
+}
+
+/// Opens `length` samples of silence at `at`: everything after it moves later.
+pub fn insert(project: &mut Project, at: u64, length: u64) {
+    if length == 0 {
+        return;
+    }
+    let mut next = project.peek_id();
+    for track in &mut project.tracks {
+        for clips in playlists(std::sync::Arc::make_mut(track)) {
+            let mut rights = Vec::new();
+            for clip in clips.iter_mut().filter(|c| c.end() > at) {
+                if at < clip.start.saturating_add(MIN_LENGTH) {
+                    clip.start += length;
+                } else if clip.end() - at >= MIN_LENGTH {
+                    let mut right = split_off(clip, at, ClipId(next));
+                    next += 1;
+                    right.start += length;
+                    rights.push(right);
+                }
+            }
+            clips.extend(rights);
+            clips.sort_by_key(|c| (c.start, c.id));
+        }
+    }
+    project.reserve_ids(next);
+    for lane in lanes(project) {
+        for p in lane.points.iter_mut().filter(|p| p.time >= at) {
+            p.time += length;
+        }
+    }
+    for m in project.markers.iter_mut().filter(|m| m.position >= at) {
+        m.position += length;
+    }
+    insert_tempo(project, at, length);
+    for (a, b) in [&mut project.loop_range, &mut project.punch_range]
+        .into_iter()
+        .flatten()
+    {
+        *a += if *a >= at { length } else { 0 };
+        *b += if *b > at { length } else { 0 };
+    }
 }
 
 /// Empties `start..end` of every clip; the time stays, silent.
@@ -67,17 +109,20 @@ fn lanes(project: &mut Project) -> impl Iterator<Item = &mut AutomationLane> {
         .chain(project.master.automation.iter_mut())
 }
 
+/// The clips of a track, of its other playlists and of its take lanes.
+fn playlists(track: &mut Track) -> impl Iterator<Item = &mut Vec<Clip>> {
+    std::iter::once(&mut track.clips)
+        .chain(track.alternates.iter_mut().map(|p| &mut p.clips))
+        .chain(track.takes.iter_mut().map(|p| &mut p.clips))
+}
+
 /// Cuts the clips of every track and playlist at `start` and `end` and drops what lies
 /// between; with `close`, what follows moves back.
 fn cut(project: &mut Project, start: u64, end: u64, close: bool) {
     let declick = (DECLICK_SECONDS * f64::from(project.sample_rate)) as u64;
     let mut next = project.peek_id();
     for track in &mut project.tracks {
-        let track = std::sync::Arc::make_mut(track);
-        let playlists = std::iter::once(&mut track.clips)
-            .chain(track.alternates.iter_mut().map(|p| &mut p.clips))
-            .chain(track.takes.iter_mut().map(|p| &mut p.clips));
-        for clips in playlists {
+        for clips in playlists(std::sync::Arc::make_mut(track)) {
             cut_clips(clips, start, end, close, declick, &mut next);
         }
     }
@@ -247,6 +292,39 @@ fn remove_tempo(project: &mut Project, start: u64, end: u64) {
     project.tempo = TempoMap::new(tempos, signatures);
 }
 
+/// Opens `length` samples at `at` in the tempo map, at the tempo playing there: the changes
+/// after it move by the beats this makes (the signatures by its whole bars).
+fn insert_tempo(project: &mut Project, at: u64, length: u64) {
+    let tempo = &project.tempo;
+    if tempo.tempos().len() <= 1 && tempo.signatures().len() <= 1 {
+        return;
+    }
+    let rate = project.sample_rate;
+    let from = tempo.sample_to_beat(at, rate);
+    let mut tempos = tempo.tempos().to_vec();
+    let later = |beat: f64| beat > 0.0 && beat >= from - 1e-6;
+    let bpm = tempos
+        .iter()
+        .rfind(|t| !later(t.beat))
+        .map_or(120.0, |t| t.bpm);
+    let beats = length as f64 / f64::from(rate.max(1)) * bpm / 60.0;
+    for t in tempos.iter_mut().filter(|t| later(t.beat)) {
+        t.beat += beats;
+    }
+    let place = tempo.beat_to_bbt(from + 1e-6);
+    let bar = place.bar.saturating_sub(1) + u32::from(place.beat > 1 || place.tick > 0);
+    let mut signatures = tempo.signatures().to_vec();
+    let later = |s: &TimeSignature| s.bar > 0 && s.bar >= bar;
+    let per_bar = signatures
+        .iter()
+        .rfind(|s| !later(s))
+        .map_or(4.0, TimeSignature::beats_per_bar);
+    for s in signatures.iter_mut().filter(|s| later(s)) {
+        s.bar += (beats / per_bar).round() as u32;
+    }
+    project.tempo = TempoMap::new(tempos, signatures);
+}
+
 /// Moves the loop and punch ranges; one left empty goes.
 fn map_ranges(project: &mut Project, map: impl Fn(u64) -> u64) {
     for range in [&mut project.loop_range, &mut project.punch_range] {
@@ -402,5 +480,44 @@ mod tests {
             .map(|s| (s.bar, s.numerator))
             .collect();
         assert_eq!(bars, [(0, 4), (3, 3)]);
+    }
+
+    #[test]
+    fn silence_moves_everything_after_it() {
+        let mut p = project();
+        let take = p.tracks[0].clips[1].clone();
+        let track = p.track_mut(p.tracks[0].id).unwrap();
+        track.takes.push(crate::model::Playlist {
+            name: "Take 1".into(),
+            clips: vec![take],
+        });
+        let mut lane = AutomationLane::new(AutomationTarget::Gain);
+        lane.add(20_000, 0.0, CurveShape::Linear);
+        p.master.automation.push(lane);
+        // 120 bpm: a second bar of 96000 samples, at 90 bpm.
+        p.tempo = TempoMap::new(
+            vec![
+                TempoPoint {
+                    beat: 0.0,
+                    bpm: 120.0,
+                },
+                TempoPoint {
+                    beat: 4.0,
+                    bpm: 90.0,
+                },
+            ],
+            Vec::new(),
+        );
+        insert(&mut p, 6_000, 24_000);
+        assert_eq!(
+            clips(&p),
+            [(0, 0, 6_000), (30_000, 6_000, 4_000), (44_000, 0, 10_000)]
+        );
+        assert_eq!(p.tracks[0].takes[0].clips[0].start, 44_000);
+        assert_eq!(p.master.automation[0].points[0].time, 44_000);
+        assert_eq!(p.loop_range, Some((4_000, 50_000)));
+        assert_eq!(p.tempo.tempos()[1].beat, 5.0, "one beat later");
+        assert_eq!(p.markers[0].position, 5_000);
+        assert_eq!(p.markers[1].position, 49_000);
     }
 }

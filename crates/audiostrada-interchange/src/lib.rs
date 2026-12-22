@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use audiostrada_core::automation::{AutomationLane, AutomationPoint, AutomationTarget, CurveShape};
 use audiostrada_core::file::{self, ProjectPaths};
+use audiostrada_core::tempo::TimeSignature;
 use audiostrada_core::{Project, Source, SourceId, TrackId};
 
 pub mod dawproject;
@@ -76,6 +77,39 @@ pub fn import(path: &Path) -> Result<Imported, String> {
         file: paths.file,
         warnings,
     })
+}
+
+/// Bars counted from one signature change to the next, given in order.
+struct Bars {
+    beat: f64,
+    bar: u32,
+    per_bar: f64,
+}
+
+impl Bars {
+    fn new(numerator: u32, denominator: u32) -> Self {
+        Self {
+            beat: 0.0,
+            bar: 0,
+            per_bar: f64::from(numerator.max(1)) * 4.0 / f64::from(denominator.max(1)),
+        }
+    }
+
+    /// The change at `beat` to a new signature, on the nearest bar.
+    fn change(&mut self, beat: f64, numerator: u32, denominator: u32) -> TimeSignature {
+        let bars = ((beat - self.beat) / self.per_bar).round().max(0.0);
+        let bar = self.bar.saturating_add(bars as u32);
+        *self = Self {
+            beat: self.beat + bars * self.per_bar,
+            bar,
+            ..Self::new(numerator, denominator)
+        };
+        TimeSignature {
+            bar,
+            numerator,
+            denominator,
+        }
+    }
 }
 
 /// A project being built from another one.

@@ -9,7 +9,7 @@ use audiostrada_core::automation::{
 };
 use audiostrada_core::autosave::{self, Autosaver};
 use audiostrada_core::file::{self, ProjectError};
-use audiostrada_core::routing::Channel;
+use audiostrada_core::routing::{self, Channel};
 use audiostrada_core::{
     Clip, ClipId, History, Note, Project, ProjectPaths, RecordSource, Source, SourceId, TrackId,
     TrackKind, base64, edit,
@@ -980,10 +980,15 @@ impl Document {
             },
             None => file.to_path_buf(),
         };
+        // It may be another recording, of another length or rate.
+        let format = audiostrada_media::probe(file).ok();
         self.media.forget(&self.resolve(&stored));
         self.history.edit(tr("Relink media"), |p| {
             if let Some(s) = p.sources.get_mut(&source) {
                 s.path = stored;
+                if let Some((channels, sample_rate, frames)) = format {
+                    (s.channels, s.sample_rate, s.frames) = (channels, sample_rate, frames);
+                }
             }
         });
     }
@@ -1842,30 +1847,7 @@ impl Document {
         let stored = match (file, &self.paths) {
             (None, _) => None,
             (Some(file), Some(paths)) => {
-                let dir = paths.models_dir();
-                let target = dir.join(file.file_name().ok_or(tr("not a file"))?);
-                if !file.starts_with(&dir) {
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    if file.is_dir() {
-                        // A pack of captures: its files, one level deep.
-                        std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-                        for entry in std::fs::read_dir(file)
-                            .map_err(|e| e.to_string())?
-                            .flatten()
-                        {
-                            let path = entry.path();
-                            if path.is_file()
-                                && let Some(name) = path.file_name()
-                            {
-                                std::fs::copy(&path, target.join(name))
-                                    .map_err(|e| e.to_string())?;
-                            }
-                        }
-                    } else {
-                        std::fs::copy(file, &target).map_err(|e| e.to_string())?;
-                    }
-                }
-                Some(paths.relativize(&target))
+                Some(file::import_model(paths, file).map_err(|e| e.to_string())?)
             }
             (Some(file), None) => Some(file.to_path_buf()),
         };
@@ -1875,21 +1857,7 @@ impl Document {
             tr("Remove file")
         };
         self.history.edit(label, |p| {
-            let inserts = match channel {
-                Channel::Master => Some(&mut p.master.inserts),
-                Channel::Track(t) => p.track_mut(t).map(|t| &mut t.inserts),
-                Channel::Clip(c) => audiostrada_core::edit::clip_mut(p, c).map(|c| &mut c.inserts),
-            };
-            if let Some(i) = inserts.and_then(|i| i.iter_mut().find(|i| i.id == insert)) {
-                match stored {
-                    Some(path) => {
-                        i.files.insert(slot.to_owned(), path);
-                    }
-                    None => {
-                        i.files.remove(slot);
-                    }
-                }
-            }
+            routing::set_insert_file(p, channel, insert, slot, stored);
         });
         Ok(())
     }
@@ -2517,7 +2485,6 @@ impl Document {
         processor
     }
 
-    /// Saves to the current file.
     /// Stores the current state of every plugin in the project.
     fn capture_plugin_states(&mut self) {
         let states = self.player.plugin_states();
@@ -2526,14 +2493,7 @@ impl Document {
         }
         self.history.modify_unrecorded(|p| {
             for (channel, id, state) in states {
-                let inserts = match channel {
-                    Channel::Master => Some(&mut p.master.inserts),
-                    Channel::Track(t) => p.track_mut(t).map(|t| &mut t.inserts),
-                    Channel::Clip(c) => {
-                        audiostrada_core::edit::clip_mut(p, c).map(|c| &mut c.inserts)
-                    }
-                };
-                if let Some(insert) = inserts.and_then(|l| l.iter_mut().find(|i| i.id == id)) {
+                if let Some(insert) = routing::find_insert_mut(p, channel, id) {
                     insert.state = Some(base64::encode(&state));
                 }
             }
@@ -2548,14 +2508,7 @@ impl Document {
         }
         self.history.modify_unrecorded(|p| {
             for (channel, id, param, value) in feedback {
-                let inserts = match channel {
-                    Channel::Master => Some(&mut p.master.inserts),
-                    Channel::Track(t) => p.track_mut(t).map(|t| &mut t.inserts),
-                    Channel::Clip(c) => {
-                        audiostrada_core::edit::clip_mut(p, c).map(|c| &mut c.inserts)
-                    }
-                };
-                if let Some(insert) = inserts.and_then(|l| l.iter_mut().find(|i| i.id == id)) {
+                if let Some(insert) = routing::find_insert_mut(p, channel, id) {
                     insert.params.insert(param.to_string(), value as f32);
                 }
             }
@@ -2578,6 +2531,7 @@ impl Document {
         self.plugin_scan.as_deref()
     }
 
+    /// Saves to the current file.
     pub fn save(&mut self) -> Result<(), ProjectError> {
         let paths = self
             .paths
@@ -2592,20 +2546,20 @@ impl Document {
     /// Saves to a new location, copying media from outside the new folder into it.
     pub fn save_as(&mut self, paths: ProjectPaths) -> Result<(), ProjectError> {
         self.capture_plugin_states();
-        let moved = file::collect_media(self.project(), &paths, self.paths.as_ref())?;
+        let collected = file::collect_media(self.project(), &paths, self.paths.as_ref())?;
         let name = paths.file.file_stem().map_or_else(
             || self.project().name.clone(),
             |s| s.to_string_lossy().into_owned(),
         );
-        self.history.modify_unrecorded(|p| {
-            p.name = name;
-            for (id, path) in moved {
-                if let Some(s) = p.sources.get_mut(&id) {
-                    s.path = path;
-                }
-            }
-        });
-        file::save(self.project(), &paths)?;
+        let relocate = |p: &mut Project| {
+            p.name = name.clone();
+            collected.apply(p);
+        };
+        // The open project only follows once written: a failed save leaves it where it was.
+        let mut saved = self.project().clone();
+        relocate(&mut saved);
+        file::save(&saved, &paths)?;
+        self.history.modify_unrecorded(relocate);
         if let Some(untitled) = self.untitled_autosave.take() {
             autosave::discard(&untitled);
         }
@@ -4111,5 +4065,66 @@ mod tests {
         doc.notify("hello".into());
         assert_eq!(doc.take_messages(), ["hello"]);
         assert!(doc.take_messages().is_empty());
+    }
+
+    #[test]
+    fn stems_of_tracks_with_one_name_get_a_file_each() {
+        let dir = temp("same-stems");
+        let take = dir.join("take.wav");
+        write_wav(&take, &AudioData::new(vec![vec![0.25; 4800]], 48_000)).unwrap();
+        let mut doc = Document::new(AppDirs::default());
+        doc.import(&[take.clone(), take]);
+        assert!(doc.wait_loaded(Duration::from_secs(10)));
+        let settings = ExportSettings {
+            stems: true,
+            mix: false,
+            tail: 0.0,
+            ..ExportSettings::default()
+        };
+        doc.start_export(settings, &dir.join("Song.wav")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
+            doc.update();
+        }
+        assert!(dir.join("Song - take.wav").exists());
+        assert!(dir.join("Song - take (2).wav").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_as_takes_the_effect_files_along() {
+        let dir = temp("save-as-models");
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        for (folder, bytes) in [(&one, b"1"), (&two, b"2")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("cab.wav"), bytes).unwrap();
+        }
+        let mut doc = Document::new(AppDirs::default());
+        doc.save_as(ProjectPaths::in_new_folder(&dir, "First"))
+            .unwrap();
+        let mut ids = Vec::new();
+        doc.history_mut().edit("Effects", |p| {
+            let channel = Channel::Track(p.add_track("Guitar"));
+            let parallel = routing::add_parallel(p, channel, 0).unwrap();
+            for branch in 0..2 {
+                let id = routing::add_insert(p, channel, "amp_rig", Default::default()).unwrap();
+                routing::move_within(p, channel, id, (Some((parallel, branch)), 0)).unwrap();
+                ids.push((channel, id));
+            }
+        });
+        for (&(channel, id), folder) in ids.iter().zip([&one, &two]) {
+            let file = folder.join("cab.wav");
+            doc.set_effect_file(channel, id, "cab", Some(&file))
+                .unwrap();
+        }
+        let paths = ProjectPaths::in_new_folder(&dir, "Second");
+        doc.save_as(paths.clone()).unwrap();
+        std::fs::remove_dir_all(dir.join("First")).unwrap();
+        for (&(channel, id), bytes) in ids.iter().zip([b"1", b"2"]) {
+            let insert = routing::find_insert(doc.project(), channel, id).unwrap();
+            let file = paths.resolve(&insert.files["cab"]);
+            assert_eq!(std::fs::read(file).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

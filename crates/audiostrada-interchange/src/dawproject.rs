@@ -160,7 +160,7 @@ pub(crate) fn import(
             }
         }
         if let Some(points) = child(a, "TimeSignatureAutomation") {
-            let per_bar = f64::from(num_) * 4.0 / f64::from(den);
+            let mut bars = crate::Bars::new(num_, den);
             for p in points
                 .children()
                 .filter(|p| p.has_tag_name("TimeSignaturePoint"))
@@ -170,11 +170,7 @@ pub(crate) fn import(
                     p.attribute("numerator").and_then(|v| v.parse().ok()),
                     p.attribute("denominator").and_then(|v| v.parse().ok()),
                 ) {
-                    signatures.push(TimeSignature {
-                        bar: (t / per_bar).round().max(0.0) as u32,
-                        numerator: n,
-                        denominator: d,
-                    });
+                    signatures.push(bars.change(t, n, d));
                 }
             }
         }

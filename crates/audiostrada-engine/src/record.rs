@@ -291,6 +291,7 @@ pub(crate) fn start(
         sample_rate,
         width: channels.len(),
         files: Vec::new(),
+        file_frames: u64::MAX,
         result: RecordResult::default(),
     };
     let handle = std::thread::Builder::new()
@@ -322,6 +323,8 @@ struct Writer {
     sample_rate: u32,
     width: usize,
     files: Vec<Option<OpenFile>>,
+    /// Most frames of a file, whatever its format holds.
+    file_frames: u64,
     result: RecordResult,
 }
 
@@ -334,7 +337,12 @@ impl Writer {
             let mut idle = true;
             while let Some(header) = headers.try_recv() {
                 idle = false;
-                if expected != Some(header.position) {
+                // A WAV file that would go past 4 GB is closed, and another one goes on.
+                let full = self.files.iter().flatten().any(|f| {
+                    let room = f.writer.max_frames().min(self.file_frames);
+                    f.writer.frames() + u64::from(header.frames) > room
+                });
+                if full || expected != Some(header.position) {
                     self.close();
                     self.open(header.position);
                 }
@@ -631,6 +639,46 @@ mod tests {
         let data = audiostrada_media::load(&take.path).unwrap();
         assert_eq!(data.channel(0)[0], 200.0 / 10_000.0);
         assert!(take.path.ends_with("Vox-01.wav"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_file_goes_on_in_another() {
+        let dir = audiostrada_core::scratch::dir("record-full");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut samples, samples_rx) = channel(1000);
+        let (mut headers, headers_rx) = channel(10);
+        for block in 0..5u64 {
+            for _ in 0..100 {
+                samples.try_send(0.5f32).unwrap();
+            }
+            let position = block * 100;
+            let header = Header {
+                position,
+                frames: 100,
+            };
+            assert!(headers.try_send(header).is_ok());
+        }
+        drop((samples, headers));
+        let writer = Writer {
+            live: Arc::default(),
+            targets: vec![TakeTarget {
+                track: TrackId(1),
+                name: "Long".into(),
+                inputs: vec![0],
+            }],
+            routes: vec![vec![0]],
+            dir: dir.clone(),
+            sample_rate: 48_000,
+            width: 1,
+            files: Vec::new(),
+            file_frames: 250,
+            result: RecordResult::default(),
+        };
+        let takes = writer.run(samples_rx, headers_rx).takes;
+        let got: Vec<_> = takes.iter().map(|t| (t.start, t.frames)).collect();
+        assert_eq!(got, [(0, 200), (200, 200), (400, 100)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

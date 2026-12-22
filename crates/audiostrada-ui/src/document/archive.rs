@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
+use audiostrada_core::Project;
 use audiostrada_core::file::{self, ProjectPaths};
-use audiostrada_core::{Insert, Project};
 
 use super::Document;
 use crate::i18n::tr;
@@ -65,17 +65,11 @@ fn plan(project: &Project, paths: &ProjectPaths) -> Plan {
     if let Some(reference) = &mut out.reference {
         reference.path = place(&reference.path, &audio);
     }
-    let mut effect_files = |inserts: &mut Vec<Insert>| {
-        for insert in inserts {
-            for file in insert.files.values_mut() {
-                *file = place(file, &models);
-            }
+    out.for_each_insert_mut(&mut |insert| {
+        for file in insert.files.values_mut() {
+            *file = place(file, &models);
         }
-    };
-    for track in &mut out.tracks {
-        effect_files(&mut std::sync::Arc::make_mut(track).inserts);
-    }
-    effect_files(&mut out.master.inserts);
+    });
     Plan {
         project: out,
         files,

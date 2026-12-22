@@ -29,7 +29,15 @@ pub struct OfflineRender {
 pub struct RenderWorker {
     processor: EngineProcessor,
     storage: ChannelBuffers,
-    total: u64,
+    /// What is rendered and kept (engine samples from the start, sorted): everything, or
+    /// parts between which the transport jumps.
+    spans: Vec<(u64, u64)>,
+    /// The span being rendered, and the frames rendered of it, latency included.
+    span: usize,
+    at: u64,
+    /// How late the audio comes out, its effects' delays compensated: as much is dropped at
+    /// the start of each span, and rendered past its end.
+    latency: u64,
     rendered: u64,
     channels: [Vec<f32>; 2],
     loudness: LoudnessAnalyzer,
@@ -37,9 +45,6 @@ pub struct RenderWorker {
     rate: u32,
     /// Off for a render only measured, never heard nor written.
     evaluated: bool,
-    /// Only these spans are rendered and kept (engine samples from the start, sorted), when
-    /// set: the transport jumps over what lies between.
-    keep: Option<Vec<(u64, u64)>>,
     /// The transport's position at the start, engine samples.
     origin: u64,
 }
@@ -113,19 +118,26 @@ impl OfflineRender {
         let total =
             player.to_engine(end.saturating_sub(start)) + (tail.max(0.0) * f64::from(rate)) as u64;
         let origin = player.to_engine(start);
+        let latency = u64::from(player.engine().shared().latency());
         Self {
             player,
             worker: RenderWorker {
                 processor,
                 storage: ChannelBuffers::new(0, 2, BLOCK),
-                total,
+                spans: if total > 0 {
+                    vec![(0, total)]
+                } else {
+                    Vec::new()
+                },
+                span: 0,
+                at: 0,
+                latency,
                 rendered: 0,
                 channels: [Vec::new(), Vec::new()],
                 loudness: LoudnessAnalyzer::new(rate),
                 peak: 0.0,
                 rate,
                 evaluated: true,
-                keep: None,
                 origin,
             },
             start,
@@ -143,17 +155,16 @@ impl OfflineRender {
     /// gaps are rendered but never held in memory, and the render stops after the last span.
     pub fn keeping(mut self, spans: &[(u64, u64)]) -> Self {
         let w = &mut self.worker;
-        let keep: Vec<(u64, u64)> = spans
+        let total = w.spans.last().map_or(0, |s| s.1);
+        w.spans = spans
             .iter()
             .map(|&(a, b)| {
                 let a = self.player.to_engine(a.saturating_sub(self.start));
                 let b = self.player.to_engine(b.saturating_sub(self.start));
-                (a.min(w.total), b.min(w.total))
+                (a.min(total), b.min(total))
             })
             .filter(|(a, b)| b > a)
             .collect();
-        w.total = keep.last().map_or(0, |s| s.1);
-        w.keep = Some(keep);
         self
     }
 
@@ -180,70 +191,57 @@ impl RenderWorker {
     /// Renders up to `frames` more frames; true once everything is rendered.
     pub fn render(&mut self, frames: u64) -> bool {
         if self.rendered == 0 && self.channels[0].capacity() == 0 {
-            let kept = self
-                .keep
-                .as_ref()
-                .map_or(self.total, |k| k.iter().map(|(a, b)| b - a).sum());
+            let kept: u64 = self.spans.iter().map(|(a, b)| b - a).sum();
             for c in &mut self.channels {
                 c.reserve_exact(kept as usize);
             }
         }
-        let mut target = (self.rendered + frames).min(self.total);
-        while self.rendered < target {
-            // Past a span kept: on to the next one, the silence between left unrendered.
-            if let Some(next) = self
-                .keep
-                .as_ref()
-                .and_then(|k| k.iter().find(|s| s.1 > self.rendered))
-                && next.0 > self.rendered
-            {
-                let skipped = next.0 - self.rendered;
-                self.processor.locate(self.origin + next.0);
-                self.rendered = next.0;
-                target = (target + skipped).min(self.total);
-                continue;
+        let mut left = frames;
+        while left > 0
+            && let Some(&(a, b)) = self.spans.get(self.span)
+        {
+            // On to the next span, the silence between left unrendered.
+            if self.at == 0 && a > 0 {
+                self.processor.locate(self.origin + a);
             }
-            let n = ((target - self.rendered) as usize).min(BLOCK);
+            // A block is dropped or kept whole.
+            let early = self.at < self.latency;
+            let length = b - a + self.latency;
+            let until = if early { self.latency } else { length };
+            let n = (until - self.at).min(left).min(BLOCK as u64) as usize;
             let mut buffers = self.storage.buffers(n);
             self.processor.render(&mut buffers);
-            if self.evaluated
-                && let Some(t) =
-                    evaluation::export_clock(self.rendered as f64 / f64::from(self.rate))
-            {
-                evaluation::apply(&mut buffers, n, t, self.rate);
-            }
-            let (l, r) = (&self.storage.output(0)[..n], &self.storage.output(1)[..n]);
-            let block = (self.rendered, self.rendered + n as u64);
-            let kept: Vec<(usize, usize)> = match &self.keep {
-                None => vec![(0, n)],
-                Some(spans) => spans
-                    .iter()
-                    .filter(|s| s.0 < block.1 && s.1 > block.0)
-                    .map(|s| {
-                        let a = s.0.max(block.0) - block.0;
-                        let b = s.1.min(block.1) - block.0;
-                        (a as usize, b as usize)
-                    })
-                    .collect(),
-            };
-            for (a, b) in kept {
-                let (l, r) = (&l[a..b], &r[a..b]);
+            if !early {
+                let time = (a + self.at - self.latency) as f64 / f64::from(self.rate);
+                if self.evaluated
+                    && let Some(t) = evaluation::export_clock(time)
+                {
+                    evaluation::apply(&mut buffers, n, t, self.rate);
+                }
+                let (l, r) = (&self.storage.output(0)[..n], &self.storage.output(1)[..n]);
                 self.peak = l.iter().chain(r).fold(self.peak, |p, s| p.max(s.abs()));
                 self.loudness.push(l, r);
                 self.channels[0].extend_from_slice(l);
                 self.channels[1].extend_from_slice(r);
             }
+            left -= n as u64;
+            self.at += n as u64;
             self.rendered += n as u64;
+            if self.at == length {
+                self.span += 1;
+                self.at = 0;
+            }
         }
-        self.rendered >= self.total
+        self.span >= self.spans.len()
     }
 
     /// Fraction rendered, 0 to 1.
     pub fn progress(&self) -> f32 {
-        if self.total == 0 {
+        let total: u64 = self.spans.iter().map(|(a, b)| b - a + self.latency).sum();
+        if total == 0 {
             1.0
         } else {
-            self.rendered as f32 / self.total as f32
+            self.rendered as f32 / total as f32
         }
     }
 
@@ -329,6 +327,40 @@ mod tests {
         );
         // A constant signal is mostly removed by the K-weighting high-pass.
         assert!(result.loudness.is_some_and(|l| l < -20.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn effects_with_latency_leave_the_render_in_time() {
+        let dir = audiostrada_core::scratch::dir("export-latency");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.wav");
+        write_wav(&file, &AudioData::new(vec![vec![0.1; 9600]], 48_000)).unwrap();
+        let mut project = Project::new("Test", 48_000);
+        let s = project.add_source(Source {
+            path: file.clone(),
+            channels: 1,
+            sample_rate: 48_000,
+            frames: 9600,
+        });
+        let t = project.add_track("a");
+        project.add_clip(t, s, 0);
+        let channel = audiostrada_core::routing::Channel::Track(t);
+        audiostrada_core::routing::add_insert(&mut project, channel, "limiter", Default::default());
+        let mut media = MediaPool::new(48_000, None);
+        media.retain(&media_paths(&project, None));
+        assert!(media.wait(Duration::from_secs(10)));
+        let render =
+            || OfflineRender::new(&project, None, &media, Database::default(), 0, 9600, 0.0);
+        let mut whole = render();
+        assert!(whole.worker.latency > 0, "a lookahead");
+        while !whole.render(1000) {}
+        let audio = whole.finish().audio;
+        assert_eq!(audio.frames(), 9600);
+        assert!(audio.channel(0)[0] > 0.05 && audio.channel(0)[9599] > 0.05);
+        let mut part = render().keeping(&[(100, 300), (5000, 5100)]);
+        while !part.render(64) {}
+        assert_eq!(part.finish().audio.frames(), 300);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
