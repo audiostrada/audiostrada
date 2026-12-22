@@ -1,10 +1,12 @@
 //! Adding audio tracks: below the selection, beside a track, or several at once from a dialog.
 
-use audiostrada_core::{Project, TrackId, routing};
+use audiostrada_core::routing::Channel;
+use audiostrada_core::{Project, TrackId, TrackKind, routing};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::dialog;
 use crate::document::Document;
+use crate::effect_browser::CHAIN_KEY;
 use crate::i18n::tr;
 use crate::theme;
 use crate::timeline::TRACK_COLORS;
@@ -64,6 +66,20 @@ struct Dialog {
     /// The first input of the device given to the first track, the next ones following.
     first_input: Option<u16>,
     armed: bool,
+    /// Effects given to every track, in order: effect keys, or a chain's [`CHAIN_KEY`] key.
+    effects: Vec<String>,
+    /// Buses every track sends to.
+    sends: Vec<TrackId>,
+    output: Output,
+}
+
+/// Where the new tracks play.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Output {
+    Master,
+    Bus(TrackId),
+    /// A bus made for them, named after them.
+    NewBus,
 }
 
 /// A ready-made set of tracks: its name, what it is for, and each track with whether it is
@@ -130,6 +146,9 @@ pub(crate) fn open(ctx: &egui::Context, at: Place) {
             set: None,
             first_input: None,
             armed: false,
+            effects: Vec::new(),
+            sends: Vec::new(),
+            output: Output::Master,
         })
     };
     ctx.data_mut(|d| d.insert_temp(id(), dialog));
@@ -179,6 +198,13 @@ fn add(doc: &mut Document, dialog: &Dialog) {
     } else {
         trf!("Add {count} tracks", count = names.len())
     };
+    let chains = if dialog.effects.iter().any(|k| k.starts_with(CHAIN_KEY)) {
+        crate::chains::list(crate::chains::root().as_deref())
+    } else {
+        Vec::new()
+    };
+    let bus = new_bus_name(dialog, doc.project());
+    let mut failed = false;
     doc.history_mut().edit(&label, |p| {
         for ((name, stereo), input) in names.iter().zip(&inputs) {
             let id = p.add_track(name);
@@ -193,8 +219,59 @@ fn add(doc: &mut Document, dialog: &Dialog) {
             ids.push(id);
         }
         place(p, &ids, at);
+        for &id in &ids {
+            let channel = Channel::Track(id);
+            for key in &dialog.effects {
+                match key.strip_prefix(CHAIN_KEY) {
+                    Some(name) => {
+                        for insert in chains
+                            .iter()
+                            .filter(|c| c.name == name)
+                            .flat_map(|c| &c.inserts)
+                        {
+                            let mut insert = insert.clone();
+                            insert.monitor = false;
+                            routing::add_insert_copy(p, channel, &insert);
+                        }
+                    }
+                    None => {
+                        routing::add_insert(p, channel, key, Default::default());
+                    }
+                }
+            }
+            for &to in &dialog.sends {
+                failed |= routing::add_send(p, id, to).is_err();
+            }
+        }
+        failed |= match dialog.output {
+            Output::Master => false,
+            Output::Bus(to) => routing::set_parents(p, &ids, Some(to)).is_err(),
+            Output::NewBus => routing::new_bus(p, &ids, &bus).is_err(),
+        };
     });
+    if failed {
+        doc.notify(tr("Some sends or outputs could not be set: they would make a loop").into());
+    }
     doc.set_track_selection(ids);
+}
+
+/// The name of the bus made for the new tracks: the set's, the name given, else the next "Bus n".
+fn new_bus_name(dialog: &Dialog, project: &Project) -> String {
+    match dialog.set.and_then(|k| SETS.get(k)) {
+        Some(set) => tr(set.0).to_owned(),
+        None if !dialog.name.trim().is_empty() => dialog.name.trim().to_owned(),
+        None => crate::mixer::bus_name(project, &[]),
+    }
+}
+
+/// The buses of the project, by id and name.
+fn buses(project: &Project) -> Vec<(TrackId, String)> {
+    project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Bus)
+        .map(|t| (t.id, t.name.clone()))
+        .collect()
 }
 
 /// The first and the last of several names.
@@ -220,6 +297,14 @@ pub(crate) fn dialog(ctx: &egui::Context, doc: &mut Document) {
         .map(|t| t.name.clone());
     let existing = doc.project().tracks.len();
     let device_inputs = doc.stream_inputs();
+    // Remembered from another project, or removed since.
+    let buses = buses(doc.project());
+    dialog.sends.retain(|t| buses.iter().any(|b| b.0 == *t));
+    if let Output::Bus(to) = dialog.output
+        && !buses.iter().any(|b| b.0 == to)
+    {
+        dialog.output = Output::Master;
+    }
     let mut open = true;
     let (mut added, mut cancel) = (false, false);
     // The Enter that chose the command in the palette must not add the tracks.
@@ -231,13 +316,16 @@ pub(crate) fn dialog(ctx: &egui::Context, doc: &mut Document) {
         .show(ctx, &mut open, |ui, part| {
             let tracks = names(&dialog, existing);
             match part {
-                dialog::Part::Body => body(
-                    ui,
-                    &mut dialog,
-                    &tracks,
-                    beside_name.as_deref(),
-                    device_inputs,
-                ),
+                dialog::Part::Body => {
+                    body(
+                        ui,
+                        &mut dialog,
+                        &tracks,
+                        beside_name.as_deref(),
+                        device_inputs,
+                    );
+                    mix(ui, &mut dialog, doc, &buses);
+                }
                 dialog::Part::Actions => {
                     let stereo = tracks.iter().filter(|t| t.1).count();
                     let text = match (tracks.len() - stereo, stereo) {
@@ -291,7 +379,15 @@ fn body(
                 .enumerate()
                 .map(|(k, s)| (Some(k), tr(s.0), true)),
         );
+        let set = dialog.set;
         dialog::segmented(ui, &mut dialog.set, &choices);
+        if dialog.set != set {
+            dialog.output = if dialog.set.is_some() {
+                Output::NewBus
+            } else {
+                Output::Master
+            };
+        }
         match dialog.set.and_then(|k| SETS.get(k)) {
             Some(set) => {
                 dialog::hint(ui, tr(set.1));
@@ -441,6 +537,172 @@ fn body(
     }
 }
 
+/// The effects, sends and output given to every new track.
+fn mix(ui: &mut egui::Ui, dialog: &mut Dialog, doc: &Document, buses: &[(TrackId, String)]) {
+    dialog::section(ui, tr("Mix"), |ui| {
+        dialog::field(ui, tr("Effects"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(ui.available_width());
+                let mut removed = None;
+                for (k, key) in dialog.effects.iter().enumerate() {
+                    let name = match key.strip_prefix(CHAIN_KEY) {
+                        Some(chain) => trf!("Chain {name}", name = chain),
+                        None => crate::mixer::effect_name(doc, key),
+                    };
+                    if ui
+                        .button(format!("{name}  ×"))
+                        .on_hover_text(tr("Remove"))
+                        .clicked()
+                    {
+                        removed = Some(k);
+                    }
+                }
+                if let Some(k) = removed {
+                    dialog.effects.remove(k);
+                }
+                ui.menu_button(tr("+ Effect"), |ui| {
+                    if let Some(key) = effect_menu(ui, doc) {
+                        dialog.effects.push(key);
+                        ui.close();
+                    }
+                });
+            });
+        });
+        dialog::field(ui, tr("Sends"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(ui.available_width());
+                let name = |id: TrackId| buses.iter().find(|b| b.0 == id).map_or("?", |b| &b.1);
+                let mut removed = None;
+                for (k, &to) in dialog.sends.iter().enumerate() {
+                    if ui
+                        .button(format!("{}  ×", name(to)))
+                        .on_hover_text(tr("Remove"))
+                        .clicked()
+                    {
+                        removed = Some(k);
+                    }
+                }
+                if let Some(k) = removed {
+                    dialog.sends.remove(k);
+                }
+                let free: Vec<&(TrackId, String)> = buses
+                    .iter()
+                    .filter(|b| !dialog.sends.contains(&b.0))
+                    .collect();
+                let menu = ui.add_enabled_ui(!free.is_empty(), |ui| {
+                    ui.menu_button(tr("+ Send"), |ui| {
+                        for (id, name) in free {
+                            if ui.button(name).clicked() {
+                                dialog.sends.push(*id);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                menu.response
+                    .on_disabled_hover_text(tr("The project has no bus to send to"));
+            });
+        });
+        dialog::field(ui, tr("Output"), |ui| {
+            let new_bus = trf!(
+                "New bus \"{name}\"",
+                name = new_bus_name(dialog, doc.project())
+            );
+            let shown = match dialog.output {
+                Output::Master => tr("Master").to_owned(),
+                Output::Bus(to) => buses
+                    .iter()
+                    .find(|b| b.0 == to)
+                    .map_or_else(String::new, |b| b.1.clone()),
+                Output::NewBus => new_bus.clone(),
+            };
+            egui::ComboBox::from_id_salt("add-tracks-output")
+                .selected_text(shown)
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut dialog.output, Output::Master, tr("Master"));
+                    for (id, name) in buses {
+                        ui.selectable_value(&mut dialog.output, Output::Bus(*id), name);
+                    }
+                    ui.selectable_value(&mut dialog.output, Output::NewBus, new_bus);
+                });
+        });
+        dialog::hint(
+            ui,
+            tr("Given to every new track; each can be changed later"),
+        );
+    });
+}
+
+/// A menu of the user's chains, the built-in effects by family and the plugins by vendor;
+/// returns the key chosen.
+fn effect_menu(ui: &mut egui::Ui, doc: &Document) -> Option<String> {
+    let mut chosen = None;
+    let chains = crate::chains::recent(ui.ctx());
+    if !chains.is_empty() {
+        ui.menu_button(tr("Chains"), |ui| {
+            for chain in chains.iter() {
+                if ui.button(&chain.name).clicked() {
+                    chosen = Some(format!("{CHAIN_KEY}{}", chain.name));
+                }
+            }
+        });
+        ui.separator();
+    }
+    let effects = || {
+        audiostrada_dsp::EFFECTS
+            .iter()
+            .filter(|i| !i.instrument && i.id != routing::STRIP)
+    };
+    let mut families: Vec<&str> = Vec::new();
+    for info in effects() {
+        if !families.contains(&info.category) {
+            families.push(info.category);
+        }
+    }
+    for family in families {
+        ui.menu_button(tr(family), |ui| {
+            for info in effects().filter(|i| i.category == family) {
+                if ui
+                    .button(tr(info.name))
+                    .on_hover_text(tr(info.description))
+                    .clicked()
+                {
+                    chosen = Some(info.id.to_owned());
+                }
+            }
+        });
+    }
+    let mut plugins: Vec<(String, String, String)> = doc
+        .player()
+        .plugins()
+        .plugins()
+        .filter(|p| audiostrada_plugins::enabled() && !p.instrument)
+        .map(|p| (p.vendor.clone(), p.name.clone(), p.key()))
+        .collect();
+    plugins.sort_by_key(|p| (p.0.to_lowercase(), p.1.to_lowercase()));
+    if !plugins.is_empty() {
+        ui.separator();
+        ui.menu_button(tr("Plugins"), |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(400.0)
+                .show(ui, |ui| {
+                    let mut vendor = None;
+                    for (v, name, key) in &plugins {
+                        if vendor != Some(v) {
+                            vendor = Some(v);
+                            ui.label(RichText::new(v).weak().small());
+                        }
+                        if ui.button(name).clicked() {
+                            chosen = Some(key.clone());
+                        }
+                    }
+                });
+        });
+    }
+    chosen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +741,9 @@ mod tests {
             set: None,
             first_input: Some(4),
             armed: true,
+            effects: Vec::new(),
+            sends: Vec::new(),
+            output: Output::Master,
         };
         add(&mut doc, &dialog);
         assert_eq!(
@@ -500,5 +765,56 @@ mod tests {
             "stereo tracks take their inputs in pairs"
         );
         assert_eq!(doc.selected_tracks().len(), 3);
+    }
+
+    #[test]
+    fn new_tracks_get_their_effects_sends_and_a_bus_of_their_own() {
+        let mut doc = Document::new(AppDirs::default());
+        let mut verb = TrackId(0);
+        doc.history_mut().edit("Setup", |p| {
+            verb = routing::add_bus(p, "Verb");
+        });
+        let dialog = Dialog {
+            viewport: egui::ViewportId::ROOT,
+            count: 2,
+            name: "Gtr".into(),
+            stereo: false,
+            color: None,
+            at: None,
+            beside: false,
+            focused: true,
+            set: None,
+            first_input: None,
+            armed: false,
+            effects: vec!["drive".into(), "delay".into()],
+            sends: vec![verb],
+            output: Output::NewBus,
+        };
+        add(&mut doc, &dialog);
+        let project = doc.project();
+        let bus = project
+            .tracks
+            .iter()
+            .find(|t| t.name == "Gtr" && t.kind == TrackKind::Bus)
+            .expect("a bus named after the tracks");
+        let added: Vec<_> = project
+            .tracks
+            .iter()
+            .filter(|t| t.name.starts_with("Gtr "))
+            .collect();
+        assert_eq!(added.len(), 2);
+        for t in added {
+            assert_eq!(t.parent, Some(bus.id));
+            let effects: Vec<&str> = t
+                .inserts
+                .iter()
+                .map(|i| i.effect.as_str())
+                .filter(|e| *e != routing::STRIP)
+                .collect();
+            assert_eq!(effects, ["drive", "delay"]);
+            assert_eq!(t.sends.len(), 1);
+            assert_eq!(t.sends[0].target, verb);
+        }
+        assert_eq!(doc.selected_tracks().len(), 2);
     }
 }

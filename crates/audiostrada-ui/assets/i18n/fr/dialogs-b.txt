@@ -212,3 +212,24 @@ Dans la liste
 
 It joins the sounds of this drum, for every project, and replaces the one of this track now.
 Il rejoint les sons de ce fût, pour tous les projets, et remplace dès maintenant celui de cette piste.
+
+Some sends or outputs could not be set: they would make a loop
+Certains sends ou sorties n'ont pas pu être réglés : ils créeraient une boucle
+
+Chain {name}
+Chaîne {name}
+
++ Effect
++ Effet
+
++ Send
++ Send
+
+The project has no bus to send to
+Le projet n'a aucun bus vers lequel envoyer
+
+New bus "{name}"
+Nouveau bus « {name} »
+
+Given to every new track; each can be changed later
+Données à chaque nouvelle piste ; chacune peut être changée ensuite

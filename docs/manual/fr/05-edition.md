@@ -220,7 +220,9 @@ playlist, automation.
   *Ajouter des pistes audio…* ([[Ctrl+Shift+N]]) plusieurs d'un coup : autant que voulu,
   nommées et numérotées, ou un ensemble tout prêt (une batterie, une guitare ou une basse en DI
   et ampli, du chant). Les nouvelles pistes peuvent prendre les entrées l'une après l'autre et
-  être prêtes à enregistrer.
+  être prêtes à enregistrer. Sous *Mix*, elles reçoivent toutes les mêmes effets (intégrés,
+  plugins ou une chaîne enregistrée), des sends vers des bus existants, et une sortie : le
+  master, un bus, ou un nouveau bus à leur nom (par défaut pour un ensemble tout prêt).
 - [[Ctrl+Up]] et [[Ctrl+Down]] sélectionnent la piste précédente ou suivante, [[Alt+Up]] et
   [[Alt+Down]] la déplacent.
 - Avec deux pistes sélectionnées, *Convertir en piste stéréo* en fait une seule (« Overhead L »

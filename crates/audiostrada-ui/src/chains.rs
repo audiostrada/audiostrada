@@ -2,6 +2,8 @@
 //! added to any channel.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use audiostrada_core::{Insert, names};
 use serde::{Deserialize, Serialize};
@@ -75,6 +77,20 @@ pub fn list(root: Option<&Path>) -> Vec<Chain> {
         .collect();
     user.sort_by_key(|c| c.name.to_lowercase());
     user
+}
+
+/// The user's chains as read a second ago at most, for a menu drawn at every frame.
+pub fn recent(ctx: &eframe::egui::Context) -> Arc<Vec<Chain>> {
+    let id = eframe::egui::Id::unique("recent-chains");
+    let kept: Option<(Instant, Arc<Vec<Chain>>)> = ctx.data(|d| d.get_temp(id));
+    if let Some((read, chains)) = kept
+        && read.elapsed() < Duration::from_secs(1)
+    {
+        return chains;
+    }
+    let chains = Arc::new(list(root().as_deref()));
+    ctx.data_mut(|d| d.insert_temp(id, (Instant::now(), Arc::clone(&chains))));
+    chains
 }
 
 /// Saves `inserts` as the chain `name`, replacing one of that name. Their files must be

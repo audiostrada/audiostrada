@@ -206,7 +206,9 @@ freeze, bounce to a new track, export the track alone, new playlist, automation.
 - Track › *Add audio track* ([[Ctrl+Shift+T]]) adds a track below the selection, *Add audio
   tracks…* ([[Ctrl+Shift+N]]) several at once: as many as you like, named and numbered, or a
   ready-made set (a drum kit, a guitar or a bass DI and amp, vocals). The new tracks can take
-  the inputs one after the other and be ready to record.
+  the inputs one after the other and be ready to record. Under *Mix*, they all get the same
+  effects (built-in, plugins or a saved chain), sends to existing buses, and an output: the
+  master, a bus, or a new bus named after them (the default for a ready-made set).
 - [[Ctrl+Up]] and [[Ctrl+Down]] select the previous or next track, [[Alt+Up]] and [[Alt+Down]]
   move it.
 - With two tracks selected, *Convert to a stereo track* makes one of them ("Overhead L" and
