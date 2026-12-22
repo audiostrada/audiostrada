@@ -43,6 +43,11 @@ notes, `add_midi_clip` crée un clip, et `export_midi_file` / `import_midi_file`
 fichiers MIDI standard. Demandez-lui de varier un rythme de batterie d'une section à l'autre,
 d'écrire une ligne de basse ou une suite d'accords.
 
+**Il prépare un son à jouer en direct.** `load_insert_file` charge une capture d'ampli ou une
+réponse impulsionnelle dans Strada-Amp (`list_captures` liste la bibliothèque, téléchargements
+TONE3000 compris), et `set_track` choisit l'entrée matérielle d'une piste, l'arme et règle quand
+on l'entend.
+
 **Il arrange comme vous le feriez sur la timeline** : `move_clips` (dans le temps ou vers une
 autre piste), `trim_clip`, `duplicate_clips`, `delete_clips` (avec ripple), `set_clip` (volume,
 fondus et leur forme, muet, nom, étirement, hauteur) et `set_crossfade`. Chaque appel est une
