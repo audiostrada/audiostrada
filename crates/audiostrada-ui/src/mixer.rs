@@ -1573,7 +1573,7 @@ fn groups_menu(ui: &mut Ui, doc: &mut Document) {
                         }
                     });
                 }
-                let tracks = groups::members(&project, group);
+                let tracks = &group.tracks;
                 let names: Vec<&str> = tracks
                     .iter()
                     .filter_map(|t| project.track(*t).map(|t| t.name.as_str()))
@@ -3465,7 +3465,7 @@ impl MixerView {
                             ))
                             .clicked()
                         {
-                            doc.set_track_selection(groups::members(project, g));
+                            doc.set_track_selection(g.tracks.clone());
                         }
                     }
                 });

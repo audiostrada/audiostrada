@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use audiostrada_core::base64;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,6 +32,25 @@ const MAX_MIDI: usize = 512;
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A plugin's state, in base64 between the processes: as an array of numbers its JSON would
+/// weigh about three times more.
+#[derive(Debug, PartialEq)]
+struct Blob(Vec<u8>);
+
+impl Serialize for Blob {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64::encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Blob {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        base64::decode(&String::deserialize(deserializer)?)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("a state that is not base64"))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 enum Request {
     Load(PluginDescriptor),
@@ -40,7 +60,7 @@ enum Request {
     SetParam(u32, f64),
     Latency,
     SaveState,
-    LoadState(Vec<u8>),
+    LoadState(Blob),
     Poll,
     HasGui,
     HasSidechain,
@@ -107,7 +127,7 @@ enum Response {
     Value(Option<f64>),
     Text(Option<String>),
     Latency(u32),
-    State(Option<Vec<u8>>),
+    State(Option<Blob>),
     Flag(bool),
     Requests(Vec<PluginRequest>),
 }
@@ -537,7 +557,7 @@ impl PluginInstance for SandboxInstance {
 
     fn save_state(&mut self) -> Option<Vec<u8>> {
         if let Ok(Response::State(Some(state))) = self.call(Request::SaveState, CALL_TIMEOUT) {
-            self.last_state = Some(state);
+            self.last_state = Some(state.0);
         }
         // After a crash, the last state saved lets the plugin come back where it was.
         self.last_state.clone()
@@ -545,7 +565,7 @@ impl PluginInstance for SandboxInstance {
 
     fn load_state(&mut self, data: &[u8]) -> bool {
         let loaded = matches!(
-            self.call(Request::LoadState(data.to_vec()), LOAD_TIMEOUT),
+            self.call(Request::LoadState(Blob(data.to_vec())), LOAD_TIMEOUT),
             Ok(Response::Flag(true))
         );
         if loaded {
@@ -1459,8 +1479,8 @@ impl Host {
                 Response::Done
             }
             Request::Latency => Response::Latency(instance.latency()),
-            Request::SaveState => Response::State(instance.save_state()),
-            Request::LoadState(data) => Response::Flag(instance.load_state(&data)),
+            Request::SaveState => Response::State(instance.save_state().map(Blob)),
+            Request::LoadState(data) => Response::Flag(instance.load_state(&data.0)),
             Request::Poll => {
                 let mut requests = std::mem::take(&mut self.pending);
                 requests.extend(instance.poll());
@@ -1537,6 +1557,18 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_crosses_as_base64_and_comes_back_whole() {
+        let state: Vec<u8> = (0..=255).collect();
+        let text = serde_json::to_string(&Request::LoadState(Blob(state.clone()))).unwrap();
+        assert!(text.len() < 2 * state.len(), "{text}");
+        let Ok(Request::LoadState(back)) = serde_json::from_str(&text) else {
+            panic!("not a state");
+        };
+        assert_eq!(back.0, state);
+        assert!(serde_json::from_str::<Request>(r#"{"LoadState":"a"}"#).is_err());
+    }
 
     #[test]
     fn layout_is_aligned_and_ordered() {
@@ -1688,12 +1720,12 @@ mod tests {
             Response::Text(Some(t)) if t == "1=0.5"
         ));
         assert!(matches!(
-            host.handle(Request::LoadState(vec![1, 2])),
+            host.handle(Request::LoadState(Blob(vec![1, 2]))),
             Response::Flag(true)
         ));
         assert!(matches!(
             host.handle(Request::SaveState),
-            Response::State(Some(s)) if s == [1, 2]
+            Response::State(Some(s)) if s.0 == [1, 2]
         ));
         assert!(matches!(
             host.handle(Request::Poll),

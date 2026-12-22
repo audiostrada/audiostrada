@@ -120,11 +120,6 @@ impl TrackGroup {
     }
 }
 
-/// The tracks of a group.
-pub fn members(_project: &Project, group: &TrackGroup) -> Vec<TrackId> {
-    group.tracks.clone()
-}
-
 /// Group of a track, if any.
 pub fn group_of(project: &Project, track: TrackId) -> Option<usize> {
     project
@@ -141,12 +136,7 @@ pub fn linked(project: &Project, track: TrackId, link: Link) -> Vec<TrackId> {
     group_of(project, track)
         .map(|g| &project.groups[g])
         .filter(|g| g.links(link))
-        .map(|g| {
-            members(project, g)
-                .into_iter()
-                .filter(|t| *t != track)
-                .collect()
-        })
+        .map(|g| g.tracks.iter().copied().filter(|t| *t != track).collect())
         .unwrap_or_default()
 }
 

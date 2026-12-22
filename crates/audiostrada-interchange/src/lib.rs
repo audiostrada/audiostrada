@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use audiostrada_core::automation::{AutomationLane, AutomationPoint, AutomationTarget, CurveShape};
 use audiostrada_core::file::{self, ProjectPaths};
 use audiostrada_core::tempo::TimeSignature;
-use audiostrada_core::{Project, Source, SourceId, TrackId};
+use audiostrada_core::{Project, Source, SourceId, TrackId, names};
 
 pub mod dawproject;
 mod reaper;
@@ -151,20 +151,8 @@ impl Build {
 
     /// Writes `data` into the project's audio folder as `name` (made unique) and gives its path.
     fn store(&self, name: &str, data: &[u8]) -> Option<PathBuf> {
-        let base = Path::new(name).file_name()?.to_string_lossy().into_owned();
-        let dir = self.paths.audio_dir();
-        let mut target = dir.join(&base);
-        let mut n = 2;
-        while target.exists() {
-            let p = Path::new(&base);
-            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = p
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            target = dir.join(format!("{stem} {n}{ext}"));
-            n += 1;
-        }
+        let base = Path::new(name).file_name()?.to_string_lossy();
+        let target = names::free(&self.paths.audio_dir(), |n| names::numbered(&base, n));
         std::fs::write(&target, data).ok()?;
         Some(target)
     }

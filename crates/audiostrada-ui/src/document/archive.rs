@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-use audiostrada_core::Project;
 use audiostrada_core::file::{self, ProjectPaths};
+use audiostrada_core::{Project, names};
 
 use super::Document;
 use crate::i18n::tr;
@@ -34,24 +34,17 @@ fn plan(project: &Project, paths: &ProjectPaths) -> Plan {
         let placed = if absolute.starts_with(paths.dir()) {
             paths.relativize(&absolute)
         } else {
-            let name = absolute.file_name().unwrap_or_default();
-            let stem = Path::new(name)
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = Path::new(name)
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            let mut placed = folder.join(name);
-            let mut n = 2;
-            while taken.get(&placed).is_some_and(|other| *other != absolute)
-                || paths.dir().join(&placed).exists()
-            {
-                placed = folder.join(format!("{stem} ({n}){ext}"));
+            let name = absolute.file_name().unwrap_or_default().to_string_lossy();
+            let mut n = 1;
+            loop {
+                let placed = folder.join(names::numbered(&name, n));
+                if taken.get(&placed).is_none_or(|other| *other == absolute)
+                    && !paths.dir().join(&placed).exists()
+                {
+                    break placed;
+                }
                 n += 1;
             }
-            placed
         };
         taken.insert(placed.clone(), absolute.clone());
         files.push((absolute, placed.clone()));

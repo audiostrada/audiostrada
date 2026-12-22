@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use audiostrada_core::Insert;
+use audiostrada_core::{Insert, names};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
@@ -42,17 +42,7 @@ pub fn root() -> Option<PathBuf> {
 }
 
 fn path(root: &Path, name: &str) -> PathBuf {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    root.join(format!("{}.{EXTENSION}", clean.trim()))
+    root.join(format!("{}.{EXTENSION}", names::clean(name)))
 }
 
 /// The user's chains, by name.

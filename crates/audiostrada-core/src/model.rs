@@ -353,6 +353,34 @@ impl Default for Note {
 }
 
 impl Clip {
+    /// `length` samples of `source` from its beginning, at `start`, with nothing else set.
+    pub fn new(id: ClipId, source: SourceId, name: String, start: u64, length: u64) -> Self {
+        Self {
+            id,
+            source,
+            name,
+            start,
+            offset: 0,
+            length,
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            fade_shape: FadeShape::default(),
+            fade_out_shape: None,
+            muted: false,
+            stretch: 1.0,
+            pitch: 0.0,
+            controls: None,
+            notes: None,
+            variations: Vec::new(),
+            variation_names: BTreeMap::new(),
+            take: None,
+            edits: None,
+            inserts: Vec::new(),
+            automation: Vec::new(),
+        }
+    }
+
     pub fn end(&self) -> u64 {
         self.start + self.length
     }
@@ -1103,13 +1131,10 @@ impl Project {
     /// Gives new ids to the effects of a clip that share theirs with another chain: a clip
     /// split, duplicated or pasted copies its effects, which must stay apart.
     pub fn separate_clip_inserts(&mut self) {
-        let has_clip_inserts = self.tracks.iter().any(|t| {
-            t.clips
-                .iter()
-                .chain(t.alternates.iter().flat_map(|p| p.clips.iter()))
-                .chain(t.takes.iter().flat_map(|p| p.clips.iter()))
-                .any(|c| !c.inserts.is_empty())
-        });
+        let has_clip_inserts = self
+            .tracks
+            .iter()
+            .any(|t| t.all_clips().any(|c| !c.inserts.is_empty()));
         if !has_clip_inserts {
             return;
         }
@@ -1123,37 +1148,18 @@ impl Project {
             .collect();
         let mut next = self.next_id;
         for index in 0..self.tracks.len() {
-            let track = &self.tracks[index];
-            let clash = track
-                .clips
-                .iter()
-                .chain(track.alternates.iter().flat_map(|p| p.clips.iter()))
-                .chain(track.takes.iter().flat_map(|p| p.clips.iter()))
+            let ids: Vec<InsertId> = self.tracks[index]
+                .all_clips()
                 .flat_map(|c| crate::routing::flatten(&c.inserts))
-                .any(|i| seen.contains(&i.id));
-            let all_new = || {
-                track
-                    .clips
-                    .iter()
-                    .chain(track.alternates.iter().flat_map(|p| p.clips.iter()))
-                    .chain(track.takes.iter().flat_map(|p| p.clips.iter()))
-                    .flat_map(|c| crate::routing::flatten(&c.inserts))
-                    .map(|i| i.id)
-                    .collect::<Vec<_>>()
-            };
-            let ids = all_new();
+                .map(|i| i.id)
+                .collect();
+            let clash = ids.iter().any(|id| seen.contains(id));
             let repeated = ids.len() != ids.iter().collect::<std::collections::HashSet<_>>().len();
             if !clash && !repeated {
                 seen.extend(ids);
                 continue;
             }
-            let t = Arc::make_mut(&mut self.tracks[index]);
-            for clip in t
-                .clips
-                .iter_mut()
-                .chain(t.alternates.iter_mut().flat_map(|p| p.clips.iter_mut()))
-                .chain(t.takes.iter_mut().flat_map(|p| p.clips.iter_mut()))
-            {
+            for clip in Arc::make_mut(&mut self.tracks[index]).all_clips_mut() {
                 let mut renewed = Vec::new();
                 for insert in &mut clip.inserts {
                     renew_repeated(insert, &mut seen, &mut next, &mut renewed);
@@ -1175,24 +1181,8 @@ impl Project {
     /// Rebases the MIDI clips whose content would begin before the project's start.
     pub fn rebase_midi(&mut self) {
         for track in &mut self.tracks {
-            let clips = || {
-                track
-                    .clips
-                    .iter()
-                    .chain(track.alternates.iter().flat_map(|p| p.clips.iter()))
-                    .chain(track.takes.iter().flat_map(|p| p.clips.iter()))
-            };
-            if !clips().any(Clip::needs_rebase) {
-                continue;
-            }
-            let t = Arc::make_mut(track);
-            for clip in t
-                .clips
-                .iter_mut()
-                .chain(t.alternates.iter_mut().flat_map(|p| p.clips.iter_mut()))
-                .chain(t.takes.iter_mut().flat_map(|p| p.clips.iter_mut()))
-            {
-                clip.rebase();
+            if track.all_clips().any(Clip::needs_rebase) {
+                Arc::make_mut(track).all_clips_mut().for_each(Clip::rebase);
             }
         }
     }
@@ -1236,12 +1226,7 @@ impl Project {
                 0.0
             };
             repair_lanes(&mut t.automation);
-            for clip in t
-                .clips
-                .iter_mut()
-                .chain(t.alternates.iter_mut().flat_map(|p| p.clips.iter_mut()))
-                .chain(t.takes.iter_mut().flat_map(|p| p.clips.iter_mut()))
-            {
+            for clip in t.all_clips_mut() {
                 clip.start = at(clip.start);
                 clip.offset = at(clip.offset);
                 clip.length = clip.length.clamp(1, MAX_POSITION);
@@ -1480,30 +1465,7 @@ impl Project {
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         let id = ClipId(self.next());
         let track = self.track_mut(track)?;
-        track.clips.push(Clip {
-            id,
-            source,
-            name,
-            start,
-            offset: 0,
-            length,
-            gain_db: 0.0,
-            fade_in: 0,
-            fade_out: 0,
-            fade_shape: FadeShape::default(),
-            fade_out_shape: None,
-            muted: false,
-            stretch: 1.0,
-            pitch: 0.0,
-            controls: None,
-            notes: None,
-            variations: Vec::new(),
-            variation_names: BTreeMap::new(),
-            take: None,
-            edits: None,
-            inserts: Vec::new(),
-            automation: Vec::new(),
-        });
+        track.clips.push(Clip::new(id, source, name, start, length));
         Some(id)
     }
 
@@ -1519,28 +1481,8 @@ impl Project {
         let name = self.track(track)?.name.clone();
         let track = self.track_mut(track)?;
         track.clips.push(Clip {
-            id,
-            source: SourceId(0),
-            name,
-            start,
-            offset: 0,
-            length: length.max(1),
-            gain_db: 0.0,
-            fade_in: 0,
-            fade_out: 0,
-            fade_shape: FadeShape::default(),
-            fade_out_shape: None,
-            muted: false,
-            stretch: 1.0,
-            pitch: 0.0,
-            controls: None,
             notes: Some(Arc::new(notes)),
-            variations: Vec::new(),
-            variation_names: BTreeMap::new(),
-            take: None,
-            edits: None,
-            inserts: Vec::new(),
-            automation: Vec::new(),
+            ..Clip::new(id, SourceId(0), name, start, length.max(1))
         });
         track.clips.sort_by_key(|c| (c.start, c.id));
         Some(id)
@@ -1552,10 +1494,7 @@ impl Project {
             .tracks
             .iter()
             .flat_map(|t| {
-                t.clips
-                    .iter()
-                    .chain(t.alternates.iter().flat_map(|p| &p.clips))
-                    .chain(t.takes.iter().flat_map(|p| &p.clips))
+                t.all_clips()
                     .filter(|c| !c.is_midi())
                     .map(|c| c.source)
                     .chain(t.frozen.map(|f| f.source))

@@ -12,7 +12,7 @@ use audiostrada_core::routing::{self, Channel};
 use audiostrada_core::tempo::{TempoMap, TempoPoint, TimeSignature};
 use audiostrada_core::vst3_id;
 use audiostrada_core::{
-    Clip, FadeShape, Insert, Marker, Note, Project, TrackId, TrackKind, TrackSend, base64,
+    Clip, Insert, Marker, Note, Project, TrackId, TrackKind, TrackSend, base64,
 };
 use roxmltree::Node;
 
@@ -671,29 +671,14 @@ impl Import<'_> {
             path.file_stem()
                 .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
         });
+        let length = end.saturating_sub(start).max(1);
         let clip = Clip {
-            id,
-            source,
-            name,
-            start,
             offset: (file_start.max(0.0) * stretch * rate).round() as u64,
-            length: end.saturating_sub(start).max(1),
-            gain_db: 0.0,
             fade_in: (placed.fades.0 * rate) as u64,
             fade_out: (placed.fades.1 * rate) as u64,
-            fade_shape: FadeShape::default(),
-            fade_out_shape: None,
             muted: placed.muted,
             stretch,
-            pitch: 0.0,
-            controls: None,
-            notes: None,
-            variations: Vec::new(),
-            variation_names: BTreeMap::new(),
-            take: None,
-            inserts: Vec::new(),
-            automation: Vec::new(),
-            edits: None,
+            ..Clip::new(id, source, name, start, length)
         };
         if let Some(t) = self.build.project.track_mut(track) {
             t.clips.push(clip);

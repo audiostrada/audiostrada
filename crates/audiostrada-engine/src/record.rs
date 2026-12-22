@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use audiostrada_core::TrackId;
+use audiostrada_core::{TrackId, names};
 use audiostrada_io::AudioBuffers;
 use audiostrada_media::WavWriter;
 use audiostrada_rt::{Receiver, Sender, channel};
@@ -465,25 +465,11 @@ impl Writer {
 
 /// `dir/name-NN.wav` with the first free number.
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let clean = if clean.trim().is_empty() {
-        "Take".to_owned()
-    } else {
-        clean.trim().to_owned()
-    };
-    (1..)
-        .map(|n| dir.join(format!("{clean}-{n:02}.wav")))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| dir.join(format!("{clean}.wav")))
+    let mut clean = names::clean(name);
+    if clean.is_empty() {
+        clean = "Take".to_owned();
+    }
+    names::free(dir, |n| format!("{clean}-{n:02}.wav"))
 }
 
 #[cfg(test)]

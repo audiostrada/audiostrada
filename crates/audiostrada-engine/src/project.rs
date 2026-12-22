@@ -313,6 +313,38 @@ struct ClipChain {
     sent: Option<(audiostrada_core::Clip, u64, u32)>,
 }
 
+/// What a track's player currently holds.
+#[derive(Debug)]
+struct SentClips {
+    track: Arc<audiostrada_core::Track>,
+    /// The length of the render played in place of the clips of a frozen track.
+    frozen: Option<u64>,
+    generation: u64,
+    rate: u32,
+}
+
+impl SentClips {
+    /// Whether both play the same clips: at once for a track not edited since.
+    fn same(&self, other: &Self) -> bool {
+        self.frozen == other.frozen
+            && self.generation == other.generation
+            && self.rate == other.rate
+            && (Arc::ptr_eq(&self.track, &other.track)
+                || self.track.frozen == other.track.frozen
+                    && played_clips(&self.track).eq(played_clips(&other.track)))
+    }
+}
+
+/// The clips a track's player plays: those with effects of their own play apart, and a frozen
+/// track plays its render instead.
+fn played_clips(track: &audiostrada_core::Track) -> impl Iterator<Item = &audiostrada_core::Clip> {
+    let frozen = track.frozen.is_some();
+    track
+        .clips
+        .iter()
+        .filter(move |c| !frozen && !has_effects(c))
+}
+
 #[derive(Debug)]
 struct TrackNodes {
     channel: ChannelNodes,
@@ -320,8 +352,7 @@ struct TrackNodes {
     clips: HashMap<ClipId, ClipChain>,
     player: NodeId,
     player_controls: PlayerControls,
-    /// What the player currently holds: model clips, media generation and engine rate.
-    sent: Option<(Vec<audiostrada_core::Clip>, u64, u32)>,
+    sent: Option<SentClips>,
     monitor: NodeId,
     monitor_gain: SharedParam,
     /// Where the track records over what it plays (see [`RecordWindow`]).
@@ -1516,54 +1547,38 @@ impl ProjectPlayer {
             topology |= !old.is_empty();
             removed_nodes.extend(old.into_iter().map(|s| s.node));
 
-            let model_clips = match track.frozen {
-                Some(frozen) => project
+            let render = track.frozen.and_then(|frozen| {
+                let length = project
                     .sources
-                    .get(&frozen.source)
-                    .map(|source| audiostrada_core::Clip {
-                        id: audiostrada_core::ClipId(u64::MAX),
-                        source: frozen.source,
-                        name: String::new(),
-                        start: frozen.start,
-                        offset: 0,
-                        length: source.frames_at(project.sample_rate),
-                        gain_db: 0.0,
-                        fade_in: 0,
-                        fade_out: 0,
-                        fade_shape: Default::default(),
-                        fade_out_shape: None,
-                        muted: false,
-                        stretch: 1.0,
-                        pitch: 0.0,
-                        controls: None,
-                        notes: None,
-                        variations: Vec::new(),
-                        variation_names: Default::default(),
-                        take: None,
-                        edits: None,
-                        inserts: Vec::new(),
-                        automation: Vec::new(),
-                    })
-                    .into_iter()
-                    .collect(),
-                None => track
-                    .clips
-                    .iter()
-                    .filter(|c| !has_effects(c))
-                    .cloned()
-                    .collect(),
+                    .get(&frozen.source)?
+                    .frames_at(project.sample_rate);
+                Some((frozen, length))
+            });
+            let sent = SentClips {
+                track: Arc::clone(track),
+                frozen: render.map(|(_, length)| length),
+                generation: media.generation(),
+                rate,
             };
-            let key = (model_clips, media.generation(), rate);
-            if nodes.sent.as_ref() != Some(&key) {
-                let clips = key
-                    .0
+            if !nodes.sent.as_ref().is_some_and(|old| old.same(&sent)) {
+                let render = render.map(|(frozen, length)| {
+                    audiostrada_core::Clip::new(
+                        ClipId(u64::MAX),
+                        frozen.source,
+                        String::new(),
+                        frozen.start,
+                        length,
+                    )
+                });
+                let clips = render
                     .iter()
+                    .chain(played_clips(track))
                     .filter(|c| !c.muted)
                     .filter_map(|c| engine_clip(project, paths, media, c, self.project_rate, rate))
                     .collect();
                 nodes.player_controls.set_clips(clips);
-                nodes.sent = Some(key);
             }
+            nodes.sent = Some(sent);
 
             // Clips with effects of their own play apart, through them, into the track.
             let fx_clips: Vec<&audiostrada_core::Clip> = if track.frozen.is_some() {
@@ -1642,8 +1657,8 @@ impl ProjectPlayer {
                     },
                     0,
                 );
-                let key = (clip.clone(), media.generation(), rate);
-                if chain.sent.as_ref() != Some(&key) {
+                let (generation, held) = (media.generation(), chain.sent.as_ref());
+                if !held.is_some_and(|(c, g, r)| c == clip && (*g, *r) == (generation, rate)) {
                     let played = if clip.muted {
                         None
                     } else {
@@ -1652,7 +1667,7 @@ impl ProjectPlayer {
                     chain
                         .player_controls
                         .set_clips(played.into_iter().collect());
-                    chain.sent = Some(key);
+                    chain.sent = Some((clip.clone(), generation, rate));
                 }
             }
         }
@@ -1785,7 +1800,6 @@ impl ProjectPlayer {
         self.control_room.mono.store(mono, Ordering::Relaxed);
     }
 
-    /// Mute, Dim and Mono of the control room.
     /// Raises (dB) what the main output plays, never an export: the mix without its effects
     /// brought to the loudness it has with them.
     pub fn set_matched_gain(&self, db: f32) {
@@ -1794,6 +1808,7 @@ impl ProjectPlayer {
             .store(db.to_bits(), Ordering::Relaxed);
     }
 
+    /// Mute, Dim and Mono of the control room.
     pub fn control_room(&self) -> (bool, bool, bool) {
         let room = &self.control_room;
         (
@@ -2300,21 +2315,24 @@ impl ProjectPlayer {
         let rate = self.engine.sample_rate();
         let ratio = f64::from(rate) / f64::from(self.project_rate.max(1));
         let mut lanes = Vec::new();
-        let channels: Vec<(Channel, Vec<audiostrada_core::automation::AutomationLane>)> =
-            std::iter::once((Channel::Master, project.master.automation.clone()))
-                .chain(
-                    project
-                        .tracks
-                        .iter()
-                        .map(|t| (Channel::Track(t.id), t.automation.clone())),
-                )
-                .chain(project.tracks.iter().flat_map(|t| {
-                    t.clips
-                        .iter()
-                        .filter(|c| has_effects(c) && !c.automation.is_empty())
-                        .map(|c| (Channel::Clip(c.id), clip_lanes(c)))
-                }))
-                .collect();
+        let channels: Vec<(Channel, Cow<[audiostrada_core::automation::AutomationLane]>)> =
+            std::iter::once((
+                Channel::Master,
+                Cow::Borrowed(&project.master.automation[..]),
+            ))
+            .chain(
+                project
+                    .tracks
+                    .iter()
+                    .map(|t| (Channel::Track(t.id), Cow::Borrowed(&t.automation[..]))),
+            )
+            .chain(project.tracks.iter().flat_map(|t| {
+                t.clips
+                    .iter()
+                    .filter(|c| has_effects(c) && !c.automation.is_empty())
+                    .map(|c| (Channel::Clip(c.id), Cow::Owned(clip_lanes(c))))
+            }))
+            .collect();
         for (channel, track_lanes) in channels {
             let mut mute = false;
             let follows_vca = match channel {
@@ -2323,7 +2341,7 @@ impl ProjectPlayer {
                     .is_some_and(|t| vca_lane(project, t).is_some()),
                 Channel::Master | Channel::Clip(_) => false,
             };
-            for lane in track_lanes {
+            for lane in track_lanes.iter() {
                 if !automated.contains(&(channel, lane.target.clone())) {
                     continue;
                 }
@@ -2541,8 +2559,6 @@ impl ProjectPlayer {
         })
     }
 
-    /// Plays a note message on a track's instrument, armed or not (the editor's keyboard, the
-    /// pads).
     /// Panic: every instrument lets go of every note, and the effects fall silent.
     pub fn panic(&mut self) {
         for nodes in self.tracks.values() {
@@ -2553,6 +2569,8 @@ impl ProjectPlayer {
         self.engine.flush();
     }
 
+    /// Plays a note message on a track's instrument, armed or not (the editor's keyboard, the
+    /// pads).
     pub fn play_key(&self, track: TrackId, data: [u8; 3]) -> bool {
         let Some(nodes) = self.tracks.get(&track) else {
             return false;
@@ -2613,7 +2631,6 @@ impl ProjectPlayer {
         self.plugins.recordings.get(&id)?.upgrade()
     }
 
-    /// Why a plugin insert could not be loaded.
     /// Whether a plugin shows its own window.
     pub fn plugin_windows_open(&self) -> bool {
         std::iter::once(&self.master)
@@ -2647,6 +2664,7 @@ impl ProjectPlayer {
         std::mem::take(&mut self.plugins.keys)
     }
 
+    /// Why a plugin insert could not be loaded.
     pub fn plugin_error(&self, id: InsertId) -> Option<&str> {
         self.plugins.failed.get(&id).map(String::as_str)
     }
@@ -2786,13 +2804,13 @@ fn engine_clip(
     })
 }
 
-/// The inserts as the engine runs them: all bypassed when their channel's effects are off,
-/// except an instrument leading a track.
 /// What is played on the track is heard live: armed, or always hearing its input.
 fn is_live(track: &audiostrada_core::Track) -> bool {
     track.kind == TrackKind::Audio && (track.armed || track.monitor == Monitoring::Input)
 }
 
+/// The inserts as the engine runs them: all bypassed when their channel's effects are off,
+/// except an instrument leading a track.
 fn effective<'a>(
     inserts: &'a [InsertModel],
     off: bool,

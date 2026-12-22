@@ -177,28 +177,9 @@ fn midi_clip(
     controls: Vec<audiostrada_core::ControlPoint>,
 ) -> Clip {
     Clip {
-        id: ClipId(0),
-        source: SourceId(0),
-        name,
-        start,
-        offset: 0,
-        length,
-        gain_db: 0.0,
-        fade_in: 0,
-        fade_out: 0,
-        fade_shape: Default::default(),
-        fade_out_shape: None,
-        muted: false,
-        stretch: 1.0,
-        pitch: 0.0,
         controls: (!controls.is_empty()).then(|| std::sync::Arc::new(controls)),
         notes: Some(std::sync::Arc::new(notes)),
-        variations: Vec::new(),
-        variation_names: Default::default(),
-        take: None,
-        edits: None,
-        inserts: Vec::new(),
-        automation: Vec::new(),
+        ..Clip::new(ClipId(0), SourceId(0), name, start, length)
     }
 }
 
@@ -206,10 +187,19 @@ fn midi_clip(
 #[derive(Debug)]
 struct Import {
     path: PathBuf,
-    /// Path as stored in the project.
-    stored: PathBuf,
+    copy: FileCopy,
     /// Existing track and position to place it at; `None` adds a track at the start.
     target: Option<(Option<TrackId>, u64)>,
+}
+
+/// Where the copy of an imported file into the project's folder is, made in the background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FileCopy {
+    Waiting,
+    /// Given to the thread copying, which answers in the order of the imports.
+    Running,
+    /// Copied, or used where it is by a project without a folder.
+    Done,
 }
 
 /// The engine of a document: under tests, no worker threads and nothing in real time, as
@@ -302,6 +292,8 @@ pub struct Document {
     media: MediaPool,
     player: ProjectPlayer,
     imports: Vec<Import>,
+    /// Where the files being copied are, one after the other, until all are.
+    copies: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     /// Files of the imports under way already added: one message once all are.
     imported: Vec<String>,
     matching: matching::Matching,
@@ -450,6 +442,7 @@ impl Document {
             ),
             player: ProjectPlayer::new(engine_config()),
             imports: Vec::new(),
+            copies: None,
             imported: Vec::new(),
             matching: Default::default(),
             synced: None,
@@ -784,7 +777,12 @@ impl Document {
 
     fn request_media(&mut self) {
         let mut wanted = media_paths(self.project(), self.paths.as_ref());
-        wanted.extend(self.imports.iter().map(|i| i.path.clone()));
+        wanted.extend(
+            self.imports
+                .iter()
+                .filter(|i| i.copy == FileCopy::Done)
+                .map(|i| i.path.clone()),
+        );
         wanted.extend(self.preview.iter().map(|p| p.0.clone()));
         wanted.extend(self.kept_media.iter().cloned());
         self.media.retain(&wanted);
@@ -852,27 +850,84 @@ impl Document {
     fn import_to(&mut self, files: &[PathBuf], target: Option<(Option<TrackId>, u64)>) {
         for (i, file) in files.iter().enumerate() {
             let target = target.map(|(track, position)| (track.filter(|_| i == 0), position));
-            let (path, stored) = match &self.paths {
-                Some(paths) => match file::import_media(paths, file) {
-                    Ok(stored) => (paths.resolve(&stored), stored),
-                    Err(e) => {
-                        self.messages.push(trf!(
-                            "Cannot copy {path}: {error}",
-                            path = file.display(),
-                            error = e
-                        ));
-                        continue;
-                    }
-                },
-                None => (file.clone(), file.clone()),
+            let copy = if self.paths.is_some() {
+                FileCopy::Waiting
+            } else {
+                self.media.request(file);
+                FileCopy::Done
             };
-            self.media.request(&path);
             self.imports.push(Import {
-                path,
-                stored,
+                path: file.clone(),
+                copy,
                 target,
             });
         }
+        self.poll_copies();
+    }
+
+    /// Takes the files copied, to decode them, and has those waiting copied. One thread at a
+    /// time, or two files of one name could take the same place.
+    fn poll_copies(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        while let Some(copies) = &self.copies {
+            let copied = match copies.try_recv() {
+                Ok(copied) => copied,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.copies = None;
+                    break;
+                }
+            };
+            let Some(k) = self
+                .imports
+                .iter()
+                .position(|i| i.copy == FileCopy::Running)
+            else {
+                continue;
+            };
+            match copied {
+                Ok(path) => {
+                    self.media.request(&path);
+                    self.imports[k].path = path;
+                    self.imports[k].copy = FileCopy::Done;
+                }
+                Err(e) => {
+                    let path = self.imports.remove(k).path;
+                    self.messages.push(trf!(
+                        "Cannot copy {path}: {error}",
+                        path = path.display(),
+                        error = e
+                    ));
+                }
+            }
+        }
+        // Left without an answer by a thread that stopped.
+        self.imports.retain(|i| i.copy != FileCopy::Running);
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let mut files = Vec::new();
+        for import in &mut self.imports {
+            if import.copy == FileCopy::Waiting {
+                import.copy = FileCopy::Running;
+                files.push(import.path.clone());
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let (sender, copies) = std::sync::mpsc::channel();
+        self.copies = Some(copies);
+        std::thread::spawn(move || {
+            for file in files {
+                let copied = file::import_media(&paths, &file)
+                    .map(|stored| paths.resolve(&stored))
+                    .map_err(|e| e.to_string());
+                if sender.send(copied).is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     pub fn importing(&self) -> usize {
@@ -883,7 +938,7 @@ impl Document {
     fn finish_imports(&mut self) {
         let mut pending = Vec::new();
         for import in std::mem::take(&mut self.imports) {
-            if !pending.is_empty() {
+            if !pending.is_empty() || import.copy != FileCopy::Done {
                 pending.push(import);
                 continue;
             }
@@ -894,7 +949,10 @@ impl Document {
                         continue;
                     };
                     let source = Source {
-                        path: import.stored.clone(),
+                        path: self
+                            .paths
+                            .as_ref()
+                            .map_or_else(|| import.path.clone(), |p| p.relativize(&import.path)),
                         channels: channels as u16,
                         sample_rate,
                         frames: frames as u64,
@@ -1486,29 +1544,10 @@ impl Document {
         };
         let start = to_project(take.start) as i64 - offset;
         let trim = (-start).max(0) as u64;
+        let length = to_project(take.frames).saturating_sub(trim);
         let clip = Clip {
-            id: ClipId(0),
-            source: SourceId(0),
-            name,
-            start: start.max(0) as u64,
             offset: trim,
-            length: to_project(take.frames).saturating_sub(trim),
-            gain_db: 0.0,
-            fade_in: 0,
-            fade_out: 0,
-            fade_shape: Default::default(),
-            fade_out_shape: None,
-            muted: false,
-            stretch: 1.0,
-            pitch: 0.0,
-            controls: None,
-            notes: None,
-            variations: Vec::new(),
-            variation_names: Default::default(),
-            take: None,
-            edits: None,
-            inserts: Vec::new(),
-            automation: Vec::new(),
+            ..Clip::new(ClipId(0), SourceId(0), name, start.max(0) as u64, length)
         };
         (source, clip)
     }
@@ -2427,6 +2466,7 @@ impl Document {
         self.poll_archive();
         self.update_reference();
         self.poll_recording();
+        self.poll_copies();
         let media_changed = self.media.poll();
         if audiostrada_rt::take_over_budget() {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4126,5 +4166,41 @@ mod tests {
             assert_eq!(std::fs::read(file).unwrap(), bytes);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_imported_into_a_saved_project_are_copied_in_order_under_their_own_names() {
+        use audiostrada_media::{AudioData, write_wav};
+        let dir = audiostrada_core::scratch::dir("import-copies");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for (folder, level) in [(&a, 0.25), (&b, 0.5)] {
+            std::fs::create_dir_all(folder).unwrap();
+            let audio = AudioData::new(vec![vec![level; 4_800]], 48_000);
+            write_wav(&folder.join("kick.wav"), &audio).unwrap();
+        }
+        let mut doc = Document::new(AppDirs::default());
+        let paths = ProjectPaths::in_new_folder(&dir, "Song");
+        doc.save_as(paths.clone()).unwrap();
+        doc.import(&[a.join("kick.wav"), a.join("gone.wav"), b.join("kick.wav")]);
+        assert_eq!(doc.importing(), 3);
+        assert!(doc.wait_loaded(Duration::from_secs(10)));
+        let project = doc.project();
+        let stored: Vec<PathBuf> = project
+            .tracks
+            .iter()
+            .map(|t| project.sources[&t.clips[0].source].path.clone())
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                PathBuf::from("Audio Files/kick.wav"),
+                PathBuf::from("Audio Files/kick (2).wav")
+            ]
+        );
+        let messages = doc.take_messages();
+        assert!(
+            messages.iter().any(|m| m.contains("gone.wav")),
+            "{messages:?}"
+        );
     }
 }

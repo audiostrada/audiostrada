@@ -336,20 +336,6 @@ impl Rendering {
     }
 }
 
-fn file_name(text: &str) -> String {
-    let clean: String = text
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    clean.trim().to_owned()
-}
-
 /// Normalizes, resamples and writes a render (on a background thread).
 fn write(
     rendered: Rendered,
@@ -843,16 +829,8 @@ impl Document {
             .clone();
         self.capture_plugin_states();
         let project = isolate(self.project(), track).ok_or(tr("unknown track"))?;
-        let dir = match (&self.paths, &self.dirs.recordings) {
-            (Some(paths), _) => paths.audio_dir(),
-            (None, Some(dir)) => dir.clone(),
-            (None, None) => std::env::temp_dir().join("audiostrada-recordings"),
-        };
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let output = (1..)
-            .map(|n| dir.join(format!("{} ({label} {n}).wav", file_name(&name))))
-            .find(|p| !p.exists())
-            .unwrap_or_else(|| dir.join(format!("{label}.wav")));
+        let name = names::clean(&name);
+        let output = names::free(&self.render_dir()?, |n| format!("{name} ({label} {n}).wav"));
         let end = project.length();
         let settings = ExportSettings {
             format: FileFormat::Wav32Float,
@@ -1047,18 +1025,23 @@ impl Document {
         Ok(())
     }
 
-    /// A new file for rendered audio, in the project's audio folder.
-    pub(super) fn render_file(&self, name: &str) -> Result<PathBuf, String> {
+    /// The project's audio folder, or where an unsaved project records.
+    fn render_dir(&self) -> Result<PathBuf, String> {
         let dir = match (&self.paths, &self.dirs.recordings) {
             (Some(paths), _) => paths.audio_dir(),
             (None, Some(dir)) => dir.clone(),
             (None, None) => std::env::temp_dir().join("audiostrada-recordings"),
         };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok((1..)
-            .map(|n| dir.join(format!("{} {n}.wav", file_name(name))))
-            .find(|p| !p.exists())
-            .unwrap_or_else(|| dir.join("render.wav")))
+        Ok(dir)
+    }
+
+    /// A new file for rendered audio, in the project's audio folder.
+    pub(super) fn render_file(&self, name: &str) -> Result<PathBuf, String> {
+        let name = names::clean(name);
+        Ok(names::free(&self.render_dir()?, |n| {
+            format!("{name} {n}.wav")
+        }))
     }
 
     fn apply_consolidate(&mut self, track: TrackId, start: u64, end: u64, finished: &Finished) {

@@ -1,5 +1,7 @@
 //! Undo/redo by project snapshots. Snapshots share unchanged tracks, so they stay cheap.
 
+use std::sync::Arc;
+
 use crate::model::Project;
 
 const DEFAULT_LIMIT: usize = 200;
@@ -58,11 +60,11 @@ impl History {
     }
 
     fn apply(&mut self, label: &str, key: Option<&str>, f: impl FnOnce(&mut Project)) -> bool {
-        let before = self.current.clone();
+        let mut before = self.current.clone();
         f(&mut self.current);
         self.current.rebase_midi();
         self.current.separate_clip_inserts();
-        if self.current == before {
+        if unchanged(&mut self.current, &mut before) {
             return false;
         }
         let merge = self.can_merge
@@ -162,8 +164,54 @@ impl History {
     }
 }
 
+/// Whether an edit changed nothing. Tracks it did not touch are still shared and not compared;
+/// those it opened without changing are shared again.
+fn unchanged(current: &mut Project, before: &mut Project) -> bool {
+    let mut same = current.tracks.len() == before.tracks.len();
+    for (now, then) in current.tracks.iter_mut().zip(&before.tracks) {
+        if Arc::ptr_eq(now, then) {
+            continue;
+        }
+        if now == then {
+            *now = Arc::clone(then);
+        } else {
+            same = false;
+        }
+    }
+    if !same {
+        return false;
+    }
+    // Compared without their tracks, whatever other fields a project has.
+    let tracks = std::mem::take(&mut current.tracks);
+    let shared = std::mem::take(&mut before.tracks);
+    let same = current == before;
+    current.tracks = tracks;
+    before.tracks = shared;
+    same
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tracks_opened_without_a_change_stay_shared_and_make_no_step() {
+        use std::sync::Arc;
+        let mut p = Project::new("Test", 48_000);
+        let (a, b) = (p.add_track("A"), p.add_track("B"));
+        let mut h = History::new(p);
+        let shared = h.project().clone();
+        assert!(!h.edit("Nothing", |p| {
+            p.track_mut(a).unwrap();
+        }));
+        assert!(h.edit("Rename", |p| {
+            p.track_mut(a).unwrap();
+            p.track_mut(b).unwrap().name = "C".into();
+        }));
+        assert!(Arc::ptr_eq(&h.project().tracks[0], &shared.tracks[0]));
+        assert!(!Arc::ptr_eq(&h.project().tracks[1], &shared.tracks[1]));
+        assert!(h.edit("Name", |p| p.name = "Other".into()));
+        assert_eq!(h.project().tracks.len(), 2);
+    }
+
     #[test]
     fn a_midi_clip_moved_left_of_its_trim_plays_its_notes_where_it_shows_them() {
         use crate::model::{ControlPoint, Note};

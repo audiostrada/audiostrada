@@ -10,7 +10,7 @@ use audiostrada_core::automation::AutomationTarget;
 use audiostrada_core::file::ProjectPaths;
 use audiostrada_core::routing::{self, Channel};
 use audiostrada_core::tempo::{TempoMap, TempoPoint, TimeSignature};
-use audiostrada_core::{Clip, FadeShape, Marker, Note, Project, TrackId, TrackKind, TrackSend};
+use audiostrada_core::{Clip, Marker, Note, Project, TrackId, TrackKind, TrackSend};
 use audiostrada_core::{base64, vst3_id};
 
 use crate::{Build, Warning, db};
@@ -637,32 +637,18 @@ fn item(build: &mut Build, dir: &Path, item: &Block, track: TrackId, tempo: &Tem
         .filter(|s| s.sample_rate > 0)
         .map_or(0.0, |s| s.frames as f64 / f64::from(s.sample_rate));
     let looped = item.num("LOOP", 0).is_some_and(|l| l > 0.0);
+    let name = name.unwrap_or_else(|| {
+        path.file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+    });
     let template = Clip {
-        id: build.project.new_clip_id(),
-        source: src,
-        name: name.unwrap_or_else(|| {
-            path.file_stem()
-                .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
-        }),
-        start,
         offset: (offset * stretch * f64::from(rate)).round() as u64,
-        length: len,
         gain_db: gain,
         fade_in: fade("FADEIN").min(len),
         fade_out: fade("FADEOUT").min(len),
-        fade_shape: FadeShape::default(),
-        fade_out_shape: None,
         muted,
         stretch,
-        pitch: 0.0,
-        controls: None,
-        notes: None,
-        variations: Vec::new(),
-        variation_names: BTreeMap::new(),
-        take: None,
-        inserts: Vec::new(),
-        automation: Vec::new(),
-        edits: None,
+        ..Clip::new(build.project.new_clip_id(), src, name, start, len)
     };
     let clips = if looped && duration > 0.0 && offset + length * speed > duration {
         let fades = (

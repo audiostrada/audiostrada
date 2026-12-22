@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use audiostrada_core::names;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
@@ -41,17 +42,7 @@ fn folder(root: &Path, effect: &str) -> PathBuf {
 }
 
 fn file_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || " -_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("{}.json", clean.trim())
+    format!("{}.json", names::clean(name))
 }
 
 /// Factory presets first, then the user's, sorted by name.

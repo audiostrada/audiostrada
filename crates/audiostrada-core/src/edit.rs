@@ -624,10 +624,7 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
     let new = &project.tempo;
     let map = |sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
     for track in &mut project.tracks {
-        let track = std::sync::Arc::make_mut(track);
-        let alternates = track.alternates.iter_mut().flat_map(|p| p.clips.iter_mut());
-        let takes = track.takes.iter_mut().flat_map(|p| p.clips.iter_mut());
-        for clip in track.clips.iter_mut().chain(alternates).chain(takes) {
+        for clip in std::sync::Arc::make_mut(track).all_clips_mut() {
             if !clip.is_midi() {
                 continue;
             }
@@ -1438,10 +1435,7 @@ pub fn place_recorded_take(
     dropouts: Vec<u64>,
 ) -> ClipId {
     let number = project.track(track).map_or(0, |t| {
-        t.clips
-            .iter()
-            .chain(t.alternates.iter().flat_map(|a| &a.clips))
-            .chain(t.takes.iter().flat_map(|l| &l.clips))
+        t.all_clips()
             .filter_map(|c| c.take.as_ref().map(|i| i.number))
             .max()
             .unwrap_or(0)
@@ -1467,12 +1461,7 @@ pub fn set_take_rating(project: &mut Project, track: TrackId, number: u32, ratin
     let Some(t) = project.track_mut(track) else {
         return;
     };
-    let clips = t
-        .clips
-        .iter_mut()
-        .chain(t.alternates.iter_mut().flat_map(|a| a.clips.iter_mut()))
-        .chain(t.takes.iter_mut().flat_map(|l| l.clips.iter_mut()));
-    for take in clips.filter_map(|c| c.take.as_mut()) {
+    for take in t.all_clips_mut().filter_map(|c| c.take.as_mut()) {
         if take.number == number {
             take.rating = rating.min(3);
         }
