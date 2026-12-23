@@ -571,7 +571,7 @@ impl MixerView {
                 && !monitor
                 && matches!(channel, Channel::Track(_))
                 && is_instrument(doc, &insert.effect);
-            response.context_menu(|ui| {
+            menus::slot_menu(&response, wide, true, |ui| {
                 if instrument && let Channel::Track(track) = channel {
                     if ui
                         .button(tr("Change instrument…"))

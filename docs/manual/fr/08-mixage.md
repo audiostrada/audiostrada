@@ -118,6 +118,14 @@ clic. Les chaînes parallèles séparent le signal en branches et les remélange
 - **VCA** : le clic droit de la piste choisit le VCA qui la pilote ; un **V** sous le fader le
   signale.
 
+**Un exemple** : une seule réverbe pour plusieurs pistes :
+
+1. Sélectionnez les pistes, puis cliquez sur un emplacement de send vide de l'une d'elles (dans
+   le mixer ancré, le bouton **Sends**, puis *+ Ajouter un send*).
+2. Choisissez *Nouveau bus d'effet* : un bus apparaît, alimenté par un send de chaque piste.
+3. Ajoutez Strada-Verb aux inserts du bus, son mix à 100 %.
+4. Dosez la réverbe de chaque piste avec le niveau de son send.
+
 ## Groupes
 
 Sélectionnez des pistes et appuyez sur [[Ctrl+G]]. Un groupe n'a rien à voir avec les bus : les

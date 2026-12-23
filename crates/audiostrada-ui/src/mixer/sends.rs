@@ -445,7 +445,9 @@ impl MixerView {
                     );
                 }
             }
-            slot.context_menu(|ui| {
+            #[cfg(test)]
+            tests::seen(format!("send {}", id.0), slot.rect);
+            menus::slot_menu(&slot, wide, true, |ui| {
                 if ui.button(tr("Settings…")).clicked() {
                     self.send_window = Some((id, target));
                     ui.close();
@@ -509,10 +511,11 @@ impl MixerView {
             } else {
                 empty_slot(ui, STRIP_WIDTH - 12.0, tr("Add a send"), k == 0)
             };
-            // Stays open when its checkbox is clicked.
-            egui::Popup::menu(&slot)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| self.add_send_menu(ui, doc, project, id));
+            #[cfg(test)]
+            tests::seen(format!("add send {}", id.0), slot.rect);
+            menus::slot_menu(&slot, wide, false, |ui| {
+                self.add_send_menu(ui, doc, project, id)
+            });
         }
     }
 
@@ -572,11 +575,12 @@ impl MixerView {
         let mut candidates = candidates;
         // The buses first, the tracks after.
         candidates.sort_by_key(|t| t.kind != TrackKind::Bus);
-        if ui
+        let new_bus = ui
             .button(tr("New effect bus"))
-            .on_hover_text(tr("A bus fed by these sends, for a reverb or a delay"))
-            .clicked()
-        {
+            .on_hover_text(tr("A bus fed by these sends, for a reverb or a delay"));
+        #[cfg(test)]
+        tests::seen("new effect bus".into(), new_bus.rect);
+        if new_bus.clicked() {
             let name = bus_name(project, &[]);
             let mut result = Ok(());
             let mut bus = TrackId(0);

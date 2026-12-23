@@ -3,6 +3,71 @@
 
 use super::*;
 
+/// Where the menu open over a list popover is kept: its slot, its position and the last pass that
+/// drew it (the slot may be gone since).
+type ListMenu = (egui::Id, egui::Pos2, u64);
+
+fn list_menu_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("mixer-list-menu").with(ctx.viewport_id())
+}
+
+pub(super) fn list_menu_open(ctx: &egui::Context) -> bool {
+    let (key, now) = (list_menu_key(ctx), ctx.cumulative_pass_nr());
+    ctx.data(|d| d.get_temp::<ListMenu>(key))
+        .is_some_and(|(_, _, pass)| pass + 1 >= now)
+}
+
+pub(super) fn forget_list_menu(ctx: &egui::Context) {
+    let key = list_menu_key(ctx);
+    ctx.data_mut(|d| d.remove::<ListMenu>(key));
+}
+
+/// A slot's menu, on a click or a right-click (`context`). egui keeps one popup open per window:
+/// `in_list`, that is the list popover itself, so the menu over it keeps its own state.
+pub(super) fn slot_menu(
+    response: &Response,
+    in_list: bool,
+    context: bool,
+    content: impl FnOnce(&mut Ui),
+) {
+    let popup = if context {
+        egui::Popup::context_menu(response)
+    } else {
+        // Stays open when its checkbox is clicked.
+        egui::Popup::menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    };
+    if !in_list {
+        popup.show(content);
+        return;
+    }
+    let ctx = &response.ctx;
+    let key = list_menu_key(ctx);
+    let mut at = ctx
+        .data(|d| d.get_temp::<ListMenu>(key))
+        .filter(|(slot, ..)| *slot == response.id)
+        .map(|(_, at, _)| at);
+    let was_open = at.is_some();
+    if context && response.secondary_clicked() || !context && !was_open && response.clicked() {
+        at = Some(ctx.pointer_hover_pos().unwrap_or(response.rect.center()));
+    } else if response.clicked() {
+        at = None;
+    }
+    let mut open = at.is_some();
+    let popup = match at {
+        Some(at) if context => popup.at_position(at),
+        _ => popup,
+    };
+    popup.open_bool(&mut open).show(content);
+    match at.filter(|_| open) {
+        Some(at) => {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(key, (response.id, at, pass)));
+        }
+        None if was_open => forget_list_menu(ctx),
+        None => {}
+    }
+}
+
 /// Track groups: create, rename, choose what they link, switch off or delete.
 pub(super) fn groups_menu(ui: &mut Ui, doc: &mut Document) {
     ui.set_min_width(760.0);

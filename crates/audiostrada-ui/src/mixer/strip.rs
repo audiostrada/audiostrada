@@ -1389,8 +1389,19 @@ impl MixerView {
         let response = ui.add(button);
         ui.spacing_mut().button_padding = padding;
         let response = response.on_hover_text(hint);
+        #[cfg(test)]
+        tests::seen(format!("list {list:?} {channel:?}"), response.rect);
+        if response.clicked() {
+            menus::forget_list_menu(ui.ctx());
+        }
+        // A click in a slot's menu, over the list, leaves the list open.
+        let behavior = if menus::list_menu_open(ui.ctx()) {
+            egui::PopupCloseBehavior::IgnoreClicks
+        } else {
+            egui::PopupCloseBehavior::CloseOnClickOutside
+        };
         let popover = egui::Popup::from_toggle_button_response(&response)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .close_behavior(behavior)
             .width(if list == List::Sends { 300.0 } else { 280.0 });
         let open = popover.is_open();
         if open {

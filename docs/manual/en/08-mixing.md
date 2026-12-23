@@ -114,6 +114,14 @@ chains split the signal into branches of their own and mix them back.
 - **VCA**: the track's right-click menu chooses the VCA that controls it; a **V** under the fader
   shows it.
 
+**An example**: one reverb for several tracks:
+
+1. Select the tracks, then click an empty send slot of one of them (in the docked mixer,
+   the **Sends** button, then *+ Add a send*).
+2. Choose *New effect bus*: a bus appears, fed by a send from each track.
+3. Add Strada-Verb to the bus's inserts, its mix at 100 %.
+4. Set how much reverb each track gets with the level of its send.
+
 ## Groups
 
 Select tracks and press [[Ctrl+G]]. A group has nothing to do with buses: the tracks of a bus

@@ -704,3 +704,54 @@ fn tracks_drag_to_a_new_place() {
     );
     assert_eq!(names(), ["C", "A", "B"]);
 }
+
+#[test]
+fn a_send_is_added_and_its_menu_opens_from_the_list_of_a_docked_strip() {
+    let doc = Rc::new(RefCell::new(Document::new(AppDirs::default())));
+    let mut id = super::TrackId(0);
+    doc.borrow_mut()
+        .history_mut()
+        .edit("Setup", |p| id = p.add_track("A"));
+    let mut view = MixerView::new(Rc::clone(&doc));
+    view.detached = false;
+    let ctx = egui::Context::default();
+    // Too low a panel for the slots: the lists are behind buttons.
+    let frame = |ctx: &egui::Context, view: &mut MixerView, events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 480.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| view.show(ui))
+            .drop_without_applying_deltas();
+    };
+    frame(&ctx, &mut view, vec![]);
+    frame(&ctx, &mut view, vec![]);
+    let click = |view: &mut MixerView, at: Pos2, button: PointerButton| {
+        let event = |pressed| Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, view, vec![Event::PointerMoved(at)]);
+        frame(&ctx, view, vec![event(true)]);
+        frame(&ctx, view, vec![event(false)]);
+        frame(&ctx, view, vec![]);
+        frame(&ctx, view, vec![]);
+    };
+    let list = rect(&format!("list Sends {:?}", Channel::Track(id)));
+    click(&mut view, list.center(), PointerButton::Primary);
+    let add = rect(&format!("add send {}", id.0));
+    click(&mut view, add.center(), PointerButton::Primary);
+    assert!(super::menus::list_menu_open(&ctx));
+    assert!(egui::Popup::is_any_open(&ctx), "the list stays under it");
+    let bus = rect("new effect bus");
+    click(&mut view, bus.center(), PointerButton::Primary);
+    assert_eq!(doc.borrow().project().track(id).unwrap().sends.len(), 1);
+    assert!(!super::menus::list_menu_open(&ctx));
+    let send = rect(&format!("send {}", id.0));
+    click(&mut view, send.center(), PointerButton::Secondary);
+    assert!(super::menus::list_menu_open(&ctx));
+    assert!(egui::Popup::is_any_open(&ctx));
+}
