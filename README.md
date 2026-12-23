@@ -103,10 +103,15 @@ license, the sound drops out briefly every 10 minutes after the first 20. A lice
 dropouts, brings a year of updates, renewed automatically each year, and funds the development;
 every version you receive stays yours.
 
-**From source.** The same software with no limit at all. On Debian or Ubuntu:
+**From source.** The same software with no limit at all. On Debian or Ubuntu, with
+Rust from [rustup](https://rustup.rs) (the distribution's own is too old):
 
 ```sh
-sudo apt install build-essential libpipewire-0.3-dev libspa-0.2-dev libclang-dev libasound2-dev libjack-jackd2-dev
+sudo apt install curl git build-essential libpipewire-0.3-dev libspa-0.2-dev libclang-dev libasound2-dev libjack-jackd2-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+git clone https://github.com/audiostrada/audiostrada.git
+cd audiostrada
 cargo run --release -p audiostrada-app
 ```
 
