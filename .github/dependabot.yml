@@ -9,6 +9,9 @@ updates:
     open-pull-requests-limit: 3
     labels: ["dependencies"]
     groups:
+      # They only build together, on the same egui.
+      egui:
+        patterns: ["egui", "egui_*", "eframe"]
       minor-and-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
