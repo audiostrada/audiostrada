@@ -296,6 +296,13 @@ impl AudioStradaApp {
                     item(ui, &mut chosen, Action::MetronomeSettings, None, true);
                 });
                 item(ui, &mut chosen, Action::FollowSync, None, true);
+                item(
+                    ui,
+                    &mut chosen,
+                    Action::ToggleLink,
+                    None,
+                    crate::link::AVAILABLE,
+                );
                 ui.menu_button(tr("Reference track"), |ui| {
                     item(ui, &mut chosen, Action::ListenToReference, None, true);
                     item(ui, &mut chosen, Action::ReferenceTrack, None, true);

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use audiostrada_io::{AudioBuffers, AudioCallback, CallbackTime};
 use audiostrada_midi::sync::{SyncFeed, SyncTap};
@@ -41,6 +41,8 @@ enum Command {
     Tap(Option<Box<TapWriter>>),
     Automation(Box<AutomationSet>),
     Chase(Option<Chase>),
+    /// Ready to play, silent until a chase tells when.
+    Hold,
 }
 
 /// Where another device leading the transport is, in engine samples, at an instant.
@@ -50,6 +52,26 @@ pub struct Chase {
     pub at: Instant,
     /// Changes when the leader starts or jumps.
     pub start: u64,
+    /// Playing with others rather than behind a leader: the song keeps its loop.
+    pub launch: Option<Launch>,
+}
+
+/// How a chase starts when its place is still before the song's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Launch {
+    /// Silent until this place, in engine samples.
+    pub from: f64,
+    /// Length of a bar in engine samples, for the metronome to count meanwhile.
+    pub click: Option<f64>,
+}
+
+/// Playback asked for while its start is left to others: see [`Engine::set_held`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// Where it starts, in engine samples.
+    pub position: u64,
+    /// Frames of count-in.
+    pub count_in: u64,
 }
 
 /// Off the leader's place by less, in seconds, playback goes on as it is.
@@ -95,6 +117,10 @@ pub struct Engine {
     shared: Arc<EngineShared>,
     tempo: Arc<TempoMap>,
     transport: Transport,
+    /// Playback waits for a chase to start it.
+    holds: bool,
+    held: Option<Held>,
+    located: Option<(u64, Instant)>,
     sample_rate: u32,
     max_frames: usize,
     config: EngineConfig,
@@ -120,6 +146,9 @@ impl Engine {
             shared: Arc::new(EngineShared::default()),
             tempo: Arc::new(TempoMap::default()),
             transport: Transport::default(),
+            holds: false,
+            held: None,
+            located: None,
             sample_rate: 48_000,
             max_frames: 1024,
             config,
@@ -231,24 +260,64 @@ impl Engine {
 
     pub fn play(&mut self) {
         self.transport.playing = true;
-        self.send(Command::Play);
+        if !self.hold(0) {
+            self.send(Command::Play);
+        }
+    }
+
+    /// With `on`, playback asked for waits, silent, for a chase to start it: see
+    /// [`Self::take_held`].
+    pub fn set_held(&mut self, on: bool) {
+        self.holds = on;
+        if !on {
+            self.held = None;
+        }
+    }
+
+    /// Playback just asked for, once.
+    pub fn take_held(&mut self) -> Option<Held> {
+        self.held.take()
+    }
+
+    fn hold(&mut self, count_in: u64) -> bool {
+        if !self.holds || self.commands.is_none() {
+            return false;
+        }
+        // The audio thread may not have moved there yet.
+        let located = self
+            .located
+            .filter(|l| l.1.elapsed() < Duration::from_millis(100));
+        self.held = Some(Held {
+            position: located.map_or_else(|| self.position(), |l| l.0),
+            count_in,
+        });
+        self.send(Command::Hold);
+        true
     }
 
     /// Plays once the metronome has counted `frames` in, the position held meanwhile.
     pub fn play_after_count_in(&mut self, frames: u64) {
         self.transport.playing = true;
-        self.send(Command::CountIn(frames));
+        if !self.hold(frames) {
+            self.send(Command::CountIn(frames));
+        }
     }
 
     pub fn stop(&mut self) {
         self.transport.playing = false;
+        self.held = None;
         self.send(Command::Stop);
     }
 
     /// Moves the transport; the effects keep ringing, as when stopping (see [`Self::flush`]).
     pub fn locate(&mut self, position: u64) {
         self.transport.position = position;
+        self.located = Some((position, Instant::now()));
         self.send(Command::Locate(position));
+        // Playing on from there waits for the others again.
+        if self.playing() && self.transport.playing {
+            self.hold(0);
+        }
     }
 
     /// Silences what the effects still hold: reverb and delay tails, frozen loops, voices.
@@ -435,6 +504,7 @@ impl Engine {
             sync: Some(sync),
             now: None,
             chase: None,
+            quiet: false,
             chased: None,
             astray: 0,
             declick: Declick::new(sample_rate),
@@ -515,6 +585,8 @@ pub struct EngineProcessor {
     /// When the device asked for the block being played.
     now: Option<Instant>,
     chase: Option<Chase>,
+    /// The count under way is a wait, without clicks.
+    quiet: bool,
     /// The start already obeyed.
     chased: Option<u64>,
     /// Frames spent away from the leader's place.
@@ -584,9 +656,15 @@ impl EngineProcessor {
                     self.take_schedule(schedule);
                 }
                 Command::Play => self.transport.playing = true,
+                Command::Hold => {
+                    self.transport.playing = true;
+                    self.transport.count = Some((u64::MAX, u64::MAX));
+                    self.quiet = true;
+                }
                 Command::CountIn(frames) => {
                     self.transport.playing = true;
                     self.transport.count = (frames > 0).then_some((frames, frames));
+                    self.quiet = false;
                 }
                 Command::Stop => {
                     self.transport.playing = false;
@@ -613,7 +691,12 @@ impl EngineProcessor {
                         self.discard(Garbage::Capture(old));
                     }
                 }
-                Command::Chase(chase) => self.chase = chase,
+                Command::Chase(chase) => {
+                    self.chase = chase;
+                    if chase.is_none() && self.quiet {
+                        self.transport.count = None;
+                    }
+                }
                 Command::Tap(tap) => {
                     if let Some(old) = std::mem::replace(&mut self.tap, tap) {
                         self.discard(Garbage::Tap(old));
@@ -634,13 +717,36 @@ impl EngineProcessor {
         } else {
             -(chase.at - now).as_secs_f64()
         };
-        let place = (chase.position + since * rate + f64::from(latency)).max(0.0);
+        let mut place = chase.position + since * rate + f64::from(latency);
+        if chase.launch.is_some()
+            && let Some((start, end)) = self.transport.looping
+        {
+            let (start, end) = (start as f64, end as f64);
+            if chase.position < end && start < end && place >= end {
+                place = start + (place - start) % (end - start);
+            }
+        }
         if self.chased != Some(chase.start) {
             self.chased = Some(chase.start);
             self.transport.playing = true;
             self.transport.count = None;
+            if let Some(launch) = chase.launch
+                && place < launch.from
+            {
+                let left = (launch.from - place).round().max(1.0) as u64;
+                // The bars counted end where playing starts.
+                let total = launch.click.map_or(left, |bar| {
+                    let bar = bar.max(1.0);
+                    ((left as f64 / bar).ceil() * bar).round().max(left as f64) as u64
+                });
+                self.transport.count = Some((left, total));
+                self.quiet = launch.click.is_none();
+                place = launch.from;
+            }
+        } else if self.transport.count.is_some() {
+            return;
         } else if !self.transport.playing
-            || (place - self.transport.position as f64).abs() < CLOSE * rate
+            || (place.max(0.0) - self.transport.position as f64).abs() < CLOSE * rate
         {
             self.astray = 0;
             return;
@@ -654,7 +760,7 @@ impl EngineProcessor {
             }
         }
         self.astray = 0;
-        self.transport.position = place as u64;
+        self.transport.position = place.max(0.0) as u64;
     }
 
     /// Processes one block; usable directly for offline rendering.
@@ -676,7 +782,8 @@ impl EngineProcessor {
         };
         // The leader has the loops, if any.
         let looping = self.transport.looping;
-        if self.chase.is_some() {
+        let quiet = self.quiet;
+        if self.chase.is_some_and(|c| c.launch.is_none()) {
             self.transport.looping = None;
         }
         let heard_loop = self.transport.looping;
@@ -739,7 +846,7 @@ impl EngineProcessor {
                     beat,
                     bpm,
                     bar,
-                    counting: segment.counted.is_some(),
+                    counting: segment.counted.is_some() && !quiet,
                 };
                 pool.run(
                     schedule,
@@ -847,6 +954,7 @@ mod tests {
                         position: seconds * f64::from(RATE),
                         at: line.at,
                         start: line.start,
+                        launch: None,
                     }));
                 } else if following {
                     second.chase(None);
@@ -904,6 +1012,7 @@ mod tests {
                 position: 0.0,
                 at,
                 start,
+                launch: None,
             }));
             processor.now = Some(at);
             processor.render(&mut storage.buffers(BLOCK));
@@ -914,5 +1023,79 @@ mod tests {
         assert!(!block(&mut engine, 1));
         assert!(!block(&mut engine, 1));
         assert!(block(&mut engine, 2), "its next start is obeyed");
+    }
+
+    /// Plays with others from `position`, `wait` frames later; the transport after each of
+    /// `blocks` blocks of 256 frames.
+    fn launched(
+        engine: &mut Engine,
+        wait: f64,
+        click: Option<f64>,
+        blocks: usize,
+    ) -> Vec<Transport> {
+        let mut processor = engine.processor(RATE, BLOCK);
+        let mut storage = ChannelBuffers::new(0, 2, BLOCK);
+        engine.set_held(true);
+        engine.locate(4_800);
+        engine.play();
+        let held = engine.take_held().expect("asked to play");
+        assert_eq!((held.position, engine.take_held()), (4_800, None));
+        let at = Instant::now();
+        let mut heard = Vec::new();
+        for i in 0..blocks {
+            if i == 4 {
+                engine.chase(Some(Chase {
+                    position: 4_800.0 - wait - BLOCK as f64,
+                    at: at + Duration::from_secs_f64((4 * BLOCK) as f64 / f64::from(RATE)),
+                    start: 1,
+                    launch: Some(Launch {
+                        from: 4_800.0,
+                        click,
+                    }),
+                }));
+            }
+            processor.now =
+                Some(at + Duration::from_secs_f64((i * BLOCK) as f64 / f64::from(RATE)));
+            processor.render(&mut storage.buffers(BLOCK));
+            heard.push(processor.transport);
+        }
+        heard
+    }
+
+    #[test]
+    fn playing_with_others_starts_on_the_beat_to_the_sample() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let heard = launched(&mut engine, 1_000.0, Some(700.0), 40);
+        assert!(heard[..4].iter().all(|t| t.position == 4_800 && t.playing));
+        // Counted by whole bars that end at the start.
+        let (left, total) = heard[4].count.unwrap();
+        assert!((left as i64 + BLOCK as i64 - 1_000).abs() <= 1 && total == 1_400);
+        let after = (40 - 4) * BLOCK as i64 - 1_000;
+        assert!((heard[39].position as i64 - 4_800 - after).abs() <= 1);
+    }
+
+    #[test]
+    fn playing_with_others_keeps_the_loop() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        engine.set_loop(Some((4_800, 9_600)));
+        let heard = launched(&mut engine, 0.0, None, 200);
+        assert!(heard.iter().all(|t| (4_800..9_600).contains(&t.position)));
+        let played = (200 - 4) * BLOCK as i64;
+        let place = 4_800 + played % 4_800;
+        assert!((heard[199].position as i64 - place).abs() <= 1);
+    }
+
+    #[test]
+    fn a_wait_let_go_plays_at_once() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let mut processor = engine.processor(RATE, BLOCK);
+        let mut storage = ChannelBuffers::new(0, 2, BLOCK);
+        engine.set_held(true);
+        engine.play();
+        processor.render(&mut storage.buffers(BLOCK));
+        assert_eq!(processor.transport.position, 0);
+        engine.chase(None);
+        processor.render(&mut storage.buffers(BLOCK));
+        assert_eq!(processor.transport.position, BLOCK as u64);
     }
 }

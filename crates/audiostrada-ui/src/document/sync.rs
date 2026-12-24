@@ -76,6 +76,7 @@ impl Document {
             position,
             at: line.at,
             start: line.start,
+            launch: None,
         }));
     }
 
@@ -95,18 +96,30 @@ impl Document {
     }
 
     fn take_tempo(&mut self, bpm: f64, off: f64) {
-        let tempo = &self.project().tempo;
         let bpm = rounded(bpm);
-        if tempo.tempos().len() > 1
-            || (tempo.tempos()[0].bpm - bpm).abs() < off
-            || !(20.0..=400.0).contains(&bpm)
-            || self.recording().is_some()
+        if (self.project().tempo.tempos()[0].bpm - bpm).abs() >= off {
+            self.set_shared_tempo(bpm);
+        }
+    }
+
+    /// The tempo of a Link session, kept exact to stay in time; whether the project took it.
+    #[cfg(feature = "link")]
+    pub fn take_shared_tempo(&mut self, bpm: f64) -> bool {
+        let hundredths = (bpm * 100.0).round() / 100.0;
+        let near = (bpm - hundredths).abs() < 0.0005;
+        self.set_shared_tempo(if near { hundredths } else { bpm })
+    }
+
+    fn set_shared_tempo(&mut self, bpm: f64) -> bool {
+        let tempo = &self.project().tempo;
+        if tempo.tempos().len() > 1 || !(20.0..=400.0).contains(&bpm) || self.recording().is_some()
         {
-            return;
+            return false;
         }
         let first = tempo.signatures()[0];
         let tempo = tempo.with_start(bpm, first.numerator, first.denominator);
         self.history
             .modify_unrecorded(|p| edit::set_tempo(p, tempo));
+        true
     }
 }

@@ -117,9 +117,11 @@ impl AudioStradaApp {
                     self.doc.borrow_mut().notify(text.to_owned());
                 } else {
                     sync.following = !sync.following;
+                    self.prefs.link.on &= !self.prefs.sync.following;
                     self.ui_changed();
                 }
             }
+            Action::ToggleLink => self.toggle_link(),
             Action::MetronomeSettings => crate::metronome_window::open(ctx),
             Action::ListenToReference => reference_window::toggle(ctx, &mut self.doc.borrow_mut()),
             Action::LowLatency => {

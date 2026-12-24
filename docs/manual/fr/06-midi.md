@@ -149,6 +149,27 @@ son survol dit ce que fait l'appareil.
 - La boucle de la timeline est laissée de côté pendant le suivi : l'appareil a la sienne.
 - Un arrêt à la main tient jusqu'au prochain départ de l'appareil.
 
+## Ableton Link
+
+Avec Link, les logiciels et appareils d'un même réseau jouent calés sans meneur ni câble.
+*Transport › Ableton Link* les rejoint, tout comme *Préférences › MIDI*. Le bouton **LINK** reste
+ensuite dans le transport, avec le nombre d'autres trouvés.
+
+- **Tempo** : changé dans l'un, il change partout. Un projet avec des changements de tempo donne
+  les siens aux autres en jouant ; si l'un d'eux choisit un autre tempo, le projet continue seul
+  jusqu'à ce qu'ils soient de nouveau d'accord.
+- **Temps** : avec d'autres, la lecture attend en silence l'endroit de la mesure où ils sont.
+  Seul, elle démarre tout de suite. À l'enregistrement avec un décompte, le métronome compte
+  jusque-là.
+- **Les départs et les arrêts** sont partagés avec ceux qui partagent les leurs. Décochez
+  *Partager les départs et les arrêts* pour garder les vôtres.
+- La boucle de la timeline reste la vôtre ; bouclez des mesures entières pour rester sur la
+  mesure des autres.
+
+Link et le suivi d'un appareil MIDI s'excluent. L'horloge peut toujours être envoyée aux appareils
+MIDI. Si personne n'est trouvé, vérifiez que le pare-feu laisse AudioStrada utiliser le réseau
+local.
+
 ## Contrôleurs et apprentissage MIDI
 
 Les boutons d'un clavier tournent ceux du synthé intégré des pistes armées, par les contrôleurs

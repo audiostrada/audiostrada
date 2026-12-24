@@ -138,6 +138,24 @@ following; hovering it tells what the device is doing.
 - The loop of the timeline is left aside while following: the device has its own.
 - Stopping by hand holds until the device starts again.
 
+## Ableton Link
+
+With Link, programs and devices on the same network play in time without a leader or a cable.
+*Transport › Ableton Link* joins them, and so does *Preferences › MIDI*. The **LINK** button then
+stays in the transport, with the number of others found.
+
+- **Tempo**: changing it in one changes it everywhere. A project with tempo changes gives its
+  own to the others as it plays; when one of them sets another tempo, the project goes on alone
+  until they agree again.
+- **Beat**: with others, playback waits, silent, for the place of the bar where they are. Alone,
+  it starts at once. When recording with a count-in, the metronome counts until then.
+- **Starts and stops** are shared with those that share theirs. Untick *Share starts and stops*
+  to keep yours to yourself.
+- The loop of the timeline stays yours; loop whole bars to stay on the bar of the others.
+
+Link and following a MIDI device exclude each other. The clock can still be sent to MIDI devices.
+If nobody is found, check that the firewall lets AudioStrada use the local network.
+
 ## Controllers and MIDI learn
 
 A keyboard's knobs turn the built-in synth of the armed tracks with the standard controllers:

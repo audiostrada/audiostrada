@@ -8,6 +8,11 @@ license.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+default = ["link"]
+# Ableton Link, a C++ library: left out to check another system without its toolchain.
+link = ["dep:rusty_link"]
+
 [dependencies]
 dirs.workspace = true
 eframe.workspace = true
@@ -36,6 +41,7 @@ audiostrada-midi.workspace = true
 audiostrada-plugins.workspace = true
 audiostrada-rt.workspace = true
 tracing.workspace = true
+rusty_link = { workspace = true, optional = true }
 
 [dev-dependencies]
 audiostrada-test-plugin = { path = "../audiostrada-test-plugin" }

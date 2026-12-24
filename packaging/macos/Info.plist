@@ -26,6 +26,8 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>AudioStrada records audio from your inputs.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>AudioStrada plays in time with other Ableton Link programs and devices on your network.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
