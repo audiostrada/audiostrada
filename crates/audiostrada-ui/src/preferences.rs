@@ -784,12 +784,8 @@ impl PreferencesWindow {
             }
         });
         if prefs.surface != before {
-            // The two ports of a device usually share a name.
-            let surface = &mut prefs.surface;
-            if surface.input != before.input && !surface.takes(&surface.output) {
-                surface.output = audiostrada_midi::devices::find_port(outputs, &surface.input)
-                    .cloned()
-                    .unwrap_or_default();
+            if prefs.surface.input != before.input {
+                prefs.surface.pair_output(&before.input, outputs);
             }
             outcome.ui_changed = true;
             outcome.surface_changed = true;
@@ -975,7 +971,7 @@ pub(crate) fn midi_inputs(
             }
             let mut enabled = !prefs.midi_disabled.contains(name);
             ui.horizontal(|ui| {
-                if prefs.surface.takes(name) {
+                if prefs.surface.input_among(&names) == Some(name) {
                     ui.add_enabled(false, egui::Checkbox::new(&mut false, name));
                     let weak = theme::current(ui).weak;
                     ui.label(RichText::new(tr("control surface")).small().color(weak));

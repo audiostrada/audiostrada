@@ -179,6 +179,13 @@ pub fn meter_on(device: u8, strip: usize) -> Vec<u8> {
     message
 }
 
+/// Has the display draw the meters upright beside the names, not over its second line.
+pub fn upright_meters(device: u8) -> Vec<u8> {
+    let mut message = HEADER.to_vec();
+    message.extend([device, 0x21, 0x01, 0xF7]);
+    message
+}
+
 /// The level of a strip, 0 to [`METER_MAX`].
 pub fn meter(strip: usize, step: u8) -> Vec<u8> {
     vec![0xD0, (strip as u8) << 4 | step.min(METER_MAX)]
@@ -284,6 +291,8 @@ mod tests {
 
     #[test]
     fn meters_and_digits_have_their_own_place() {
+        let upright = [0xF0, 0, 0, 0x66, 0x14, 0x21, 1, 0xF7];
+        assert_eq!(upright_meters(0x14), upright);
         assert_eq!(meter(2, 5), [0xD0, 0x25]);
         assert_eq!(meter(7, 200), [0xD0, 0x7C]);
         assert_eq!(overload(1, true), [0xD0, 0x1E]);

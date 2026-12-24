@@ -673,9 +673,10 @@ impl AudioStradaApp {
         let doc = self.doc.borrow();
         let shared = std::sync::Arc::clone(doc.player().engine().shared());
         let disabled = self.prefs.midi_disabled.clone();
-        let surface = self.prefs.surface.clone();
+        let names = audiostrada_midi::devices::input_names();
+        let surface = self.prefs.surface.input_among(&names).cloned();
         let (inputs, errors) = audiostrada_midi::devices::MidiInputs::open(
-            move |name| !surface.takes(name) && !disabled.iter().any(|d| d == name),
+            move |name| surface.as_deref() != Some(name) && !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
         );
@@ -702,12 +703,15 @@ impl AudioStradaApp {
 
     /// Opens the control surface when its ports appear or change, and follows it.
     fn poll_surface(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.surface_changed) {
+        if std::mem::take(&mut self.surface_changed) | self.surface.lost() {
+            self.surface.let_go(&mut self.doc.borrow_mut());
             self.surface.close();
             let (_, inputs, outputs) = &self.midi_ports;
             let error = self.prefs.surface.among(inputs, outputs).and_then(|ports| {
                 let ctx = ctx.clone();
-                let opened = self.surface.open(ports, move || ctx.request_repaint());
+                // From the port's thread, the viewport is not the one of any window.
+                let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
+                let opened = self.surface.open(ports, wake);
                 opened.err()
             });
             if let Some(e) = &error {
@@ -2561,6 +2565,7 @@ impl eframe::App for AudioStradaApp {
         drop(doc);
         if outcome.surface_changed {
             // Closed first: on Windows, a port opens only once.
+            self.surface.let_go(&mut self.doc.borrow_mut());
             self.surface.close();
             self.surface_changed = true;
         }

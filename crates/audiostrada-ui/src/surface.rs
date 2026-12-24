@@ -42,8 +42,11 @@ const METER_STEPS: [f32; METER_MAX as usize] = [
     -2.0,
     0.0,
 ];
+/// A unit silent for this long is asked whether it is there, then given this long to answer.
+const ASK_EVERY: Duration = Duration::from_secs(5);
+const ANSWER: Duration = Duration::from_secs(2);
 /// Steps of the jog wheel in a beat, with Shift.
-const JOG_FINE: f64 = 4.0;
+const JOG_FINE: u32 = 4;
 /// Smallest move worth sending to a motor.
 const FADER_STEP: u16 = 8;
 const PAN_STEP: f32 = 0.02;
@@ -111,6 +114,16 @@ pub struct Surface {
     in_time: bool,
     /// Rewind (-1) or forward (1) held, and when it moves next.
     seek: Option<(i32, Instant)>,
+    /// Steps of the jog wheel not followed yet.
+    jog: i32,
+    /// Where the transport was sent, and where it was then: it goes there at the next block.
+    sent: Option<(u64, u64)>,
+    /// When the unit was last heard, once it has answered a query.
+    heard: Option<Instant>,
+    /// Asked whether it is still there, since when.
+    asked: Option<Instant>,
+    /// Playback was on at the last frame.
+    playing: bool,
     shown: Shown,
 }
 
@@ -126,6 +139,11 @@ impl Default for Surface {
             shift: false,
             in_time: false,
             seek: None,
+            jog: 0,
+            sent: None,
+            heard: None,
+            asked: None,
+            playing: false,
             shown: Shown::default(),
         }
     }
@@ -197,13 +215,15 @@ fn set_level(doc: &mut Document, channel: Channel, db: f32) {
         Channel::Track(id) => {
             let name = doc.project().track(id).map_or("", |t| &t.name);
             let label = trf!("Gain {name}", name = name);
-            doc.history_mut().edit_merged(&label, GESTURE, |p| {
+            let key = doc.gesture_key(GESTURE);
+            doc.history_mut().edit_merged(&label, key, |p| {
                 groups::set_gain_with(p, id, db, &[]);
             });
         }
         _ => {
+            let key = doc.gesture_key(GESTURE);
             doc.history_mut()
-                .edit_merged(tr("Master gain"), GESTURE, |p| p.master.gain_db = db);
+                .edit_merged(tr("Master gain"), key, |p| p.master.gain_db = db);
         }
     }
 }
@@ -214,18 +234,16 @@ fn set_pan(doc: &mut Document, id: TrackId, pan: f32) {
     }
     let name = doc.project().track(id).map_or("", |t| &t.name);
     let label = trf!("Pan {name}", name = name);
+    let key = doc.gesture_key(GESTURE);
     doc.history_mut()
-        .edit_merged(&label, GESTURE, |p| groups::set_pan(p, id, pan));
+        .edit_merged(&label, key, |p| groups::set_pan(p, id, pan));
 }
 
-/// The start of the next bar, or of this one, then of the one before.
-fn seek(doc: &mut Document, direction: i32) {
-    if doc.recording().is_some() {
-        return;
-    }
+/// The start of the bar after `position`, or of this one, then of the one before.
+fn sought(doc: &Document, position: u64, direction: i32) -> u64 {
     let project = doc.project();
     let (tempo, rate) = (&project.tempo, project.sample_rate);
-    let beat = tempo.sample_to_beat(doc.player().position(), rate);
+    let beat = tempo.sample_to_beat(position, rate);
     // Playing, the start of the bar has already gone by when the button comes again.
     let margin = if doc.player().engine().playing() {
         1.0
@@ -242,27 +260,50 @@ fn seek(doc: &mut Document, direction: i32) {
         beat: 1,
         tick: 0,
     });
-    let to = tempo.beat_to_sample(to, rate);
-    doc.player_mut().locate(to);
+    tempo.beat_to_sample(to, rate)
 }
 
-/// Moves by `steps` beats, or finer parts of a beat, from one to the next.
-fn jog(doc: &mut Document, steps: i32, fine: bool) {
-    if doc.recording().is_some() {
-        return;
-    }
+/// `steps` beats of the bars, or finer parts of a beat, from `position`, from one to the next.
+fn jogged(doc: &Document, position: u64, steps: i32, fine: bool) -> u64 {
     let project = doc.project();
     let (tempo, rate) = (&project.tempo, project.sample_rate);
-    let parts = if fine { JOG_FINE } else { 1.0 };
-    let at = tempo.sample_to_beat(doc.player().position(), rate) * parts;
-    let from = if steps > 0 {
-        (at + 0.01).floor()
-    } else {
-        (at - 0.01).ceil()
+    let bar_start = |bar| {
+        tempo.bbt_to_beat(audiostrada_core::tempo::BarBeatTick {
+            bar,
+            beat: 1,
+            tick: 0,
+        })
     };
-    let to = (from + f64::from(steps)).max(0.0) / parts;
-    let to = tempo.beat_to_sample(to, rate);
-    doc.player_mut().locate(to);
+    // The bar, the steps gone by in it, how many it has, and how long each is.
+    let grid = |bar: u32| {
+        let start = bar_start(bar);
+        let signature = tempo.signature_at_beat(start + 0.001);
+        let count = signature.numerator * if fine { JOG_FINE } else { 1 };
+        (
+            start,
+            i64::from(count),
+            signature.beats_per_bar() / f64::from(count),
+        )
+    };
+    let at = tempo.sample_to_beat(position, rate);
+    let mut bar = tempo.beat_to_bbt(at).bar;
+    let (start, _, unit) = grid(bar);
+    let within = (at - start) / unit;
+    let mut step = if steps > 0 {
+        (within + 0.01).floor() as i64
+    } else {
+        (within - 0.01).ceil() as i64
+    } + i64::from(steps);
+    while step >= grid(bar).1 {
+        step -= grid(bar).1;
+        bar += 1;
+    }
+    while step < 0 && bar > 1 {
+        bar -= 1;
+        step += grid(bar).1;
+    }
+    let (start, _, unit) = grid(bar);
+    tempo.beat_to_sample((start + step.max(0) as f64 * unit).max(0.0), rate)
 }
 
 /// The step of a meter at this level.
@@ -304,6 +345,7 @@ impl Surface {
     ) -> Result<(), String> {
         self.close();
         self.port = Some(ControlPort::open(input, output, wake)?);
+        (self.heard, self.asked) = (None, None);
         self.out.push(mackie::query(self.device));
         Ok(())
     }
@@ -337,6 +379,8 @@ impl Surface {
         self.shown = Shown::default();
         self.shift = false;
         self.seek = None;
+        (self.jog, self.sent) = (0, None);
+        (self.heard, self.asked) = (None, None);
         self.device = mackie::DEFAULT_DEVICE;
     }
 
@@ -360,11 +404,15 @@ impl Surface {
         }
         let now = Instant::now();
         while let Some(message) = self.port.as_ref().and_then(ControlPort::receive) {
+            if self.heard.is_some() {
+                self.heard = Some(now);
+            }
             if let Some(input) = mackie::decode(&message) {
                 actions.extend(self.handle(doc, input, now));
             }
         }
         self.advance(doc, now);
+        self.ask(now);
         self.show(doc);
         doc.update_levels();
         self.show_meters(doc, now);
@@ -379,7 +427,73 @@ impl Surface {
     /// When the surface needs another frame without a message from it.
     pub fn next(&self) -> Option<Instant> {
         let holds = self.holds.iter().filter_map(|h| h.until);
-        holds.chain(self.seek.map(|s| s.1)).min()
+        let ask = match (self.asked, self.heard) {
+            (Some(asked), _) => Some(asked + ANSWER),
+            (None, heard) => heard.map(|h| h + ASK_EVERY),
+        };
+        holds.chain(self.seek.map(|s| s.1)).chain(ask).min()
+    }
+
+    /// Asks a unit silent for a while whether it is there: plugged in again quickly under the
+    /// same name, nothing else tells that its ports are dead. Only one that answers queries.
+    fn ask(&mut self, now: Instant) {
+        // Heard meanwhile, it is there even without an answer.
+        if self
+            .asked
+            .is_some_and(|a| now >= a + ANSWER && self.heard.is_some_and(|h| h >= a))
+        {
+            self.asked = None;
+        }
+        if self.asked.is_none() && self.heard.is_some_and(|h| now >= h + ASK_EVERY) {
+            self.asked = Some(now);
+            self.out.push(mackie::query(self.device));
+        }
+    }
+
+    /// The unit stopped answering: its ports are to be opened again.
+    pub fn lost(&self) -> bool {
+        self.lost_at(Instant::now())
+    }
+
+    fn lost_at(&self, now: Instant) -> bool {
+        (self.asked.zip(self.heard)).is_some_and(|(a, h)| h < a && now >= a + ANSWER)
+    }
+
+    /// Where the transport is, or was sent and is about to be.
+    fn position(&self, doc: &Document) -> u64 {
+        let now = doc.player().position();
+        match self.sent {
+            Some((from, to)) if from == now => to,
+            _ => now,
+        }
+    }
+
+    fn locate(&mut self, doc: &mut Document, to: u64) {
+        let from = doc.player().position();
+        doc.player_mut().locate(to);
+        self.sent = Some((from, to));
+    }
+
+    fn seek(&mut self, doc: &mut Document, direction: i32) {
+        if doc.recording().is_none() {
+            let to = sought(doc, self.position(doc), direction);
+            self.locate(doc, to);
+        }
+    }
+
+    /// Follows the wheel, the steps received together at once.
+    fn turn(&mut self, doc: &mut Document) {
+        let steps = std::mem::take(&mut self.jog);
+        if steps != 0 && doc.recording().is_none() {
+            let to = jogged(doc, self.position(doc), steps, self.shift);
+            self.locate(doc, to);
+        }
+    }
+
+    /// Another bank: an encoder, never felt let go, is on its new track at once.
+    fn bank(&mut self, doc: &mut Document, first: usize) {
+        self.release(doc, |h| matches!(h.control, Control::Encoder(_)));
+        self.first = first;
     }
 
     /// Lets go of every control, before the project changes.
@@ -463,9 +577,20 @@ impl Surface {
                 let turned = now + steps as f32 * PAN_STEP;
                 set_pan(doc, id, turned.clamp(-1.0, 1.0));
             }
-            Input::Jog { steps } => jog(doc, steps, self.shift),
-            Input::Button { button, down } => return self.press(doc, button, down, now),
+            Input::Jog { steps } => self.jog += steps,
+            Input::Button { button, down } => {
+                self.turn(doc);
+                return self.press(doc, button, down, now);
+            }
             Input::Ready { device } => {
+                self.heard = Some(now);
+                // The answer to `ask`: nothing changed.
+                if self.asked.take().is_some() && self.device == device {
+                    return None;
+                }
+                // Switched on: whatever was in hand is not any more.
+                self.let_go(doc);
+                self.shift = false;
                 self.device = device;
                 self.shown = Shown::default();
             }
@@ -488,7 +613,7 @@ impl Surface {
             button::REWIND | button::FORWARD => {
                 self.seek = down.then(|| {
                     let direction = if button == button::REWIND { -1 } else { 1 };
-                    seek(doc, direction);
+                    self.seek(doc, direction);
                     (direction, now + SEEK_WAIT)
                 });
                 return None;
@@ -524,8 +649,9 @@ impl Surface {
                     },
                 ),
                 button::ENCODER if pan(doc, &track).is_some() => {
-                    self.hold(doc, Control::Encoder(strip), now)?;
-                    set_pan(doc, id, 0.0);
+                    if let Channel::Track(id) = self.hold(doc, Control::Encoder(strip), now)? {
+                        set_pan(doc, id, 0.0);
+                    }
                 }
                 _ => {}
             }
@@ -533,10 +659,14 @@ impl Surface {
         }
         let playing = doc.player().engine().playing();
         match button {
-            button::BANK_LEFT => self.first = self.first.saturating_sub(STRIPS),
-            button::BANK_RIGHT if self.first + STRIPS < tracks(doc).len() => self.first += STRIPS,
-            button::CHANNEL_LEFT => self.first = self.first.saturating_sub(1),
-            button::CHANNEL_RIGHT if self.first + STRIPS < tracks(doc).len() => self.first += 1,
+            button::BANK_LEFT => self.bank(doc, self.first.saturating_sub(STRIPS)),
+            button::BANK_RIGHT if self.first + STRIPS < tracks(doc).len() => {
+                self.bank(doc, self.first + STRIPS);
+            }
+            button::CHANNEL_LEFT => self.bank(doc, self.first.saturating_sub(1)),
+            button::CHANNEL_RIGHT if self.first + STRIPS < tracks(doc).len() => {
+                self.bank(doc, self.first + 1);
+            }
             button::TIME_BEATS => self.in_time = !self.in_time,
             // Pressed again while playing, Play does not stop as the space bar does.
             button::PLAY if !playing => return Some(Action::PlayPause),
@@ -557,11 +687,30 @@ impl Surface {
 
     /// Lets go of what stopped moving, repeats the buttons held.
     fn advance(&mut self, doc: &mut Document, now: Instant) {
+        self.turn(doc);
+        if self
+            .sent
+            .is_some_and(|(from, _)| from != doc.player().position())
+        {
+            self.sent = None;
+        }
+        // Playback started with a fader in hand: it is written from there.
+        let playing = doc.player().engine().playing();
+        if playing && !std::mem::replace(&mut self.playing, playing) {
+            let touched = self.holds.iter().filter(|h| h.until.is_none());
+            for channel in touched.map(|h| h.channel).collect::<Vec<_>>() {
+                if let Some((shown, offset)) = level(doc, channel) {
+                    let target = AutomationTarget::Gain;
+                    doc.automation_gesture(channel, &target, Some(shown - offset));
+                }
+            }
+        }
+        self.playing = playing;
         self.release(doc, |h| h.until.is_some_and(|t| t <= now));
         if let Some((direction, at)) = self.seek
             && at <= now
         {
-            seek(doc, direction);
+            self.seek(doc, direction);
             self.seek = Some((direction, now + SEEK_REPEAT));
         }
     }
@@ -645,6 +794,7 @@ impl Surface {
         if !self.shown.metering {
             self.shown.metering = true;
             let device = self.device;
+            self.out.push(mackie::upright_meters(device));
             self.out
                 .extend((0..STRIPS).map(|strip| mackie::meter_on(device, strip)));
         }
@@ -720,7 +870,9 @@ mod tests {
         }
 
         fn send(&mut self, input: Input) -> Option<Action> {
-            self.surface.handle(&mut self.doc, input, self.now)
+            let action = self.surface.handle(&mut self.doc, input, self.now);
+            self.surface.turn(&mut self.doc);
+            action
         }
 
         fn press(&mut self, button: u8) -> Option<Action> {
@@ -879,6 +1031,110 @@ mod tests {
     }
 
     #[test]
+    fn playback_started_with_a_fader_in_hand_writes_it_in_one_undo_step() {
+        let mut unit = Unit::new(2);
+        let id = unit.doc.project().tracks[0].id;
+        unit.doc.history_mut().edit("Mode", |p| {
+            let t = p.track_mut(id).unwrap();
+            t.automation_mode = AutomationMode::Touch;
+            t.gain_db = -3.0;
+        });
+        let mut processor = unit.doc.processor(48_000, 64);
+        let mut storage = audiostrada_io::ChannelBuffers::new(0, 2, 64);
+        let mut run = |unit: &mut Unit| {
+            for _ in 0..10 {
+                processor.render(&mut storage.buffers(64));
+                unit.doc.update();
+                unit.surface.advance(&mut unit.doc, unit.now);
+            }
+        };
+        unit.touch(0, true);
+        unit.touch(1, true);
+        unit.doc.player_mut().engine_mut().play();
+        run(&mut unit);
+        // The other track's level is its own, moved while the first is written.
+        for db in [-1.0, -2.0, -4.0, -6.0] {
+            unit.fader(1, db);
+            run(&mut unit);
+        }
+        assert!(!unit.doc.project().tracks[0].automation.is_empty());
+        unit.touch(0, false);
+        unit.touch(1, false);
+        run(&mut unit);
+        assert!(
+            unit.doc
+                .automation_value(Channel::Track(id), &AutomationTarget::Gain)
+                .is_none_or(|v| (v + 3.0).abs() < 0.1),
+            "nothing is held once let go"
+        );
+        let mut steps = 0;
+        while unit.doc.history().undo_label() != Some("Mode") {
+            unit.doc.history_mut().undo();
+            steps += 1;
+        }
+        assert!(steps <= 3, "{steps} undo steps");
+    }
+
+    #[test]
+    fn a_unit_switched_on_again_holds_nothing_and_one_gone_silent_is_lost() {
+        let mut unit = Unit::new(1);
+        unit.touch(0, true);
+        unit.send(Input::Ready { device: 0x14 });
+        assert!(unit.surface.holds.is_empty());
+        unit.shown();
+        let start = unit.now;
+        unit.surface.ask(start + ASK_EVERY);
+        assert_eq!(unit.surface.out, [mackie::query(0x14)]);
+        assert!(!unit.surface.lost_at(start + ASK_EVERY));
+        assert!(unit.surface.lost_at(start + ASK_EVERY + ANSWER));
+        // It answers: nothing is sent again.
+        unit.now = start + ASK_EVERY;
+        unit.surface.out.clear();
+        unit.touch(0, true);
+        unit.send(Input::Ready { device: 0x14 });
+        assert!(!unit.surface.lost_at(unit.now + ANSWER));
+        assert_eq!(unit.surface.holds.len(), 1);
+        unit.touch(0, false);
+        assert!(unit.shown().is_empty());
+        // One that never answered is never asked.
+        let mut quiet = Unit::new(1);
+        quiet.surface.ask(quiet.now + 10 * ASK_EVERY);
+        assert!(quiet.surface.out.is_empty());
+    }
+
+    #[test]
+    fn steps_received_before_the_next_block_add_up() {
+        let mut unit = Unit::new(1);
+        let _processor = unit.doc.processor(48_000, 64);
+        let beat = crate::transport::step_length(unit.doc.project(), 0, Some(1.0));
+        for _ in 0..3 {
+            unit.send(Input::Jog { steps: 1 });
+        }
+        assert_eq!(unit.surface.position(&unit.doc), 3 * beat);
+        unit.press(button::FORWARD);
+        unit.press(button::FORWARD);
+        assert_eq!(unit.surface.position(&unit.doc), 8 * beat);
+    }
+
+    #[test]
+    fn the_wheel_follows_the_beats_of_the_bars() {
+        let mut unit = Unit::new(1);
+        unit.doc.history_mut().edit("Signature", |p| {
+            p.tempo = audiostrada_core::tempo::TempoMap::constant(120.0, 7, 8);
+        });
+        let eighth = u64::from(unit.doc.project().sample_rate) / 4;
+        unit.send(Input::Jog { steps: 1 });
+        assert_eq!(unit.doc.player().position(), eighth);
+        unit.send(Input::Jog { steps: 7 });
+        assert_eq!(unit.doc.player().position(), 8 * eighth);
+        unit.doc.player_mut().locate(7 * eighth + 1000);
+        unit.send(Input::Jog { steps: -1 });
+        assert_eq!(unit.doc.player().position(), 7 * eighth);
+        unit.send(Input::Jog { steps: -1 });
+        assert_eq!(unit.doc.player().position(), 6 * eighth);
+    }
+
+    #[test]
     fn banks_go_through_the_tracks_and_a_fader_held_keeps_its_own() {
         let mut unit = Unit::new(10);
         assert_eq!(unit.line(0)[7], "T8");
@@ -912,6 +1168,17 @@ mod tests {
         assert_eq!(unit.line(1)[0], "L10");
         unit.press(button::ENCODER);
         assert_eq!(unit.doc.project().tracks[0].pan, 0.0);
+        // Pushed right after a change of bank, it is on the track now shown.
+        let mut unit = Unit::new(10);
+        unit.doc.history_mut().edit("Pan", |p| {
+            let id = p.tracks[8].id;
+            p.track_mut(id).unwrap().pan = 0.5;
+        });
+        unit.send(Input::Encoder { strip: 0, steps: 5 });
+        unit.press(button::BANK_RIGHT);
+        unit.press(button::ENCODER);
+        let pans = [0, 8].map(|i| unit.doc.project().tracks[i].pan);
+        assert!((pans[0] - 0.1).abs() < 1e-4 && pans[1] == 0.0, "{pans:?}");
         unit.send(Input::Encoder { strip: 5, steps: 1 });
     }
 
@@ -996,7 +1263,7 @@ mod tests {
         let now = unit.now;
         unit.surface.show_meters(&unit.doc, now);
         let first = std::mem::take(&mut unit.surface.out);
-        assert_eq!(first.len(), 2 * STRIPS, "asked for, then all down");
+        assert_eq!(first.len(), 2 * STRIPS + 1, "asked for, then all down");
         unit.surface.show_meters(&unit.doc, now + 10 * METER_AGAIN);
         assert!(unit.surface.out.is_empty(), "silence is said once");
         unit.surface.shown.meters[0] = Some((3, now));
