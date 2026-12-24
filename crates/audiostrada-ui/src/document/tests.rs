@@ -280,6 +280,30 @@ fn takes_cut_short_are_put_back_when_the_project_opens() {
 }
 
 #[test]
+fn settings_not_offered_for_automation_are_edited_not_written() {
+    let mut doc = Document::new(AppDirs::default());
+    let mut id = None;
+    doc.history_mut().edit("Track", |p| {
+        let t = p.add_track("Vox");
+        p.track_mut(t).unwrap().automation_mode = AutomationMode::Write;
+        id = routing::add_insert(p, Channel::Track(t), "hardware", Default::default());
+    });
+    let channel = Channel::Track(doc.project().tracks[0].id);
+    let mut processor = doc.processor(48_000, 64);
+    let mut storage = audiostrada_io::ChannelBuffers::new(0, 2, 64);
+    doc.player_mut().engine_mut().play();
+    processor.render(&mut storage.buffers(64));
+    let mut written = |param: &str| {
+        let target = AutomationTarget::Param {
+            insert: id.unwrap(),
+            param: param.into(),
+        };
+        doc.automation_gesture(channel, &target, Some(1.0))
+    };
+    assert!(!written("send") && written("return"));
+}
+
+#[test]
 fn touch_writes_automation_in_one_undo_step() {
     let mut doc = Document::new(AppDirs::default());
     doc.history_mut().edit("Track", |p| {
@@ -1567,6 +1591,7 @@ fn a_hardware_insert_is_measured_then_frozen_through_the_gear() {
         inputs: 2,
         outputs: 4,
         buffer_ms: 5.0,
+        dropouts: 0,
     });
     doc.measure_hardware(Channel::Track(t), id).unwrap();
     assert!(doc.start_recording(2, 0).is_err(), "the interface is taken");
@@ -1575,6 +1600,19 @@ fn a_hardware_insert_is_measured_then_frozen_through_the_gear() {
         .unwrap()
         .params;
     assert_eq!((params["delay"], params["buffer"]), (12.5, 5.0));
+
+    // A dropout of the device leaves a hole: the render is not kept.
+    doc.freeze(t).unwrap();
+    while !doc.hardware_busy() {
+        doc.update();
+    }
+    doc.set_stream(StreamShape {
+        dropouts: 1,
+        ..doc.stream()
+    });
+    wait(&mut doc);
+    assert!(doc.project().tracks[0].frozen.is_none());
+    assert!(!doc.take_messages().is_empty());
 
     doc.freeze(t).unwrap();
     wait(&mut doc);

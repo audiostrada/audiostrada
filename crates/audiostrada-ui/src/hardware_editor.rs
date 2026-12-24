@@ -1,5 +1,6 @@
 //! Editor of the hardware insert: where it is plugged, its levels, and its round trip.
 
+use audiostrada_core::routing::Channel;
 use audiostrada_dsp::hardware::FIRST_OUTPUT;
 use audiostrada_editors::controls::section_frame;
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Ui, vec2};
@@ -181,6 +182,19 @@ pub fn show(ui: &mut Ui, params: &mut Params, meters: &[f32]) {
         (
             tr("Choose where the gear is plugged; until then the sound goes through unchanged."),
             false,
+        )
+    } else if matches!(params.channel, Channel::Clip(_)) {
+        (
+            tr("External gear works on a track, a bus or the master, not on a clip."),
+            true,
+        )
+    } else if params.doc.hardware_left_out(params.insert) {
+        (
+            tr(
+                "Another insert already uses these outputs or inputs: the sound goes through \
+                 unchanged. Freeze or bypass the other one.",
+            ),
+            true,
         )
     } else if measured > 0.0 && (measured - stream.buffer_ms).abs() > 0.05 {
         (

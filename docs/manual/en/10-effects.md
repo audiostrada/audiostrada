@@ -418,8 +418,9 @@ lined up. Bypassed, nothing is sent. Measure again after changing the audio buff
 rate: the editor says when it is needed.
 
 Save a preset for each piece of gear, plugged where it always is. One piece of gear serves one
-insert at a time: to use it on several tracks, freeze them one after the other. Exports,
-freezing and bouncing go through the gear in real time.
+insert at a time: to use it on several tracks, freeze them one after the other. An insert whose
+gear is already taken lets the sound through and says so, and an export refuses to start. Gear
+does not work on a clip. Exports, freezing and bouncing go through the gear in real time.
 
 <!-- effect:hardware -->
 

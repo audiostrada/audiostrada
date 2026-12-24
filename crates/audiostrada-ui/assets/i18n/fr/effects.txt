@@ -8118,3 +8118,15 @@ Aller-retour mesuré : {ms} ms ({samples} échantillons)
 
 Nothing came back from the gear: check the cables, the levels, and the output and input chosen.
 Rien n'est revenu de l'appareil : vérifiez les câbles, les niveaux, et la sortie et l'entrée choisies.
+
+Two hardware inserts use the same outputs or inputs: freeze one of the tracks, or bypass it.
+Deux inserts matériels utilisent les mêmes sorties ou entrées : gelez l'une des pistes, ou désactivez l'un des deux.
+
+Another insert already uses these outputs or inputs: the sound goes through unchanged. Freeze or bypass the other one.
+Un autre insert utilise déjà ces sorties ou entrées : le son passe tel quel. Gelez ou désactivez l'autre.
+
+External gear works on a track, a bus or the master, not on a clip.
+Un appareil externe se place sur une piste, un bus ou le master, pas sur un clip.
+
+Wait until the hardware inserts are done with the audio device
+Attendez que les inserts matériels aient fini avec le périphérique audio

@@ -2292,11 +2292,16 @@ impl eframe::App for AudioStradaApp {
             }
         }
         let stream = self.host.stream().map_or_else(Default::default, |s| {
-            let info = s.info();
+            let (info, status) = (s.info(), s.status());
             document::StreamShape {
                 inputs: info.inputs as usize,
                 outputs: info.outputs as usize,
-                buffer_ms: info.buffer_latency_ms() as f32,
+                // What the device does now, which may not be what was asked.
+                buffer_ms: match (status.current_buffer_size(), status.current_sample_rate()) {
+                    (0, _) | (_, 0) => info.buffer_latency_ms() as f32,
+                    (frames, rate) => frames as f32 * 1000.0 / rate as f32,
+                },
+                dropouts: status.xruns(),
             }
         });
         self.doc.borrow_mut().set_stream(stream);

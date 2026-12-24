@@ -305,15 +305,17 @@ struct Rendering {
 }
 
 impl Rendering {
-    fn start(render: OfflineRender, job: Job) -> Self {
+    fn start(render: OfflineRender, job: Job, real_time: bool) -> Self {
         let (player, mut render) = render.split();
         let progress = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (shared, stop) = (Arc::clone(&progress), Arc::clone(&cancel));
         let path = job.output.clone();
         let handle = std::thread::spawn(move || {
-            // Measured while the music may play: never before the audio.
-            audiostrada_rt::thread::lower_current_thread();
+            // Through hardware, nothing plays and the device sets the pace.
+            if !real_time {
+                audiostrada_rt::thread::lower_current_thread();
+            }
             while !render.render(SLICE_FRAMES) {
                 if stop.load(Ordering::Relaxed) {
                     return Err(tr("Export cancelled").into());
@@ -1140,8 +1142,14 @@ impl Document {
         if e.current.as_ref().is_some_and(|r| r.handle.is_finished())
             && let Some(done) = e.current.take()
         {
-            self.end_bridge();
-            e.writing.push(done.handle);
+            let whole = self.end_bridge();
+            if whole {
+                e.writing.push(done.handle);
+            } else {
+                let _ = done.handle.join();
+                let _ = std::fs::remove_file(&done.path);
+                e.errors.push(super::hardware::broken_message());
+            }
             e.done += 1;
         }
         // A render started while media decode would hear silence where they play.
@@ -1151,6 +1159,7 @@ impl Document {
         {
             match self.bridge_for(&job.project) {
                 Ok(bridge) => {
+                    let real_time = bridge.is_some();
                     let render = OfflineRender::with_bridge(
                         &job.project,
                         self.paths.as_ref(),
@@ -1159,7 +1168,7 @@ impl Document {
                         (job.start, job.end, f64::from(job.settings.tail)),
                         bridge,
                     );
-                    e.current = Some(Rendering::start(render, job));
+                    e.current = Some(Rendering::start(render, job, real_time));
                 }
                 Err(error) => {
                     e.done += 1;

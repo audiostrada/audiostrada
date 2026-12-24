@@ -143,6 +143,8 @@ struct Plugins {
     /// Delay added to the hardware inserts of a render lent the interface; without it, they
     /// let the track through.
     bridged: Option<u32>,
+    /// The hardware inserts that get their gear.
+    wired: Vec<InsertId>,
     /// Where relative effect files are found.
     paths: Option<ProjectPaths>,
     /// What each built-in effect file turned out to be, or why it failed.
@@ -232,7 +234,8 @@ impl Plugins {
         }
         let (rate, max) = self.format;
         let mut processor = instance.activate(rate, max)?;
-        processor.set_offline(self.offline);
+        // Through the bridge, the render keeps the pace of the device.
+        processor.set_offline(self.offline && self.bridged.is_none());
         let latency = instance.latency();
         let (node, controls) = PluginNode::new(processor);
         let first = midi.is_some();
@@ -808,6 +811,7 @@ impl ProjectPlayer {
                 keys: Vec::new(),
                 offline: false,
                 bridged: None,
+                wired: Vec::new(),
                 paths: None,
                 files: HashMap::new(),
                 recordings: HashMap::new(),
@@ -894,7 +898,6 @@ impl ProjectPlayer {
         let bridged = plugins.bridged.map_or(0.0, |samples| {
             samples as f32 * 1000.0 / engine.sample_rate().max(1) as f32
         });
-        let wired = !plugins.offline || plugins.bridged.is_some();
         let insert_values = |insert: &InsertModel, info: &audiostrada_dsp::EffectInfo| {
             let mut values = insert_values(insert, info, character, fast);
             if info.id == hardware::ID {
@@ -1080,7 +1083,8 @@ impl ProjectPlayer {
                     if let Some(info) = builtin {
                         let values = insert_values(insert, info);
                         if info.id == hardware::ID {
-                            slot.route = hardware::route(&values).filter(|_| wired && !bypass);
+                            slot.route = hardware::route(&values)
+                                .filter(|_| plugins.wired.contains(&insert.id) && !bypass);
                             keyed = slot.route.is_some();
                         }
                         for ((param, value), p) in
@@ -1242,6 +1246,11 @@ impl ProjectPlayer {
         self.console_off.set_off(project.console_off);
         self.plugins.paths = paths.cloned();
         self.plugins.forced.clear();
+        self.plugins.wired = if self.plugins.offline && self.plugins.bridged.is_none() {
+            Vec::new()
+        } else {
+            crate::hardware::wired(project, self.plugins.offline)
+        };
         let click = &project.metronome;
         self.click = (click.enabled && !self.plugins.offline, click.recording_only);
         self.apply_click();
@@ -2141,6 +2150,7 @@ impl ProjectPlayer {
         let input = !self.auto_monitoring || self.recording || !self.engine.playing();
         for nodes in self.tracks.values() {
             let on = !nodes.instrument
+                && !self.plugins.offline
                 && match nodes.monitoring {
                     Monitoring::Auto => nodes.armed && input,
                     Monitoring::Input => true,
@@ -2610,6 +2620,7 @@ impl ProjectPlayer {
     /// Lets plugins take longer than real time (offline rendering).
     pub fn set_offline(&mut self, offline: bool) {
         self.plugins.offline = offline;
+        self.plugins.resync = true;
     }
 
     /// Plugin database used to resolve plugin inserts.

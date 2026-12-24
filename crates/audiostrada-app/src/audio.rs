@@ -265,6 +265,13 @@ pub fn render(args: &AudioArgs) -> Result<()> {
     let rate = args.config.sample_rate.unwrap_or(RENDER_RATE);
     let plugins = plugin_database(&crate::prefs::Prefs::load().ui, false);
     let mut doc = load_document(&args.files, AppDirs::default(), plugins)?;
+    if !audiostrada_engine::hardware::routes(doc.project()).is_empty() {
+        eprintln!(
+            "Hardware inserts need the audio device: their tracks are rendered without them. \
+             Freeze them first, or export from the application."
+        );
+    }
+    doc.player_mut().set_offline(true);
     let mut processor = doc.processor(rate, RENDER_BLOCK);
     if !doc.wait_loaded(LOAD_TIMEOUT) {
         anyhow::bail!("timed out preparing media");

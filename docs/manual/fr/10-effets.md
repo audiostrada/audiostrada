@@ -436,8 +436,10 @@ calée. Contourné, rien n'est envoyé. Mesurez à nouveau après un changement 
 fréquence audio : l'éditeur dit quand il le faut.
 
 Enregistrez un preset par appareil, branché là où il l'est toujours. Un appareil sert un insert à
-la fois : pour l'utiliser sur plusieurs pistes, gelez-les l'une après l'autre. Les exports, le
-gel et le bounce passent par l'appareil en temps réel.
+la fois : pour l'utiliser sur plusieurs pistes, gelez-les l'une après l'autre. Un insert dont
+l'appareil est déjà pris laisse passer le son et le dit, et un export refuse de démarrer. Un
+appareil ne se place pas sur un clip. Les exports, le gel et le bounce passent par l'appareil en
+temps réel.
 
 <!-- effect:hardware -->
 

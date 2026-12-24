@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use audiostrada_core::{Project, routing};
+use audiostrada_core::automation::AutomationTarget;
+use audiostrada_core::{Insert, InsertId, Project, Track, routing};
 use audiostrada_dsp::hardware::{ID, Route, route};
 use audiostrada_io::AudioBuffers;
 use audiostrada_rt::{Receiver, Sender, channel};
@@ -67,35 +68,98 @@ impl Processor for HardwareReturn {
     }
 }
 
-/// The hardware a project sends to and hears in a render: every insert that is on, of what
-/// plays. Empty when it uses none.
-pub fn routes(project: &Project) -> Vec<Route> {
+/// The hardware inserts of `inserts` that are on, and whether each is heard.
+fn plugged(inserts: &[Insert], heard: bool, out: &mut Vec<(InsertId, Route, bool)>) {
+    for insert in inserts.iter().filter(|i| !i.bypass) {
+        let solo = insert.branches.iter().any(|b| b.solo);
+        for b in &insert.branches {
+            plugged(&b.inserts, heard && !b.mute && (!solo || b.solo), out);
+        }
+        if insert.effect == ID
+            && let Some(info) = audiostrada_dsp::info(ID)
+            && let Some(route) = route(&crate::project::param_values(insert, info))
+        {
+            // The monitoring inserts play in no render.
+            out.push((insert.id, route, heard && !insert.monitor));
+        }
+    }
+}
+
+/// Every hardware insert that is on, those heard first. Clips have none: gear cannot be on
+/// several of them at once.
+fn all_plugged(project: &Project) -> Vec<(InsertId, Route, bool)> {
     let mut found = Vec::new();
     if project.all_fx_off {
         return found;
     }
-    let mut add = |inserts: &[audiostrada_core::Insert]| {
-        for insert in routing::flatten(inserts) {
-            if insert.effect == ID
-                && !insert.bypass
-                && !insert.monitor
-                && let Some(info) = audiostrada_dsp::info(ID)
-                && let Some(route) = route(&crate::project::param_values(insert, info))
-            {
-                found.push(route);
-            }
-        }
+    let soloed = routing::solo_audible(project);
+    let frozen = |track: &Track| {
+        let mut at = Some(track);
+        // As many steps as tracks: a damaged project may loop.
+        (0..=project.tracks.len()).any(|_| {
+            let frozen = at.is_some_and(|t| t.frozen.is_some());
+            at = at.and_then(|t| project.track(t.parent?));
+            frozen
+        })
     };
     for track in &project.tracks {
-        if track.frozen.is_none() && !track.fx_off {
-            add(&track.inserts);
-            track.clips.iter().for_each(|c| add(&c.inserts));
+        if track.fx_off || frozen(track) {
+            continue;
         }
+        let moving = track
+            .automation
+            .iter()
+            .any(|l| l.target == AutomationTarget::Mute);
+        let muted = routing::effective_gain(project, track.id).1 && !moving;
+        let heard = !muted && soloed.as_ref().is_none_or(|s| s.heard(track.id));
+        plugged(&track.inserts, heard, &mut found);
     }
     if !project.master.fx_off {
-        add(&project.master.inserts);
+        plugged(&project.master.inserts, true, &mut found);
     }
+    found.sort_by_key(|f| !f.2);
     found
+}
+
+/// Whether two routes use the same output or the same input.
+fn clash(a: &Route, b: &Route) -> bool {
+    let wide = |r: &Route| if r.mono { 1 } else { 2 };
+    let cross = |x: usize, y: usize| x < y + wide(b) && y < x + wide(a);
+    cross(a.output, b.output) || cross(a.input, b.input)
+}
+
+/// One insert at a time per piece of gear: those wired, then those left out.
+fn share(all: Vec<(InsertId, Route, bool)>) -> (Vec<(InsertId, Route)>, Vec<InsertId>) {
+    let (mut wired, mut out): (Vec<(InsertId, Route)>, _) = (Vec::new(), Vec::new());
+    for (id, route, _) in all {
+        if wired.iter().any(|(_, r)| clash(r, &route)) {
+            out.push(id);
+        } else {
+            wired.push((id, route));
+        }
+    }
+    (wired, out)
+}
+
+/// The inserts that get their gear: only those heard in a render.
+pub(crate) fn wired(project: &Project, render: bool) -> Vec<InsertId> {
+    let mut all = all_plugged(project);
+    all.retain(|a| a.2 || !render);
+    share(all).0.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The hardware a project sends to and hears in a render. Empty when it uses none.
+pub fn routes(project: &Project) -> Vec<Route> {
+    let mut all = all_plugged(project);
+    all.retain(|a| a.2);
+    share(all).0.into_iter().map(|(_, route)| route).collect()
+}
+
+/// The inserts heard whose gear serves another one already: they let the sound through.
+pub fn left_out(project: &Project) -> Vec<InsertId> {
+    let mut all = all_plugged(project);
+    all.retain(|a| a.2);
+    share(all).1
 }
 
 /// Device outputs and inputs used by routes, sorted, once each.
@@ -226,11 +290,29 @@ pub(crate) fn bridge(routes: &[Route], sample_rate: u32) -> (Box<BridgeEnd>, Bri
     (Box::new(end), bridge)
 }
 
+/// Tells a render that what comes back has a hole.
+#[derive(Clone, Debug)]
+pub struct Breaker(Arc<AtomicBool>);
+
+impl Breaker {
+    pub fn trip(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn tripped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// The device stopped or the computer could not keep up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Broken;
 
 impl Bridge {
+    pub fn breaker(&self) -> Breaker {
+        Breaker(Arc::clone(&self.broken))
+    }
+
     /// Channels the render's buffers need: (inputs, outputs).
     pub(crate) fn width(&self) -> (usize, usize) {
         let width = |list: &[usize]| list.last().map_or(0, |l| l + 1);
@@ -330,20 +412,25 @@ pub fn measure(mut bridge: Bridge, sample_rate: u32) -> Result<Option<RoundTrip>
         bridge.send(n, |_, i| burst.get(at + i).copied().unwrap_or(0.0))?;
         at += n;
     }
-    let energy: f32 = burst.iter().map(|x| x * x).sum();
+    let energy: f64 = burst.iter().map(|&x| f64::from(x).powi(2)).sum();
     let mut best = (0.0f32, 0usize, 0.0f32);
     for channel in &heard {
         let back = &channel[hold..];
-        let mut power: f32 = back[..BURST].iter().map(|x| x * x).sum();
+        // The sum runs over what is loud and what is not: only `f64` ends near zero again.
+        let mut power: f64 = back[..BURST].iter().map(|&x| f64::from(x).powi(2)).sum();
         for lag in 0..longest {
             let window = &back[lag..lag + BURST];
             let sum: f32 = window.iter().zip(&burst).map(|(a, b)| a * b).sum();
-            let likeness = sum.abs() / (energy * power.max(1e-9)).sqrt();
+            let likeness = if power > energy * 1e-6 {
+                (f64::from(sum).abs() / (energy * power).sqrt()) as f32
+            } else {
+                0.0
+            };
             if likeness > best.0 {
                 let peak = window.iter().fold(0.0f32, |p, x| p.max(x.abs()));
                 best = (likeness, lag, peak);
             }
-            power += back[lag + BURST].powi(2) - back[lag].powi(2);
+            power += f64::from(back[lag + BURST]).powi(2) - f64::from(back[lag]).powi(2);
         }
     }
     let (likeness, lag, peak) = best;
@@ -377,6 +464,8 @@ mod tests {
     struct Gear {
         line: [std::collections::VecDeque<f32>; 2],
         storage: ChannelBuffers,
+        noise: f32,
+        seed: u32,
     }
 
     impl Gear {
@@ -385,13 +474,20 @@ mod tests {
             Self {
                 line: [line(), line()],
                 storage: ChannelBuffers::new(2, 4, BLOCK),
+                noise: 0.0,
+                seed: 1,
             }
         }
 
         fn block(&mut self, processor: &mut EngineProcessor) -> Vec<f32> {
             for (ch, line) in self.line.iter_mut().enumerate() {
                 for x in self.storage.input_mut(ch) {
-                    *x = line.pop_front().unwrap_or(0.0);
+                    self.seed = self
+                        .seed
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add(1_013_904_223);
+                    let hiss = (self.seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * self.noise;
+                    *x = line.pop_front().unwrap_or(0.0) + hiss;
                 }
             }
             processor.render(&mut self.storage.buffers(BLOCK));
@@ -527,6 +623,36 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_heard_takes_the_gear_one_insert_at_a_time() {
+        let dir = scratch::dir("hardware-heard");
+        let (mut p, media) = project(&dir, true);
+        assert_eq!(routes(&p).len(), 1);
+        let t = p.tracks[0].id;
+        let other = p.tracks[1].id;
+        for (mute, solo) in [(true, false), (false, true)] {
+            p.track_mut(t).unwrap().mute = mute;
+            p.track_mut(other).unwrap().solo = solo;
+            assert!(routes(&p).is_empty(), "{mute} {solo}");
+        }
+        p.track_mut(other).unwrap().solo = false;
+        // The same gear on the other track too: the first one keeps it.
+        let first = p.tracks[0].inserts.last().unwrap().clone();
+        let second = routing::add_insert_copy(&mut p, Channel::Track(other), &first).unwrap();
+        assert_eq!((routes(&p).len(), left_out(&p)), (1, vec![second]));
+        p.track_mut(t).unwrap().mute = true;
+        assert!(left_out(&p).is_empty() && routes(&p).len() == 1);
+        assert_eq!(wired(&p, false), [second]);
+        p.track_mut(t).unwrap().mute = false;
+        // One return, one track: the level heard does not double.
+        let (twice, _) = live(&p, &media);
+        routing::set_bypass(&mut p, Channel::Track(other), second, true);
+        let (once, _) = live(&p, &media);
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak(&twice) < 1.05 * peak(&once));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_round_trip_is_measured_to_the_sample() {
         let route = Route {
             output: 2,
@@ -534,7 +660,7 @@ mod tests {
             mono: true,
             send: 1.0,
         };
-        let measured = |output: usize| {
+        let measured = |output: usize, hiss: f32| {
             let mut player = ProjectPlayer::new(EngineConfig { workers: Some(0) });
             let processor = player.processor(48_000, BLOCK);
             let bridge = player
@@ -542,16 +668,22 @@ mod tests {
                 .open_bridge(&[Route { output, ..route }])
                 .unwrap();
             let stop = Arc::new(AtomicBool::new(false));
-            let gear = Gear::new().run(processor, Arc::clone(&stop));
+            let mut gear = Gear::new();
+            gear.noise = hiss;
+            let gear = gear.run(processor, Arc::clone(&stop));
             let found = measure(bridge, 48_000).unwrap();
             stop.store(true, Ordering::Relaxed);
             gear.join().unwrap();
             found
         };
-        let found = measured(2).unwrap();
+        for db in [-100.0, -85.0, -70.0] {
+            let found = measured(2, audiostrada_dsp::db_to_gain(db)).unwrap();
+            assert_eq!(found.samples as usize, TRIP, "{db} dB of noise");
+        }
+        let found = measured(2, 0.0).unwrap();
         assert_eq!(found.samples as usize, TRIP);
         assert!((found.peak - BURST_LEVEL / 2.0).abs() < 0.01);
-        assert_eq!(measured(1), None, "nothing plugged there");
+        assert_eq!(measured(1, 1e-4), None, "nothing plugged there");
     }
 
     #[test]

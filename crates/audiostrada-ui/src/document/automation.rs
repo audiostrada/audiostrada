@@ -144,7 +144,14 @@ impl Document {
         let playing = self.player.engine().playing();
         let active = self.automation_active(channel, target);
         // A clip's lanes are drawn, not written during playback.
-        let writable = !matches!(channel, Channel::Clip(_));
+        let offered = match target {
+            AutomationTarget::Param { insert, param } => {
+                routing::find_insert(&project, channel, *insert)
+                    .is_none_or(|i| crate::effect_editors::automatable(&i.effect, &i.params, param))
+            }
+            _ => true,
+        };
+        let writable = offered && !matches!(channel, Channel::Clip(_));
         if writable && playing && mode.writes() && (mode != AutomationMode::Trim || active) {
             let now = self.player.position();
             let original = lanes_of(&project, channel)

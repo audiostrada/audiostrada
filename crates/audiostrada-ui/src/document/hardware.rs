@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 use audiostrada_core::{InsertId, Project, routing};
 use audiostrada_dsp::hardware::{ID, Route, route};
-use audiostrada_engine::hardware::{self, Bridge, Broken, RoundTrip};
+use audiostrada_engine::hardware::{self, Breaker, Bridge, Broken, RoundTrip};
 
 use super::Document;
 use crate::i18n::tr;
@@ -18,6 +18,8 @@ pub struct StreamShape {
     pub outputs: usize,
     /// Length of its buffer, in milliseconds.
     pub buffer_ms: f32,
+    /// Dropouts since it runs.
+    pub dropouts: u64,
 }
 
 #[derive(Debug)]
@@ -34,6 +36,8 @@ pub(super) struct Hardware {
     measure: Option<Measure>,
     /// A render has the interface.
     lent: bool,
+    /// Of the bridge open: a dropout leaves a hole in what comes back.
+    breaker: Option<Breaker>,
 }
 
 pub(super) fn broken_message() -> String {
@@ -46,7 +50,13 @@ pub(super) fn broken_message() -> String {
 
 impl Document {
     pub fn set_stream(&mut self, shape: StreamShape) {
-        self.hardware.stream = shape;
+        let before = std::mem::replace(&mut self.hardware.stream, shape);
+        if shape.dropouts != before.dropouts
+            && self.hardware_busy()
+            && let Some(breaker) = &self.hardware.breaker
+        {
+            breaker.trip();
+        }
     }
 
     pub fn stream(&self) -> StreamShape {
@@ -84,7 +94,9 @@ impl Document {
                 .into());
             }
         }
-        self.player.engine_mut().open_bridge(routes)
+        let bridge = self.player.engine_mut().open_bridge(routes)?;
+        self.hardware.breaker = Some(bridge.breaker());
+        Ok(bridge)
     }
 
     /// The interface for a render of `project`, when hardware inserts are heard in it.
@@ -93,16 +105,29 @@ impl Document {
         if routes.is_empty() {
             return Ok(None);
         }
+        if !hardware::left_out(project).is_empty() {
+            return Err(tr(
+                "Two hardware inserts use the same outputs or inputs: freeze one of the tracks, or bypass it.",
+            )
+            .into());
+        }
         let bridge = self.lend(&routes)?;
         self.hardware.lent = true;
         Ok(Some(bridge))
     }
 
-    /// Takes the interface back from a render.
-    pub(super) fn end_bridge(&mut self) {
-        if std::mem::take(&mut self.hardware.lent) {
-            self.player.engine_mut().close_bridge();
+    /// Takes the interface back from a render; false when a dropout spoiled it.
+    pub(super) fn end_bridge(&mut self) -> bool {
+        if !std::mem::take(&mut self.hardware.lent) {
+            return true;
         }
+        self.player.engine_mut().close_bridge();
+        !self.hardware.breaker.take().is_some_and(|b| b.tripped())
+    }
+
+    /// The gear of this insert already serves another one.
+    pub fn hardware_left_out(&self, insert: InsertId) -> bool {
+        hardware::left_out(self.project()).contains(&insert)
     }
 
     pub fn measuring_hardware(&self, insert: InsertId) -> bool {
@@ -147,6 +172,9 @@ impl Document {
         };
         self.player.engine_mut().close_bridge();
         let message = match m.handle.join() {
+            Ok(Ok(_)) if self.hardware.breaker.as_ref().is_some_and(Breaker::tripped) => {
+                broken_message()
+            }
             Ok(Ok(Some(found))) => {
                 let ms = found.samples as f32 * 1000.0 / m.rate.max(1) as f32;
                 let buffer = self.hardware.stream.buffer_ms;
