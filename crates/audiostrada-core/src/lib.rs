@@ -18,6 +18,7 @@ pub mod routing;
 pub mod scratch;
 pub mod section;
 pub mod snapshot;
+pub mod template;
 pub mod tempo;
 pub mod vst3_id;
 

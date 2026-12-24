@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::control::{seconds_to_samples, tool, track_id, track_ref};
 use crate::document::Document;
+use crate::templates::{self, Kind};
 
 pub fn definitions(live: bool) -> Vec<Value> {
     let track = json!({"description": "track id or name, or \"master\""});
@@ -44,6 +45,24 @@ pub fn definitions(live: bool) -> Vec<Value> {
             "Add a saved chain's effects at the end of a track's inserts.",
             json!({"track": track, "name": {"type": "string"}}),
             &["track", "name"],
+        ),
+        tool(
+            "list_templates",
+            "Templates of projects (built-in and the user's) and of tracks.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "add_from_template",
+            "Add the tracks of a template (with their effects, sends and routing; missing buses are added too), after a track or at the end.",
+            json!({"name": {"type": "string"}, "after": track}),
+            &["name"],
+        ),
+        tool(
+            "save_template",
+            "Save the project's settings, or those of some tracks, as a template, without recordings nor MIDI. Replaces the one of the same name.",
+            json!({"name": {"type": "string"}, "tracks": {"type": "array", "items": track, "description": "omit for the whole project"}}),
+            &["name"],
         ),
         tool(
             "read_automation",
@@ -276,6 +295,40 @@ pub fn call(doc: &mut Document, name: &str, args: &Value) -> Option<Result<Value
                     return Err("this track cannot hold effects".into());
                 }
                 Ok(json!({"inserts": added.iter().map(|i| i.0).collect::<Vec<_>>()}))
+            }
+            "list_templates" => {
+                let root = templates::root();
+                let names = |kind| -> Vec<Value> {
+                    templates::list(root.as_deref(), kind)
+                        .iter()
+                        .map(|e| json!({"name": e.name, "builtin": e.builtin, "about": e.detail}))
+                        .collect()
+                };
+                Ok(json!({"projects": names(Kind::Project), "tracks": names(Kind::Tracks)}))
+            }
+            "add_from_template" => {
+                let after = match args.get("after") {
+                    Some(track) => Some((track_id(doc, Some(track))?, true)),
+                    None => None,
+                };
+                let wanted = string("name").ok_or("`name` is needed")?;
+                let template = templates::named(Kind::Tracks, &wanted)?;
+                let added = doc.add_template(template, after)?;
+                Ok(json!({"tracks": added.iter().map(|t| t.0).collect::<Vec<_>>()}))
+            }
+            "save_template" => {
+                let name = string("name").ok_or("`name` is needed")?;
+                let root = templates::root().ok_or("no configuration folder")?;
+                let tracks = match args.get("tracks").and_then(Value::as_array) {
+                    Some(list) => Some(
+                        list.iter()
+                            .map(|t| track_id(doc, Some(t)))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    None => None,
+                };
+                doc.save_template(&root, &name, tracks.as_deref())?;
+                Ok(json!({"saved": name}))
             }
             "read_automation" => {
                 let channel = track_ref(doc, args.get("track"))?;

@@ -305,7 +305,10 @@ impl AudioStradaApp {
         match clicked {
             Some(TabClick::Show(i)) => self.switch_tab(i),
             Some(TabClick::Close(i)) => self.close_tab(ui.ctx(), i),
-            Some(TabClick::New) => self.add_tab(Document::new(self.dirs.clone())),
+            Some(TabClick::New) => {
+                let doc = self.fresh();
+                self.add_tab(doc);
+            }
             None => {}
         }
     }

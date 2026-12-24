@@ -1509,3 +1509,59 @@ fn closing_the_mixers_window_hides_it_until_it_is_shown_again() {
     assert!(h.app.detached.is_empty() && h.app.hidden.is_empty());
     assert!(layout::is_visible(&h.app.tree, Pane::Mixer), "docked back");
 }
+
+#[test]
+fn templates_are_saved_and_start_projects_and_tracks() {
+    let enter = || {
+        [true, false].map(|pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+    };
+    let mut h = Harness::with_song("templates");
+    h.frame(Vec::new());
+    let first = h.app.doc.borrow().project().tracks[0].id;
+    h.act(Action::SaveTracksAsTemplate);
+    h.app.doc.borrow_mut().set_track_selection(vec![first]);
+    h.act(Action::SaveTracksAsTemplate);
+    h.frame(enter().to_vec());
+    h.frame(Vec::new());
+    let root = crate::templates::root().unwrap();
+    let kept = crate::templates::list(Some(&root), crate::templates::Kind::Tracks);
+    assert_eq!(
+        kept.len(),
+        1,
+        "named after the track, the name ready to accept"
+    );
+    let songs = h.app.doc.borrow().project().tracks.len();
+    let added = {
+        let mut doc = h.app.doc.borrow_mut();
+        let kind = crate::templates::Kind::Tracks;
+        let template = crate::templates::load(Some(&root), kind, &kept[0].key).unwrap();
+        doc.add_template(template, Some((first, true))).unwrap()
+    };
+    {
+        let doc = h.app.doc.borrow();
+        assert_eq!(doc.project().tracks[1].id, added[0]);
+        assert!(doc.project().tracks[1].clips.is_empty());
+        assert_eq!(doc.project().tracks.len(), songs + added.len());
+    }
+
+    h.app.prefs.new_project = Some("builtin:band".into());
+    h.act(Action::NewProjectTab);
+    assert_eq!(h.app.tabs.len(), 2);
+    {
+        let doc = h.app.doc.borrow();
+        assert!(doc.is_blank());
+        assert!(doc.project().tracks.iter().any(|t| t.name == "Kick"));
+    }
+    // Untouched, it leaves its place to the next one.
+    h.app.prefs.new_project = Some("user:gone".into());
+    h.act(Action::NewProjectTab);
+    assert_eq!(h.app.tabs.len(), 2);
+    assert!(h.app.doc.borrow().project().tracks.is_empty());
+    assert!(h.app.error.is_some(), "a missing template is said");
+}

@@ -68,6 +68,8 @@ mod synth_editor;
 mod synth_presets;
 mod tabs;
 pub(crate) use audiostrada_editors::theme;
+mod template_window;
+mod templates;
 mod timeline;
 mod tone3000;
 mod track_icons;
@@ -307,6 +309,8 @@ enum AfterSave {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
     New,
+    /// A new project from a template, by its key.
+    Template(String),
     /// A project file, and whether it opens in a new tab.
     Open(PathBuf, bool),
     CloseTab,
@@ -2213,6 +2217,7 @@ impl eframe::App for AudioStradaApp {
         if !self.tabs_restored {
             self.tabs_restored = true;
             self.restore_tabs();
+            self.start_from_default();
         }
         self.watch_devices();
         if let Some(status) = self.host.status() {

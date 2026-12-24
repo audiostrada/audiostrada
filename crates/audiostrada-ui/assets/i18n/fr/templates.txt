@@ -1,0 +1,117 @@
+New project from a template…
+Nouveau projet à partir d'un modèle…
+
+Save as a template…
+Enregistrer comme modèle…
+
+Add tracks from a template…
+Ajouter des pistes à partir d'un modèle…
+
+Save the selected tracks as a template…
+Enregistrer les pistes sélectionnées comme modèle…
+
+New project from a template
+Nouveau projet à partir d'un modèle
+
+Add tracks from a template
+Ajouter des pistes à partir d'un modèle
+
+Save as a template
+Enregistrer comme modèle
+
+Save the selected tracks as a template
+Enregistrer les pistes sélectionnées comme modèle
+
+Tracks, effects and routing ready, nothing recorded
+Pistes, effets et routage prêts, rien d'enregistré
+
+Below the selected track, with their effects, sends and routing
+Sous la piste sélectionnée, avec leurs effets, envois et routage
+
+Tracks saved with their effects, sends and routing
+Des pistes enregistrées avec leurs effets, envois et routage
+
+Templates
+Modèles
+
+Create
+Créer
+
+Template name
+Nom du modèle
+
+No template yet: select tracks, then Track › Save the selected tracks as a template.
+Aucun modèle pour l'instant : sélectionnez des pistes, puis Piste › Enregistrer les pistes sélectionnées comme modèle.
+
+Start every new project from it
+L'utiliser pour chaque nouveau projet
+
+The buses they use are those of the project with the same names. The missing ones are added.
+Les bus qu'elles utilisent sont ceux du projet qui portent les mêmes noms. Ceux qui manquent sont ajoutés.
+
+Delete it for good
+Supprimer définitivement
+
+Keeps the tracks, effects, routing, inputs, colors, tempo and settings of the project, without its recordings, MIDI, automation or markers. Then: File › New project from a template.
+Garde les pistes, les effets, le routage, les entrées, les couleurs, le tempo et les réglages du projet, sans ses enregistrements, son MIDI, son automation ni ses repères. Ensuite : Fichier › Nouveau projet à partir d'un modèle.
+
+Keeps the effects, sends, routing, inputs and colors of the tracks, and the buses they use, without their recordings, MIDI or automation. Then: Track › Add › Add tracks from a template.
+Garde les effets, les envois, le routage, les entrées et les couleurs des pistes, ainsi que les bus qu'elles utilisent, sans leurs enregistrements, leur MIDI ni leur automation. Ensuite : Piste › Ajouter › Ajouter des pistes à partir d'un modèle.
+
+A template of this name exists: saving replaces it.
+Un modèle de ce nom existe : l'enregistrer le remplace.
+
+Template {name} saved
+Modèle {name} enregistré
+
+Cannot save the template: {error}
+Impossible d'enregistrer le modèle : {error}
+
+Cannot open the template: {error}
+Impossible d'ouvrir le modèle : {error}
+
+Cannot add the tracks: {error}
+Impossible d'ajouter les pistes : {error}
+
+Select the tracks to save first
+Sélectionnez d'abord les pistes à enregistrer
+
+select the tracks to save first
+sélectionnez d'abord les pistes à enregistrer
+
+give the template a name
+donnez un nom au modèle
+
+this template does not exist
+ce modèle n'existe pas
+
+Empty project
+Projet vide
+
+No track, ready for anything
+Aucune piste, prêt à tout
+
+Band recording
+Enregistrement d'un groupe
+
+A miked drum kit on inputs 1 to 8, bass, guitars, voices and a reverb
+Une batterie reprise au micro sur les entrées 1 à 8, basse, guitares, voix et une réverb
+
+Vocals over a backing track
+Voix sur un instrumental
+
+A lead, its double and a harmony, ready to mix, with a reverb and an echo
+Une voix lead, sa doublure et une harmonie, prêtes à mixer, avec une réverb et un écho
+
+One stereo track, and on the master what a mix needs to be released
+Une piste stéréo et, sur le master, ce qu'il faut à un mix pour être publié
+
+Guitar 1
+Guitare 1
+
+Guitar 2
+Guitare 2
+
+Backing track
+Instrumental
+

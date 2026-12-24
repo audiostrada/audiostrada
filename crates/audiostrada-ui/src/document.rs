@@ -157,7 +157,12 @@ pub struct Document {
 static STREAM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(48_000);
 
 impl Document {
-    fn with(project: Project, paths: Option<ProjectPaths>, dirs: AppDirs, dirty: bool) -> Self {
+    pub(crate) fn with(
+        project: Project,
+        paths: Option<ProjectPaths>,
+        dirs: AppDirs,
+        dirty: bool,
+    ) -> Self {
         let mut history = History::new(Project::default());
         history.replace(project, dirty);
         let untitled_autosave = dirs.recovery.as_ref().map(|dir| {
@@ -310,7 +315,7 @@ impl Document {
 
     /// A new project nothing was done in yet: opening another one can take its place.
     pub fn is_blank(&self) -> bool {
-        self.paths.is_none() && !self.history.is_dirty() && self.project().tracks.is_empty()
+        self.paths.is_none() && !self.history.is_dirty()
     }
 
     /// Sends the project to the background, another tab taking the stream: stops playback,
@@ -764,7 +769,7 @@ impl Document {
     }
 
     /// Stores the current state of every plugin in the project.
-    fn capture_plugin_states(&mut self) {
+    pub(crate) fn capture_plugin_states(&mut self) {
         let states = self.player.plugin_states();
         if states.is_empty() {
             return;

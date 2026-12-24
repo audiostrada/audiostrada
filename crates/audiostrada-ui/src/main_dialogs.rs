@@ -8,6 +8,7 @@ impl AudioStradaApp {
             mixer::save_chain_dialog(ctx, &mut doc);
             add_tracks::dialog(ctx, &mut doc);
         }
+        self.template_window(ctx);
         if let Some(pending) = self.pending.clone() {
             let title = self.doc.borrow().title();
             let mut choice = None;

@@ -273,8 +273,8 @@ pub fn tool_definitions(live: bool) -> Vec<Value> {
     } else {
         tools.push(tool(
             "new_project",
-            "Start an empty project.",
-            json!({"name": {"type": "string"}, "sample_rate": {"type": "integer"}}),
+            "Start an empty project, or one from a template.",
+            json!({"name": {"type": "string"}, "sample_rate": {"type": "integer"}, "template": {"type": "string", "description": "a project template, from list_templates"}}),
             &[],
         ));
         tools.push(tool(
@@ -1054,10 +1054,14 @@ pub fn call_tool(
             let mut fresh = Document::new(doc.dirs().clone());
             fresh.set_plugins(doc.player().plugins().clone());
             let name = string("name").unwrap_or("Untitled").to_owned();
-            let rate = arg("sample_rate").and_then(Value::as_u64).unwrap_or(48_000) as u32;
-            fresh
-                .history_mut()
-                .replace(audiostrada_core::Project::new(&name, rate), false);
+            let rate = arg("sample_rate").and_then(Value::as_u64).map(|r| r as u32);
+            let mut project = match string("template") {
+                Some(t) => crate::templates::named(crate::templates::Kind::Project, t)?,
+                None => audiostrada_core::Project::new(&name, 48_000),
+            };
+            project.name = name;
+            project.sample_rate = rate.unwrap_or(project.sample_rate);
+            fresh.history_mut().replace(project, false);
             *doc = fresh;
             Ok(json!("ok"))
         }

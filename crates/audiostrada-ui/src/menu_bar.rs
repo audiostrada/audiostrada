@@ -81,6 +81,7 @@ impl AudioStradaApp {
         egui::MenuBar::new().style(roomy).ui(ui, |ui| {
             ui.menu_button(tr("File"), |ui| {
                 item(ui, &mut chosen, Action::NewProject, None, true);
+                item(ui, &mut chosen, Action::NewFromTemplate, None, true);
                 item(ui, &mut chosen, Action::OpenProject, None, true);
                 ui.menu_button(tr("Open recent"), |ui| {
                     if self.recent.is_empty() {
@@ -107,6 +108,7 @@ impl AudioStradaApp {
                 ui.separator();
                 item(ui, &mut chosen, Action::Save, None, true);
                 item(ui, &mut chosen, Action::SaveAs, None, true);
+                item(ui, &mut chosen, Action::SaveAsTemplate, None, true);
                 item(ui, &mut chosen, Action::ProjectVersions, None, true);
                 ui.separator();
                 ui.menu_button(tr("Import"), |ui| {
@@ -217,6 +219,7 @@ impl AudioStradaApp {
                     }
                     ui.separator();
                     item(ui, &mut chosen, Action::AddTracks, None, true);
+                    item(ui, &mut chosen, Action::AddFromTemplate, None, true);
                 });
                 ui.separator();
                 ui.label(egui::RichText::new(tr("Selected tracks")).small().weak());
@@ -225,6 +228,7 @@ impl AudioStradaApp {
                     Action::DeleteTracks,
                     Action::RouteToNewBus,
                     Action::GroupTracks,
+                    Action::SaveTracksAsTemplate,
                 ] {
                     item(ui, &mut chosen, action, None, true);
                 }

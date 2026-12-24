@@ -39,6 +39,64 @@ impl AudioStradaApp {
         }
     }
 
+    /// A new project: from the template chosen for them, else empty.
+    pub(super) fn fresh(&mut self) -> Document {
+        self.prefs
+            .new_project
+            .clone()
+            .and_then(|key| self.load_template(&key))
+            .unwrap_or_else(|| Document::new(self.dirs.clone()))
+    }
+
+    fn load_template(&mut self, key: &str) -> Option<Document> {
+        let root = templates::root();
+        match templates::load(root.as_deref(), templates::Kind::Project, key) {
+            Ok(project) => Some(Document::from_template(project, self.dirs.clone())),
+            Err(e) => {
+                self.error = Some(trf!("Cannot open the template: {error}", error = e));
+                None
+            }
+        }
+    }
+
+    /// At the start, the template of the new projects takes the place of the empty one.
+    pub(super) fn start_from_default(&mut self) {
+        let empty = {
+            let doc = self.doc.borrow();
+            doc.is_blank() && doc.project().tracks.is_empty()
+        };
+        if empty && self.recovery.is_none() && self.prefs.new_project.is_some() {
+            let doc = self.fresh();
+            self.replace(doc);
+        }
+    }
+
+    /// Starts a project or adds tracks from the template chosen in its window.
+    pub(super) fn template_window(&mut self, ctx: &egui::Context) {
+        let before = self.prefs.new_project.clone();
+        let chosen = match self.doc.try_borrow_mut() {
+            Ok(mut doc) => template_window::show(ctx, &mut doc, &mut self.prefs.new_project),
+            Err(_) => return,
+        };
+        if self.prefs.new_project != before {
+            self.ui_changed();
+        }
+        match chosen {
+            Some((templates::Kind::Project, key)) => self.request(ctx, Pending::Template(key)),
+            Some((templates::Kind::Tracks, key)) => {
+                let mut doc = self.doc.borrow_mut();
+                let at = add_tracks::below_selection(&doc);
+                let root = templates::root();
+                let added = templates::load(root.as_deref(), templates::Kind::Tracks, &key)
+                    .and_then(|template| doc.add_template(template, at));
+                if let Err(e) = added {
+                    doc.notify(trf!("Cannot add the tracks: {error}", error = e));
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Runs `pending`, asking first if the current project has unsaved changes.
     pub(super) fn request(&mut self, ctx: &egui::Context, pending: Pending) {
         if self.doc.borrow().history().is_dirty() {
@@ -52,7 +110,14 @@ impl AudioStradaApp {
         match pending {
             Pending::New => {
                 self.doc.borrow_mut().discard_autosave();
-                self.replace(Document::new(self.dirs.clone()));
+                let doc = self.fresh();
+                self.replace(doc);
+            }
+            Pending::Template(key) => {
+                if let Some(doc) = self.load_template(&key) {
+                    self.doc.borrow_mut().discard_autosave();
+                    self.replace(doc);
+                }
             }
             Pending::Open(file, tab) => {
                 if let Some(offer) = RecoveryOffer::find(Some(&file), &self.dirs) {

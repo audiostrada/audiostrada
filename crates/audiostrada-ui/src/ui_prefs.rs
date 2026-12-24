@@ -263,6 +263,8 @@ pub struct UiPrefs {
     pub follow_playhead: bool,
     /// How the timeline draws waveforms.
     pub waveforms: crate::timeline::WaveView,
+    /// Key of the template new projects start from; none for empty ones.
+    pub new_project: Option<String>,
     /// AI assistants may drive AudioStrada through the control channel (MCP).
     pub assistants: bool,
     /// Local port of the control channel.
@@ -310,6 +312,7 @@ impl Default for UiPrefs {
             transport_large: false,
             follow_playhead: true,
             waveforms: crate::timeline::WaveView::default(),
+            new_project: None,
             assistants: false,
             assistants_port: crate::integrations::DEFAULT_PORT,
         }

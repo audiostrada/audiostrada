@@ -887,6 +887,7 @@ impl TimelineView {
                     Action::AddTrack,
                     Action::AddStereoTrack,
                     Action::AddTracks,
+                    Action::AddFromTemplate,
                     Action::AddInstrumentTrack,
                     Action::AddDrumTrack,
                     Action::AddBus,

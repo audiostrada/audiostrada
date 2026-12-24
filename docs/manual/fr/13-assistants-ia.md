@@ -50,7 +50,8 @@ fondus et leur forme, muet, nom, étirement, hauteur) et `set_crossfade`. Chaque
 supprimés.
 
 **Il mixe avec toute la console** : presets et chaînes enregistrées (`list_presets`,
-`load_preset`, `save_preset`, `list_chains`, `add_chain`), automation (`read_automation`,
+`load_preset`, `save_preset`, `list_chains`, `add_chain`), modèles (`list_templates`,
+`add_from_template`, `save_template`), automation (`read_automation`,
 `write_automation` : montées de volume, balayages de filtre, sends), sends, bus, VCA,
 groupes et sidechains (`set_send`, `set_routing`, `set_sidechain`), la couleur de console
 (`set_console`), les instantanés, et les plugins tiers (`list_plugins`, `add_insert` avec la clé

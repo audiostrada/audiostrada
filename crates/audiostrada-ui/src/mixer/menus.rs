@@ -776,6 +776,10 @@ pub(super) fn add_items(ui: &mut Ui, requests: &mut Vec<crate::actions::Action>)
             tr("Several audio tracks at once, with their name and color"),
         ),
         (
+            Action::AddFromTemplate,
+            tr("Tracks saved with their effects, sends and routing"),
+        ),
+        (
             Action::AddInstrumentTrack,
             tr("A MIDI track: choose its instrument in the browser"),
         ),
