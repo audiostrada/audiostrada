@@ -56,20 +56,40 @@ fn lasting(name: &str) -> &str {
     }
 }
 
-/// Whether a port named `now` is the one that was `saved`.
-pub fn same_port(saved: &str, now: &str) -> bool {
-    lasting(saved) == lasting(now)
+/// The port among `names` that was `saved`: by its whole name first, since two devices of a
+/// kind differ only by their numbers.
+pub fn find_port<'a>(saved: &str, names: &'a [String]) -> Option<&'a str> {
+    let whole = names.iter().find(|n| *n == saved);
+    whole
+        .or_else(|| names.iter().find(|n| lasting(n) == lasting(saved)))
+        .map(String::as_str)
 }
 
 /// Open input connections.
 pub struct MidiInputs {
-    connections: Vec<(String, MidiInputConnection<()>)>,
+    connections: Vec<Input>,
+}
+
+struct Input {
+    name: String,
+    /// Its notes are played; the follower its clock goes to.
+    notes: bool,
+    follower: Option<Arc<Follower>>,
+    _connection: MidiInputConnection<()>,
+}
+
+impl Input {
+    fn serves(&self, name: &str, notes: bool, follower: Option<&Arc<Follower>>) -> bool {
+        self.name == name
+            && self.notes == notes
+            && self.follower.as_ref().map(Arc::as_ptr) == follower.map(Arc::as_ptr)
+    }
 }
 
 impl std::fmt::Debug for MidiInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.connections.iter().map(|c| &c.0))
+            .entries(self.connections.iter().map(|c| &c.name))
             .finish()
     }
 }
@@ -77,15 +97,25 @@ impl std::fmt::Debug for MidiInputs {
 impl MidiInputs {
     /// Opens every input `wanted` accepts; messages are published with the engine position
     /// given by `position`. The input named in `leader` is opened in any case, its clock and
-    /// timecode going to the follower. Returns the inputs and the errors met.
+    /// timecode going to the follower. The inputs of `kept`, feeding the same engine, go on
+    /// without a gap where nothing changed. Returns the inputs and the errors met.
     pub fn open(
+        kept: Option<Self>,
         wanted: impl Fn(&str) -> bool,
         live: &LiveMidi,
         position: impl Fn() -> u64 + Send + Sync + Clone + 'static,
         leader: Option<(&str, &Arc<Follower>)>,
     ) -> (Self, Vec<String>) {
+        let mut old = kept.map(|k| k.connections).unwrap_or_default();
         let mut connections = Vec::new();
         let mut errors = Vec::new();
+        let names = input_names();
+        let led = leader.and_then(|l| Some((find_port(l.0, &names)?, l.1)));
+        // Gone or changed: closed first, for a port to be opened again.
+        old.retain(|c| {
+            let follower = led.filter(|l| l.0 == c.name).map(|l| l.1);
+            names.contains(&c.name) && c.serves(&c.name, wanted(&c.name), follower)
+        });
         let count = if available() {
             MidiInput::new(CLIENT).map_or(0, |i| i.port_count())
         } else {
@@ -102,20 +132,26 @@ impl MidiInputs {
                 continue;
             };
             let notes = wanted(&name);
-            let follower = leader
-                .filter(|l| same_port(l.0, &name))
-                .map(|l| Arc::clone(l.1));
+            let follower = led.filter(|l| l.0 == name).map(|l| Arc::clone(l.1));
             if own_port(&name) || !(notes || follower.is_some()) {
+                continue;
+            }
+            if let Some(i) = old
+                .iter()
+                .position(|c| c.serves(&name, notes, follower.as_ref()))
+            {
+                connections.push(old.swap_remove(i));
                 continue;
             }
             let live = live.clone();
             let position = position.clone();
+            let heard = follower.clone();
             let callback = move |_stamp: u64, message: &[u8], _: &mut ()| {
                 if let Some(data) = channel_message(message) {
                     if notes {
                         live.push(data, position());
                     }
-                } else if let Some(follower) = &follower {
+                } else if let Some(follower) = &heard {
                     follower.message(message, Instant::now());
                 }
             };
@@ -125,7 +161,12 @@ impl MidiInputs {
                 input.connect(&port, "AudioStrada input", callback, ())
             }));
             match connected {
-                Ok(Ok(connection)) => connections.push((name, connection)),
+                Ok(Ok(connection)) => connections.push(Input {
+                    name,
+                    notes,
+                    follower,
+                    _connection: connection,
+                }),
                 Ok(Err(e)) => errors.push(format!("{name}: {e}")),
                 Err(_) => errors.push(format!("{name}: the MIDI system has no room left")),
             }
@@ -134,7 +175,7 @@ impl MidiInputs {
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.connections.iter().map(|c| c.0.clone()).collect()
+        self.connections.iter().map(|c| c.name.clone()).collect()
     }
 }
 
@@ -162,8 +203,8 @@ struct Orders {
     routes: Routes,
     /// Ports that failed are tried again, those no longer used are closed.
     changed: bool,
-    /// Every port is opened again: devices came or went.
-    reopen: bool,
+    /// Devices came or went: the names there are now.
+    present: Option<Vec<String>>,
     led: Option<(Vec<Port>, FrameRate)>,
     feed: Option<SyncFeed>,
     tempo: Option<Arc<TempoMap>>,
@@ -186,7 +227,8 @@ impl std::fmt::Debug for MidiOutputs {
 /// The ports opened, and those that would not.
 #[derive(Default)]
 struct Opened {
-    open: Vec<(String, midir::MidiOutputConnection)>,
+    /// The name asked for, the port's own, and the connection.
+    open: Vec<(String, String, midir::MidiOutputConnection)>,
     failed: Vec<String>,
 }
 
@@ -194,11 +236,11 @@ impl Opened {
     fn send(&mut self, port: &str, message: &[u8]) {
         if !self.open.iter().any(|o| o.0 == port) && !self.failed.iter().any(|f| f == port) {
             match connect(port) {
-                Some(c) => self.open.push((port.to_owned(), c)),
+                Some((name, c)) => self.open.push((port.to_owned(), name, c)),
                 None => self.failed.push(port.to_owned()),
             }
         }
-        if let Some((_, c)) = self.open.iter_mut().find(|o| o.0 == port) {
+        if let Some((_, _, c)) = self.open.iter_mut().find(|o| o.0 == port) {
             let _ = c.send(message);
         }
     }
@@ -216,8 +258,10 @@ fn forward(orders: &Mutex<Orders>, stop: &AtomicBool) {
             if let Some(tempo) = orders.tempo.take() {
                 leader.set_tempo(tempo);
             }
-            if std::mem::take(&mut orders.reopen) {
-                ports = Opened::default();
+            if let Some(present) = orders.present.take() {
+                ports.open.retain(|o| present.contains(&o.1));
+                ports.failed.clear();
+                leader.rejoin(|name| ports.open.iter().any(|o| o.0 == name));
             }
             if let Some((led, frames)) = orders.led.take() {
                 leader.set_ports(&led, frames, &mut |port, m| ports.send(port, m));
@@ -288,27 +332,31 @@ impl MidiOutputs {
         self.order(|o| o.tempo = Some(tempo));
     }
 
-    /// Opens the ports again, devices having come or gone.
-    pub fn reopen(&self) {
-        self.order(|o| o.reopen = true);
+    /// Devices came or went: opens those back, the others going on untouched.
+    pub fn devices_changed(&self, present: Vec<String>) {
+        self.order(|o| o.present = Some(present));
     }
 }
 
-fn connect(port: &str) -> Option<midir::MidiOutputConnection> {
+fn connect(port: &str) -> Option<(String, midir::MidiOutputConnection)> {
     if !available() {
         return None;
     }
     let output = midir::MidiOutput::new(CLIENT).ok()?;
-    let named = |same: &dyn Fn(&str) -> bool| {
-        let mut ports = output.ports().into_iter();
-        ports.find(|p| output.port_name(p).is_ok_and(|n| same(&n)))
-    };
-    let found = named(&|n| n == port).or_else(|| named(&|n| same_port(port, n)))?;
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let mut ports = output.ports();
+    ports.retain(|p| output.port_name(p).is_ok());
+    let names: Vec<String> = ports
+        .iter()
+        .filter_map(|p| output.port_name(p).ok())
+        .collect();
+    let name = find_port(port, &names)?.to_owned();
+    let found = ports.swap_remove(names.iter().position(|n| *n == name)?);
+    let connection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         output.connect(&found, "AudioStrada output")
     }))
     .ok()?
-    .ok()
+    .ok()?;
+    Some((name, connection))
 }
 
 impl Drop for MidiOutputs {
@@ -355,14 +403,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_port_is_found_again_under_another_number() {
-        assert!(same_port(
-            "SSL 2+:SSL 2+ MIDI 1 16:0",
-            "SSL 2+:SSL 2+ MIDI 1 24:0"
-        ));
-        assert!(!same_port(
-            "SSL 2+:SSL 2+ MIDI 1 16:0",
-            "SSL 2+:SSL 2+ MIDI 2 16:1"
-        ));
+        let names = [
+            "Box:Box MIDI 2 24:1",
+            "Box:Box MIDI 1 24:0",
+            "Box:Box MIDI 1 28:0",
+        ]
+        .map(String::from);
+        let found = |saved| find_port(saved, &names);
+        assert_eq!(found("Box:Box MIDI 1 16:0"), Some("Box:Box MIDI 1 24:0"));
+        assert_eq!(found("Box:Box MIDI 3 16:0"), None);
+        // Two of a kind are told apart by their numbers.
+        assert_eq!(found("Box:Box MIDI 1 28:0"), Some("Box:Box MIDI 1 28:0"));
         assert_eq!(lasting("Synth 12"), "Synth 12");
     }
 

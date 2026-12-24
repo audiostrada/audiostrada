@@ -162,11 +162,18 @@ impl Document {
         };
         let mut punch = project.punch_range;
         let tracks = armed.iter().chain(&midi_tracks).map(|t| t.id).collect();
-        let position = self.player.position();
+        // Joining a leader already playing: from where it is, without a count-in.
+        let led = self
+            .leader_position(std::time::Instant::now())
+            .filter(|_| !self.player.engine().playing());
+        if let Some(position) = led {
+            self.player.locate(position);
+        }
+        let position = led.unwrap_or_else(|| self.player.position());
         let start = punch.map_or(position, |(a, _)| position.max(a));
         let (count_in, pre_roll) = (project.metronome.count_in, project.metronome.pre_roll);
         let mut counted = 0;
-        if count_in + pre_roll > 0 && !self.player.engine().playing() {
+        if count_in + pre_roll > 0 && led.is_none() && !self.player.engine().playing() {
             let tempo = &project.tempo;
             let rate = project.sample_rate;
             // The pre-roll plays bars of the song before where recording starts, which only

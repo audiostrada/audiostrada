@@ -2,6 +2,7 @@
 //! message's jitter averaged out.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,8 +37,12 @@ pub struct Status {
     pub line: Option<Line>,
     /// Where it stands while stopped, with a number that changes each time it says so.
     pub stands: Option<(u64, Place)>,
-    /// The tempo of the clock, once steady.
+    /// Started, its first tick still to come.
+    pub starting: bool,
+    /// The tempo of the clock, once known.
     pub bpm: Option<f64>,
+    /// Known over several beats, to a few hundredths.
+    pub steady: bool,
     /// Something was received lately.
     pub alive: bool,
 }
@@ -53,8 +58,6 @@ const GONE: Duration = Duration::from_millis(500);
 struct State {
     source: Source,
     heard: Option<Instant>,
-    /// Numbers starts, jumps and places.
-    count: u64,
     playing: bool,
     start: u64,
     stands: Option<(u64, Place)>,
@@ -72,10 +75,22 @@ struct State {
     times: VecDeque<(Instant, f64)>,
 }
 
+/// Numbers starts, jumps and places, never the same from one follower to the next.
+static COUNT: AtomicU64 = AtomicU64::new(1);
+
+type Wake = Box<dyn Fn() + Send + Sync>;
+
 /// Fed by the thread of a MIDI input, read by the interface.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Follower {
     state: Mutex<State>,
+    wake: Option<Wake>,
+}
+
+impl std::fmt::Debug for Follower {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Follower").finish_non_exhaustive()
+    }
 }
 
 impl Follower {
@@ -85,14 +100,27 @@ impl Follower {
                 source,
                 ..State::default()
             }),
+            wake: None,
         }
+    }
+
+    /// Calls `wake` when the leader starts, stops or moves.
+    pub fn waking(mut self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.wake = Some(Box::new(wake));
+        self
     }
 
     pub fn message(&self, message: &[u8], now: Instant) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = (state.playing, state.start, state.stands, state.tick < 0);
         match state.source {
             Source::Clock => state.clock(message, now),
             Source::Timecode => state.timecode(message, now),
+        }
+        let changed = before != (state.playing, state.start, state.stands, state.tick < 0);
+        drop(state);
+        if changed && let Some(wake) = &self.wake {
+            wake();
         }
     }
 
@@ -103,13 +131,12 @@ impl Follower {
 }
 
 impl State {
-    fn next(&mut self) -> u64 {
-        self.count += 1;
-        self.count
+    fn next() -> u64 {
+        COUNT.fetch_add(1, Ordering::Relaxed)
     }
 
     fn stand(&mut self, place: Place) {
-        let number = self.next();
+        let number = Self::next();
         self.stands = Some((number, place));
     }
 
@@ -142,7 +169,8 @@ impl State {
             [0xFB, ..] => self.go(self.from),
             [0xFC, ..] => {
                 if std::mem::take(&mut self.playing) {
-                    self.from += self.tick.max(0);
+                    // The tick after the last one is the first once it goes on.
+                    self.from += self.tick + 1;
                     self.stand(Place::Beat(self.from as f64 / 24.0));
                 }
             }
@@ -164,7 +192,7 @@ impl State {
         self.from = from;
         self.tick = -1;
         self.playing = true;
-        self.start = self.next();
+        self.start = Self::next();
     }
 
     /// Average time between ticks.
@@ -221,7 +249,7 @@ impl State {
                     if !self.playing || expected.is_none_or(|e| (e - seconds).abs() > 0.1) {
                         self.times.clear();
                         self.playing = true;
-                        self.start = self.next();
+                        self.start = Self::next();
                     }
                     self.times.push_back((now, seconds));
                     if self.times.len() > 25 {
@@ -260,6 +288,8 @@ impl State {
                 status.bpm = period
                     .filter(|_| self.ticks.len() > ENOUGH || self.settled.is_some())
                     .map(|p| 60.0 / (24.0 * p));
+                status.steady = self.ticks.len() >= WINDOW;
+                status.starting = self.playing && self.tick < 0;
                 if self.playing
                     && self.tick >= 0
                     && let Some(&last) = self.ticks.back()
@@ -366,8 +396,33 @@ mod tests {
         follower.message(&[0xFC], now);
         let status = follower.status(now);
         assert!(status.line.is_none());
-        assert_eq!(status.stands.unwrap().1, Place::Beat(4.0 + 527.0 / 24.0));
+        assert_eq!(status.stands.unwrap().1, Place::Beat(4.0 + 528.0 / 24.0));
+        // Going on without a position, its next tick is the next one.
+        follower.message(&[0xFB], after(now, 0.1));
+        assert!(follower.status(after(now, 0.1)).starting);
+        follower.message(&[0xF8], after(now, 0.11));
+        let line = follower.status(after(now, 0.11)).line.unwrap();
+        assert_eq!(line.place, Place::Beat(4.0 + 528.0 / 24.0));
         assert!(!follower.status(after(now, 2.0)).alive);
+    }
+
+    #[test]
+    fn starts_are_told_at_once_and_numbered_apart_from_one_follower_to_the_next() {
+        use std::sync::Arc;
+        let told = Arc::new(AtomicU64::new(0));
+        let mut starts = Vec::new();
+        for _ in 0..2 {
+            let t = Arc::clone(&told);
+            let follower = Follower::new(Source::Clock).waking(move || {
+                t.fetch_add(1, Ordering::Relaxed);
+            });
+            let now = Instant::now();
+            follower.message(&[0xFA], now);
+            follower.message(&[0xF8], after(now, 0.01));
+            starts.push(follower.status(after(now, 0.01)).line.unwrap().start);
+        }
+        assert_ne!(starts[0], starts[1]);
+        assert_eq!(told.load(Ordering::Relaxed), 4);
     }
 
     #[test]

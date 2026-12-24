@@ -456,6 +456,8 @@ pub struct AudioStradaApp {
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
     sync: sync::Sync,
     link: link::Link,
+    /// The engine the MIDI inputs feed.
+    midi_engine: usize,
     /// MIDI ports present at the last check, to notice devices plugged in or out.
     midi_ports: (Instant, Vec<String>, Vec<String>),
     /// Last logged state of the sound cards and of the stream (rate, frames, dropouts).
@@ -616,6 +618,7 @@ impl AudioStradaApp {
             midi_routes: Vec::new(),
             sync: sync::Sync::default(),
             link: link::Link::default(),
+            midi_engine: 0,
             midi_ports: (
                 Instant::now(),
                 audiostrada_midi::devices::input_names(),
@@ -669,11 +672,18 @@ impl AudioStradaApp {
     /// Swaps in another document and restarts the stream on it.
     /// (Re)opens the enabled MIDI inputs, feeding the current document's engine.
     fn open_midi_inputs(&mut self) {
-        self.midi_inputs = None;
         let doc = self.doc.borrow();
         let shared = std::sync::Arc::clone(doc.player().engine().shared());
+        // Those feeding another document close first.
+        let engine = std::sync::Arc::as_ptr(&shared) as usize;
+        let kept = self
+            .midi_inputs
+            .take()
+            .filter(|_| self.midi_engine == engine);
+        self.midi_engine = engine;
         let disabled = self.prefs.midi_disabled.clone();
         let (inputs, errors) = audiostrada_midi::devices::MidiInputs::open(
+            kept,
             move |name| !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
@@ -770,10 +780,9 @@ impl AudioStradaApp {
         }
         if outputs_changed {
             if let Some(outputs) = &self.midi_outputs {
-                outputs.reopen();
+                outputs.devices_changed(self.midi_ports.2.clone());
             }
             self.midi_routes.clear();
-            self.sync.forget();
         }
     }
 
@@ -790,7 +799,7 @@ impl AudioStradaApp {
         {
             return;
         }
-        doc.player_mut().engine_mut().stop();
+        doc.player_mut().engine_mut().stop_aside();
         if self.prefs.return_on_stop {
             doc.player_mut().locate(self.play_start);
         }
@@ -1359,7 +1368,7 @@ impl AudioStradaApp {
                 .iter()
                 .any(|t| t.armed && !doc.is_instrument_track(t.id));
             // A leader heard is about to start.
-            let led = self.sync.status.alive;
+            let led = self.sync.status.alive && self.prefs.sync.following;
             if player.engine().playing()
                 || doc.recording().is_some()
                 || sounding
@@ -2324,7 +2333,7 @@ impl eframe::App for AudioStradaApp {
         }
         self.stop_at_song_end();
         self.route_midi_outputs();
-        self.synchronize();
+        self.synchronize(ctx);
         self.play_with_others(ctx);
         ctx.request_repaint_after(self.refresh());
     }

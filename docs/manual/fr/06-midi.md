@@ -144,7 +144,8 @@ revient à sa place quand il s'en écarte de plus de 20 ms, jamais au milieu d'u
 **SYNC** du transport, ou *Transport › Suivre l'appareil externe*, arrête et reprend le suivi ;
 son survol dit ce que fait l'appareil.
 
-- Un projet à tempo unique prend celui de l'horloge. Un projet avec des changements de tempo les
+- Un projet à tempo unique prend celui de l'horloge quand l'appareil démarre ; annuler rend
+  l'ancien. Un projet avec des changements de tempo les
   garde : donnez les mêmes à l'appareil.
 - La boucle de la timeline est laissée de côté pendant le suivi : l'appareil a la sienne.
 - Un arrêt à la main tient jusqu'au prochain départ de l'appareil.

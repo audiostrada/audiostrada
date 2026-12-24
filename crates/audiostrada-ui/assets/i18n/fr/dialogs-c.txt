@@ -314,3 +314,6 @@ Bouton dans le transport
 
 Programs and devices with Link on the same network share their tempo and their beat, whoever starts first. Playback starts at the same place of the bar as the others.
 Les logiciels et appareils équipés de Link sur le même réseau partagent leur tempo et leur temps, quel que soit le premier à jouer. La lecture démarre au même endroit de la mesure que les autres.
+
+Tempo of the external device
+Tempo de l'appareil externe
