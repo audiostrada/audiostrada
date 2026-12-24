@@ -1573,7 +1573,7 @@ fn an_instrument_is_frozen_with_its_other_outputs() {
     finish_renders(&mut doc);
     assert!((render(&doc, aux) + 0.5).abs() < 0.001);
     assert!(doc.project().track(track).unwrap().frozen.is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1607,5 +1607,5 @@ fn an_instruments_outputs_are_bounced_and_exported_each_to_its_file() {
     assert_eq!(bounced(&doc), 3);
     doc.history_mut().undo();
     assert_eq!(bounced(&doc), 0);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
