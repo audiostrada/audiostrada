@@ -1760,7 +1760,7 @@ fn set_plugin_window_parent(frame: &eframe::Frame) {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
     let viewports: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
-    let title = |v| viewport_title(ctx, v);
+    let title = |v| windowing::title_of(ctx, v);
     let covered = MAIN_COVERED.load(Ordering::Relaxed);
     let back = ASIDE.with(|a| {
         let a = a.borrow();
@@ -1805,7 +1805,7 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
                 ]
             })?;
             let title = (m.viewport != egui::ViewportId::ROOT)
-                .then(|| viewport_title(ctx, m.viewport))
+                .then(|| windowing::title_of(ctx, m.viewport))
                 .flatten();
             Some((title, union.map(|v| v.round() as i32)))
         });
@@ -1906,11 +1906,11 @@ pub(crate) fn floating_builder(
     builder: egui::ViewportBuilder,
 ) -> egui::ViewportBuilder {
     let builder = builder.with_window_level(floating_level(ctx, id, kind));
-    if cfg!(all(unix, not(target_os = "macos")))
-        && let Some(title) = &builder.title
-    {
-        TITLES.with(|t| t.borrow_mut().insert(id, title.clone()));
-    }
+    // The panels' own titles find them (see `pane_window_title`): no other window has one.
+    let builder = match builder.title.clone() {
+        Some(title) => builder.with_title(windowing::give_title(ctx, id, &title)),
+        None => builder,
+    };
     // Linux: hidden while the main window is minimized, as Windows and macOS do it
     // themselves (see `keep_windows_above`).
     let builder = if cfg!(all(unix, not(target_os = "macos"))) {
@@ -1971,21 +1971,6 @@ static MAIN_COVERED: AtomicBool = AtomicBool::new(false);
 
 /// Linux: whether AudioStrada or one of its plugin windows is the active window.
 static APP_ACTIVE: AtomicBool = AtomicBool::new(true);
-
-thread_local! {
-    /// Linux: each floating viewport's title, from its builder. winit reports none on X11
-    /// (egui's viewport title stays empty), and the system's windows are found by title.
-    static TITLES: RefCell<std::collections::HashMap<egui::ViewportId, String>> =
-        RefCell::new(std::collections::HashMap::new());
-}
-
-/// Linux: the title of a viewport besides the main one, as given to the system.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn viewport_title(ctx: &egui::Context, id: egui::ViewportId) -> Option<String> {
-    TITLES
-        .with(|t| t.borrow().get(&id).cloned())
-        .or_else(|| ctx.input_for(id, |i| i.viewport().title.clone()))
-}
 
 thread_local! {
     /// Linux: the floating windows stepped aside for a menu, and the window showing it.
@@ -2072,7 +2057,7 @@ fn uncover_main(ctx: &egui::Context) {
     #[cfg(all(unix, not(target_os = "macos")))]
     match owner {
         Some(v) if v != egui::ViewportId::ROOT => {
-            if let Some(title) = viewport_title(ctx, v) {
+            if let Some(title) = windowing::title_of(ctx, v) {
                 audiostrada_plugins::window::raise_titled(&title);
             }
         }

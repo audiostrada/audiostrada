@@ -234,6 +234,9 @@ Windowing changes have broken another system almost every time, so:
   their content ([dialog.rs](crates/audiostrada-ui/src/dialog.rs)). A modal one dims the
   window it comes from and takes its clicks. Drawn inside the main window (tests,
   screenshots: `embed_viewports`), they stay egui windows and modals as before.
+- The system's windows are found by their titles, which are therefore unique: `floating_builder`
+  numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
+  Read a window's title with `windowing::title_of`, never from egui.
 - [windowing.rs](crates/audiostrada-ui/src/windowing.rs) notes, at the end of every
   viewport's pass, the menus it shows (its `Foreground` areas while a popup is open) on the
   desktop, in the system's units. `stepping_aside` holds the rule, tested everywhere.
@@ -323,8 +326,8 @@ or other window managers yet.
   `AlwaysOnTop`, `_NET_WM_STATE_ABOVE`) while the active window is AudioStrada's or a plugin
   window (transient for the main one); with another application in front, none does.
   Sandboxed plugin windows do the same in `HostWindow::poll`.
-- **Titles:** winit reports no window title on X11, so egui's viewport titles stay empty.
-  The system's windows are found by the titles `floating_builder` saw (`viewport_title`).
+- **Titles:** winit reports no window title on X11, so egui's viewport titles stay empty:
+  another reason for `windowing::title_of`.
 - **Activation:** Mutter refuses `_NET_ACTIVE_WINDOW` stamped 0 after a newer user action
   (the window only demands attention): `activate` sends the server's time, and checks the
   request: XWayland may drop one sent on a connection closed right after it. The last window
