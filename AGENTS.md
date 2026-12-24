@@ -354,6 +354,10 @@ or other window managers yet.
   closed (the mixer and the piano roll: through View). Window managers that allow it report
   `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks.
 - Plugin windows are `WM_TRANSIENT_FOR` the main window; the transport's keys are grabbed.
+- **Plugin windows open where they were left** (`places`, by title, as long as their process
+  runs; macOS too, Windows with its own `PLACES`): the visible frame's corner is kept and asked
+  for with `USPosition`. Mutter shifts a window opened within a few milliseconds of the previous
+  one's closing: leave a delay when testing it.
 - **Trying it without touching the desktop:** `dbus-run-session gnome-shell --headless
   --wayland --wayland-display=<name> --virtual-monitor 1920x1080 --virtual-monitor 1920x1080`
   runs the same Mutter with two screens and its own XWayland (its display and auth file are in

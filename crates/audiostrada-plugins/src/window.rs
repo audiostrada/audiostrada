@@ -45,6 +45,24 @@ pub fn grabbed_keys() -> Vec<(u32, u16)> {
     GRABBED.lock().map_or_default(|g| g.clone())
 }
 
+/// Where the plugin windows of this process were last left, by title: they open there again.
+/// Windows keeps its own (see its `place`).
+#[cfg(not(windows))]
+mod places {
+    static PLACES: std::sync::Mutex<Vec<(String, [i32; 2])>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn remember(title: &str, place: [i32; 2]) {
+        let mut places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+        places.retain(|(t, _)| t != title);
+        places.push((title.to_owned(), place));
+    }
+
+    pub(super) fn last(title: &str) -> Option<[i32; 2]> {
+        let places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+        places.iter().find(|(t, _)| t == title).map(|&(_, p)| p)
+    }
+}
+
 /// The native handle given to plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeHandle {
@@ -57,7 +75,9 @@ pub enum NativeHandle {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use x11rb::connection::Connection;
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
     use x11rb::protocol::Event;
+    use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{
         AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateWindowAux,
         EventMask, GrabMode, ModMask, PropMode, StackMode, WindowClass,
@@ -502,9 +522,49 @@ mod imp {
         cardinals(connection, parent, b"_NET_WM_STATE").contains(&hidden)
     }
 
+    /// The top left corner of `window` on the desktop, its visible frame included.
+    fn corner(connection: &RustConnection, window: u32, root: u32) -> Option<[i32; 2]> {
+        let at = connection
+            .translate_coordinates(window, root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        // Left, right, top, bottom; nothing without a frame.
+        let frame = cardinals(connection, window, b"_NET_FRAME_EXTENTS");
+        let side = |i: usize| frame.get(i).map_or(0, |&v| v as i32);
+        Some([i32::from(at.dst_x) - side(0), i32::from(at.dst_y) - side(2)])
+    }
+
+    /// Whether the top left corner of a window at `place` is still on a screen.
+    fn on_screen(connection: &RustConnection, root: u32, place: [i32; 2]) -> bool {
+        let (x, y) = (place[0] + 40, place[1] + 10);
+        let monitors = connection
+            .randr_get_monitors(root, true)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        monitors.is_some_and(|m| {
+            m.monitors.iter().any(|m| {
+                let (left, top) = (i32::from(m.x), i32::from(m.y));
+                (left..left + i32::from(m.width)).contains(&x)
+                    && (top..top + i32::from(m.height)).contains(&y)
+            })
+        })
+    }
+
+    /// Asks the window manager to map `window` with its frame's corner at `place` rather than
+    /// where it would put a new window.
+    fn keep_place(connection: &RustConnection, window: u32, place: [i32; 2]) {
+        let hints = WmSizeHints {
+            position: Some((WmSizeHintsSpecification::UserSpecified, place[0], place[1])),
+            ..Default::default()
+        };
+        let _ = hints.set_normal_hints(connection, window);
+    }
+
     pub struct HostWindow {
         connection: RustConnection,
         window: u32,
+        title: String,
         root: u32,
         delete: u32,
         closed: bool,
@@ -533,13 +593,16 @@ mod imp {
                 root.black_pixel,
             );
             let window = connection.generate_id().map_err(|x| e(&x))?;
+            let place =
+                super::places::last(title).filter(|&p| on_screen(&connection, root_window, p));
+            let [x, y] = place.unwrap_or_default();
             connection
                 .create_window(
                     depth,
                     window,
                     root_window,
-                    0,
-                    0,
+                    x as i16,
+                    y as i16,
                     width.max(1) as u16,
                     height.max(1) as u16,
                     0,
@@ -604,12 +667,16 @@ mod imp {
                     .change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &skipped)
                     .map_err(|x| e(&x))?;
             }
+            if let Some(place) = place {
+                keep_place(&connection, window, place);
+            }
             connection.map_window(window).map_err(|x| e(&x))?;
             let grabbed = grab_keys(&connection, window);
             connection.flush().map_err(|x| e(&x))?;
             Ok(Self {
                 connection,
                 window,
+                title: title.to_owned(),
                 root: root_window,
                 delete,
                 closed: false,
@@ -632,6 +699,15 @@ mod imp {
                 .height(height.max(1));
             let _ = self.connection.configure_window(self.window, &aux);
             let _ = self.connection.flush();
+        }
+
+        /// Notes where the window is, but while it is hidden: it was noted before.
+        fn remember_place(&self) {
+            if !self.hidden
+                && let Some(place) = corner(&self.connection, self.window, self.root)
+            {
+                super::places::remember(&self.title, place);
+            }
         }
 
         /// Brings the window to the front and gives it the focus.
@@ -760,6 +836,9 @@ mod imp {
                 let parent = u32::try_from(super::parent()).unwrap_or(0);
                 let minimized = parent != 0 && minimized(&self.connection, parent);
                 if minimized != self.hidden {
+                    if minimized {
+                        self.remember_place();
+                    }
                     self.hidden = minimized;
                     if minimized {
                         let _ = self.connection.unmap_window(self.window);
@@ -854,6 +933,7 @@ mod imp {
 
     impl Drop for HostWindow {
         fn drop(&mut self) {
+            self.remember_place();
             let _ = self.connection.destroy_window(self.window);
             let _ = self.connection.flush();
         }
@@ -2360,11 +2440,30 @@ mod imp {
         }
     }
 
+    /// The top left corner of a window, in AppKit's coordinates (upwards).
+    fn top_left(window: &NSWindow) -> NSPoint {
+        let f = window.frame();
+        NSPoint::new(f.origin.x, f.origin.y + f.size.height)
+    }
+
+    /// Whether the title bar of a window whose top left corner is `place` is still on a screen.
+    fn on_screen(place: [i32; 2], mtm: MainThreadMarker) -> bool {
+        let (x, y) = (f64::from(place[0]) + 40.0, f64::from(place[1]) - 10.0);
+        let screens = NSScreen::screens(mtm);
+        (0..screens.count()).any(|i| {
+            let f = screens.objectAtIndex(i).frame();
+            (f.origin.x..f.origin.x + f.size.width).contains(&x)
+                && (f.origin.y..f.origin.y + f.size.height).contains(&y)
+        })
+    }
+
     /// An AppKit window whose content view holds the plugin's editor. Its process cannot be
     /// owned by AudioStrada's window (another process): it floats above AudioStrada's windows
     /// while AudioStrada is in use instead.
     pub struct HostWindow {
         window: Retained<NSWindow>,
+        /// Opened where it was last left: its top left corner stays there when it is sized.
+        placed: bool,
         mtm: MainThreadMarker,
         /// Ordered out while AudioStrada's main window is minimized or hidden.
         hidden: bool,
@@ -2392,11 +2491,16 @@ mod imp {
             unsafe { window.setReleasedWhenClosed(false) };
             window.setTitle(&NSString::from_str(title));
             window.center();
+            let place = super::places::last(title).filter(|&p| on_screen(p, mtm));
+            if let Some([x, y]) = place {
+                window.setFrameTopLeftPoint(NSPoint::new(f64::from(x), f64::from(y)));
+            }
             join_full_screen(&window);
             keep_above(&window, true, band_level());
             watch_keys(window.windowNumber());
             let mut host = Self {
                 window,
+                placed: place.is_some(),
                 mtm,
                 hidden: false,
                 checked: Instant::now(),
@@ -2414,7 +2518,11 @@ mod imp {
 
         pub fn resize(&mut self, width: u32, height: u32) {
             let size = NSSize::new(f64::from(width.max(1)), f64::from(height.max(1)));
+            let corner = top_left(&self.window);
             self.window.setContentSize(size);
+            if self.placed {
+                self.window.setFrameTopLeftPoint(corner);
+            }
         }
 
         pub fn raise(&mut self) {
@@ -2463,6 +2571,9 @@ mod imp {
     impl Drop for HostWindow {
         fn drop(&mut self) {
             forget_keys(self.window.windowNumber());
+            let corner = top_left(&self.window);
+            let place = [corner.x.round() as i32, corner.y.round() as i32];
+            super::places::remember(&self.window.title().to_string(), place);
             self.window.close();
         }
     }
@@ -2670,6 +2781,47 @@ mod tests {
         settle(&mut host);
         assert!(mapped(), "back with it");
         set_parent(0);
+    }
+
+    /// A plugin window moved then closed opens again where it was; one left on a screen since
+    /// gone does not. Needs AUDIOSTRADA_TEST_X11_KEYS and a display (Xvfb).
+    #[test]
+    fn plugin_windows_open_where_they_were_left() {
+        use x11rb::protocol::xproto::ConfigureWindowAux;
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let open = || {
+            let host = HostWindow::new("moved", 200, 100).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            host
+        };
+        let place = |host: &HostWindow| {
+            let NativeHandle::X11(window) = host.handle() else {
+                unreachable!()
+            };
+            let at = c.translate_coordinates(window, root, 0, 0).unwrap();
+            let at = at.reply().unwrap();
+            (window, [at.dst_x, at.dst_y])
+        };
+        let host = open();
+        let (window, first) = place(&host);
+        let aux = ConfigureWindowAux::new().x(333).y(222);
+        c.configure_window(window, &aux).unwrap();
+        c.sync().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (_, moved) = place(&host);
+        assert_ne!(moved, first);
+        drop(host);
+        for _ in 0..3 {
+            let host = open();
+            assert_eq!(place(&host).1, moved, "where it was left, without drifting");
+        }
+        places::remember("moved", [30000, 30000]);
+        assert_ne!(place(&open()).1, [30000, 30000]);
     }
 
     /// AudioStrada's other windows are kept transient for the main one, but those stepping

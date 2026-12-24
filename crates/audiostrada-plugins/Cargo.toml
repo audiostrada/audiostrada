@@ -24,7 +24,7 @@ tracing.workspace = true
 libc.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-x11rb.workspace = true
+x11rb = { workspace = true, features = ["randr"] }
 
 # XTest presses keys in the window tests.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
