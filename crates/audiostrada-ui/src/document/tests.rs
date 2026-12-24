@@ -1537,6 +1537,29 @@ fn finish_renders(doc: &mut Document) {
     assert!(doc.export_progress().is_none());
 }
 
+#[test]
+fn an_output_of_a_plugin_on_a_bus_is_rendered_as_long_as_what_plays_into_it() {
+    let (dir, mut doc, [track, aux, _]) = with_plugin_outputs("bus-outputs");
+    doc.history_mut().edit("Bus", |p| {
+        let insert = p.track(track).unwrap().inserts[0].id;
+        let bus = routing::add_bus(p, "Bus");
+        routing::place_insert(
+            p,
+            (Channel::Track(track), insert),
+            (Channel::Track(bus), false, 0),
+            false,
+        );
+        routing::set_parent(p, track, Some(bus)).unwrap();
+    });
+    assert!(routing::output_source(doc.project(), aux).is_some_and(|s| s != track));
+    doc.freeze(aux).unwrap();
+    finish_renders(&mut doc);
+    let frozen = doc.project().track(aux).unwrap().frozen.expect("frozen");
+    let level = middle(&doc.resolve(&doc.project().sources[&frozen.source].path));
+    assert!((level + 0.5).abs() < 0.001, "{level}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a file plays in its middle.
 fn middle(path: &std::path::Path) -> f32 {
     audiostrada_media::load(path).unwrap().channel(0)[4800]
@@ -1568,6 +1591,17 @@ fn an_instrument_is_frozen_with_its_other_outputs() {
     // One of its outputs unfrozen: the instrument plays again, and all of them.
     doc.unfreeze(aux);
     assert!(doc.project().tracks.iter().all(|t| t.frozen.is_none()));
+    // An output added while it renders: nothing is frozen without it.
+    let output = doc.project().track(aux).unwrap().plugin_output.unwrap();
+    doc.history_mut().edit("Out", |p| {
+        routing::remove_output(p, output.insert, output.channel)
+    });
+    let _ = doc.take_messages();
+    doc.freeze(track).unwrap();
+    doc.history_mut().undo();
+    finish_renders(&mut doc);
+    assert!(doc.project().tracks.iter().all(|t| t.frozen.is_none()));
+    assert_eq!(doc.take_messages().len(), 1);
     // An output frozen alone.
     doc.freeze(aux).unwrap();
     finish_renders(&mut doc);
@@ -1578,7 +1612,7 @@ fn an_instrument_is_frozen_with_its_other_outputs() {
 
 #[test]
 fn an_instruments_outputs_are_bounced_and_exported_each_to_its_file() {
-    let (dir, mut doc, [track, ..]) = with_plugin_outputs("stem-outputs");
+    let (dir, mut doc, [track, aux, _]) = with_plugin_outputs("stem-outputs");
     let settings = ExportSettings {
         stems: true,
         mix: true,
@@ -1598,8 +1632,19 @@ fn an_instruments_outputs_are_bounced_and_exported_each_to_its_file() {
         let level = middle(&dir.join(format!("{file}.{ext}")));
         assert!((level - value).abs() < 0.01, "{file}: {level}");
     }
+    // An output muted stays so.
+    doc.history_mut()
+        .edit("Mute", |p| p.track_mut(aux).unwrap().mute = true);
     doc.bounce(track).unwrap();
     finish_renders(&mut doc);
+    let muted: Vec<bool> = doc
+        .project()
+        .tracks
+        .iter()
+        .filter(|t| t.name.ends_with("(bounce)"))
+        .map(|t| t.mute)
+        .collect();
+    assert_eq!(muted.iter().filter(|m| **m).count(), 1);
     let bounced = |doc: &Document| {
         let tracks = doc.project().tracks.iter();
         tracks.filter(|t| t.name.ends_with("(bounce)")).count()

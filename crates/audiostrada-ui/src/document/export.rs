@@ -252,8 +252,8 @@ pub(super) struct Exporting {
     written: usize,
     errors: Vec<String>,
     freeze: bool,
-    /// Said once all is done.
-    message: Option<&'static str>,
+    /// Tracks frozen or bounced, applied together once all are rendered.
+    ready: Vec<Finished>,
 }
 
 /// Rendered audio: left, right, rate.
@@ -426,13 +426,28 @@ fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
             .chain(routing::output_source(project, t.id))
             .collect()
     };
+    // As long as what is heard, or what plays into the instruments it is an output of.
+    let feeding = |id: TrackId| {
+        let sent = move |t: &&Arc<Track>| t.sends.iter().any(|s| s.target == id);
+        project.tracks.iter().filter(sent).map(|t| t.id)
+    };
+    let mut lasting = heard.to_vec();
+    let mut i = 0;
+    while i < lasting.len() {
+        let id = lasting[i];
+        let mut into: Vec<TrackId> = routing::output_source(project, id).into_iter().collect();
+        if i >= heard.len() {
+            into.extend(routing::subtree(project, id));
+            into.extend(feeding(id));
+        }
+        into.retain(|t| !lasting.contains(t));
+        lasting.extend(into);
+        i += 1;
+    }
     let end = project
         .tracks
         .iter()
-        .filter(|t| {
-            let outputs = || routing::output_strips(project, t.id);
-            heard.contains(&t.id) || outputs().iter().any(|o| heard.contains(o))
-        })
+        .filter(|t| lasting.contains(&t.id))
         .flat_map(|t| t.clips.iter().map(|c| c.end()))
         .max()
         .unwrap_or(0);
@@ -452,8 +467,7 @@ fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
         wanted.push(id);
         next.extend(sources(t));
         next.extend(routing::subtree(project, id));
-        let feeding = |t: &&Arc<Track>| t.sends.iter().any(|s| s.target == id);
-        next.extend(project.tracks.iter().filter(feeding).map(|t| t.id));
+        next.extend(feeding(id));
     }
     project
         .tracks
@@ -725,7 +739,7 @@ impl Document {
             written: 0,
             errors: Vec::new(),
             freeze,
-            message: None,
+            ready: Vec::new(),
         });
     }
 
@@ -830,7 +844,7 @@ impl Document {
     /// Renders a track with its inserts to a file and plays that instead (freeze). The strips
     /// of an instrument's other outputs are rendered first, each to its own file.
     pub fn freeze(&mut self, track: TrackId) -> Result<(), String> {
-        let mut tracks = routing::output_strips(self.project(), track);
+        let mut tracks = routing::all_output_strips(self.project(), track);
         tracks.retain(|&t| self.project().track(t).is_some_and(|t| t.frozen.is_none()));
         tracks.push(track);
         self.render_tracks(&tracks, JobKind::Freeze, "frozen")
@@ -838,7 +852,7 @@ impl Document {
 
     /// Renders a track with its inserts onto a new track and mutes the original.
     pub fn bounce(&mut self, track: TrackId) -> Result<(), String> {
-        let mut tracks = routing::output_strips(self.project(), track);
+        let mut tracks = routing::all_output_strips(self.project(), track);
         tracks.push(track);
         self.render_tracks(&tracks, JobKind::Bounce, "bounce")
     }
@@ -1136,10 +1150,14 @@ impl Document {
     pub fn unfreeze(&mut self, track: TrackId) {
         self.history.edit(tr("Unfreeze track"), |p| {
             // An output of a frozen instrument has nothing to play without it.
-            let track = routing::output_source(p, track)
-                .filter(|&s| p.track(s).is_some_and(|t| t.frozen.is_some()))
-                .unwrap_or(track);
-            for id in routing::output_strips(p, track).into_iter().chain([track]) {
+            let mut track = track;
+            while let Some(source) = routing::output_source(p, track)
+                && p.track(source).is_some_and(|t| t.frozen.is_some())
+            {
+                track = source;
+            }
+            let strips = routing::all_output_strips(p, track);
+            for id in strips.into_iter().chain([track]) {
                 if let Some(t) = p.track_mut(id) {
                     t.frozen = None;
                 }
@@ -1214,14 +1232,7 @@ impl Document {
                 Ok(Ok(f)) => {
                     e.written += 1;
                     match f.kind {
-                        JobKind::Freeze(track) => {
-                            self.apply_freeze(track, &f);
-                            e.message = Some(tr("Track frozen"));
-                        }
-                        JobKind::Bounce(track) => {
-                            self.apply_bounce(track, &f);
-                            e.message = Some(tr("Track bounced to a new track"));
-                        }
+                        JobKind::Freeze(_) | JobKind::Bounce(_) => e.ready.push(f),
                         JobKind::Consolidate { track, start, end } => {
                             self.apply_consolidate(track, start, end, &f)
                         }
@@ -1244,7 +1255,12 @@ impl Document {
             self.exporting = Some(e);
             return;
         }
-        self.messages.extend(e.message.map(str::to_owned));
+        if e.errors.is_empty() {
+            match self.apply_renders(&e.ready) {
+                Ok(message) => self.messages.extend(message.map(str::to_owned)),
+                Err(error) => e.errors.push(error),
+            }
+        }
         self.messages.extend(
             e.errors
                 .iter()
@@ -1269,6 +1285,45 @@ impl Document {
         }
     }
 
+    /// Freezes or bounces the tracks rendered, all of them or none: an instrument frozen without
+    /// one of its outputs would lose it. What is said once done.
+    fn apply_renders(&mut self, ready: &[Finished]) -> Result<Option<&'static str>, String> {
+        let frozen: Vec<TrackId> = ready
+            .iter()
+            .filter_map(|f| match f.kind {
+                JobKind::Freeze(track) => Some(track),
+                _ => None,
+            })
+            .collect();
+        let p = self.project();
+        let whole = frozen.iter().all(|&track| {
+            routing::output_strips(p, track)
+                .iter()
+                .all(|s| frozen.contains(s) || p.track(*s).is_some_and(|t| t.frozen.is_some()))
+        });
+        if !whole {
+            return Err(
+                tr("the outputs of the instrument changed meanwhile: freeze it again").into(),
+            );
+        }
+        let mut message = None;
+        for f in ready {
+            match f.kind {
+                JobKind::Freeze(track) => {
+                    self.apply_freeze(track, f);
+                    message = Some(tr("Track frozen"));
+                }
+                JobKind::Bounce(track) => {
+                    self.apply_bounce(track, f);
+                    message = Some(tr("Track bounced to a new track"));
+                }
+                _ => {}
+            }
+        }
+        self.history.end_gesture();
+        Ok(message)
+    }
+
     fn apply_bounce(&mut self, track: TrackId, finished: &Finished) {
         let source = self.rendered_source(finished);
         self.history.edit_merged(tr("Bounce track"), "bounce", |p| {
@@ -1284,6 +1339,8 @@ impl Document {
                 t.color = original.color;
                 t.parent = original.parent;
                 t.stereo = true;
+                // An output left out of the mix stays out.
+                t.mute = original.plugin_output.is_some() && original.mute;
             }
             if let Some(t) = p.track_mut(track) {
                 t.mute = true;

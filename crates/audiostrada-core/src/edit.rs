@@ -16,6 +16,18 @@ use crate::model::{
 };
 use crate::tempo::TempoMap;
 
+/// Copies tracks, those playing an output of a plugin copied too with it only.
+pub fn duplicate_tracks(project: &mut Project, ids: &[TrackId]) -> Vec<TrackId> {
+    let with: Vec<TrackId> = ids
+        .iter()
+        .flat_map(|&id| crate::routing::all_output_strips(project, id))
+        .collect();
+    ids.iter()
+        .filter(|id| !with.contains(id))
+        .filter_map(|&id| duplicate_track(project, id))
+        .collect()
+}
+
 /// Copies a track (clips, playlists, inserts, sends, automation) just below it, or below its
 /// folder content; returns the copy.
 pub fn duplicate_track(project: &mut Project, id: TrackId) -> Option<TrackId> {
@@ -32,18 +44,25 @@ pub fn duplicate_track(project: &mut Project, id: TrackId) -> Option<TrackId> {
     for clip in copy.all_clips_mut() {
         clip.id = project.new_clip_id();
     }
-    let mut renewed = Vec::new();
+    // Two strips cannot play the same output.
+    copy.plugin_output = None;
+    let ids = |list: &[crate::Insert]| -> Vec<crate::InsertId> {
+        crate::routing::flatten(list).iter().map(|i| i.id).collect()
+    };
+    let old = ids(&copy.inserts);
     for insert in &mut copy.inserts {
-        let old = insert.id;
         crate::routing::renew_ids(project, insert, &mut copy.automation);
-        renewed.push((old, insert.id));
     }
+    let renewed: Vec<_> = old.into_iter().zip(ids(&copy.inserts)).collect();
     let new = copy.id;
     // The strips of its plugins' other outputs come along, playing the copies' outputs.
     let strips = crate::routing::output_strips(project, id);
     project.tracks.insert(last + 1, std::sync::Arc::new(copy));
     for strip in strips.into_iter().rev() {
-        let Some(output) = project.track(strip).and_then(|t| t.plugin_output) else {
+        let Some((output, parent)) = project
+            .track(strip)
+            .and_then(|t| Some((t.plugin_output?, t.parent)))
+        else {
             continue;
         };
         let insert = renewed.iter().find(|(old, _)| *old == output.insert);
@@ -51,7 +70,10 @@ pub fn duplicate_track(project: &mut Project, id: TrackId) -> Option<TrackId> {
             if let Some(t) = project.track_mut(copied) {
                 t.plugin_output = Some(crate::model::PluginOutput { insert, ..output });
             }
-            crate::routing::move_tracks(project, &[copied], new, true);
+            // Beside the copy, unless it goes to a bus of its own.
+            if parent == project.track(new).and_then(|t| t.parent) {
+                crate::routing::move_tracks(project, &[copied], new, true);
+            }
         }
     }
     Some(new)

@@ -1968,7 +1968,7 @@ impl ProjectPlayer {
         let track = project
             .tracks
             .iter()
-            .find(|t| t.inserts.iter().any(|i| i.id == insert))?;
+            .find(|t| routing::find_insert(project, Channel::Track(t.id), insert).is_some())?;
         let inserts = &self.tracks.get(&track.id)?.channel.inserts;
         let slot = inserts.iter().find(|n| n.id == insert)?;
         match &slot.kind {
@@ -3854,7 +3854,22 @@ mod tests {
             p.remove_track(mono);
         });
         check(heard(&mut f), 0.5, 0.5, "back to the main output");
+        // Bypassed, the plugin's other outputs fade out without coming back.
         let _ = heard;
+        add(&mut f, 0);
+        for _ in 0..6 {
+            f.player.sync(f.history.project(), None, &f.media);
+            render(&mut processor, 10);
+            f.player.update();
+        }
+        f.history.edit("Bypass", |p| {
+            routing::set_bypass(p, Channel::Track(t), insert, true)
+        });
+        f.player.sync(f.history.project(), None, &f.media);
+        let fading = render(&mut processor, 12);
+        let ends = (fading[0], fading[fading.len() - 1]);
+        assert!(ends.0.abs() < 0.002 && close(ends.1, 0.5), "{ends:?}");
+        assert!(fading.windows(2).all(|w| w[1] >= w[0] - 1e-4), "{fading:?}");
         drop(processor);
         f.player.update();
         std::fs::remove_dir_all(&f.dir).unwrap();

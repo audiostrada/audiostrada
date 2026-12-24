@@ -1332,6 +1332,10 @@ impl PluginProcessor for Lv2Processor {
         crate::fill_inputs(&mut self.inputs, left, right, n);
         self.reset_atoms();
         self.write_midi(midi, n);
+        // An output left alone plays nothing, not the block before.
+        for buffer in self.outputs.iter_mut().skip(2) {
+            buffer[..n].fill(0.0);
+        }
         // SAFETY: every port is connected to a buffer of at least `max` frames.
         unsafe { ((*(*self.instance).descriptor).run)((*self.instance).handle, n as u32) };
         if let Some((_, responses, interface)) = &mut self.worker {

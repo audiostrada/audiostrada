@@ -2151,3 +2151,6 @@ Une sortie d'un instrument. Cliquez pour la sélectionner, glissez pour la dépl
 
 Plays the output {name} of {track}. Click to select its track
 Joue la sortie {name} de {track}. Cliquez pour sélectionner sa piste
+
+the outputs of the instrument changed meanwhile: freeze it again
+les sorties de l'instrument ont changé entre-temps : gelez-le à nouveau

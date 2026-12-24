@@ -77,7 +77,7 @@ pub fn output_strips(project: &Project, id: TrackId) -> Vec<TrackId> {
         .iter()
         .filter(|t| {
             t.plugin_output
-                .is_some_and(|o| track.inserts.iter().any(|i| i.id == o.insert))
+                .is_some_and(|o| find_in(&track.inserts, o.insert).is_some())
         })
         .map(|t| t.id)
         .collect()
@@ -89,8 +89,23 @@ pub fn output_source(project: &Project, id: TrackId) -> Option<TrackId> {
     project
         .tracks
         .iter()
-        .find(|t| t.inserts.iter().any(|i| i.id == output.insert))
+        .find(|t| find_in(&t.inserts, output.insert).is_some())
         .map(|t| t.id)
+}
+
+/// The strips of the outputs of track `id`, and of the plugins on those strips in turn.
+pub fn all_output_strips(project: &Project, id: TrackId) -> Vec<TrackId> {
+    let mut out = output_strips(project, id);
+    let mut i = 0;
+    while i < out.len() {
+        for strip in output_strips(project, out[i]) {
+            if strip != id && !out.contains(&strip) {
+                out.push(strip);
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Gives an output of a plugin of `track` a strip of its own, after the track and the strips
@@ -106,10 +121,17 @@ pub fn add_output(
         t.plugin_output
             .is_some_and(|o| (o.insert, o.channel) == (output.insert, output.channel))
     };
-    if !owner.inserts.iter().any(|i| i.id == output.insert) || project.tracks.iter().any(taken) {
+    if find_in(&owner.inserts, output.insert).is_none() || project.tracks.iter().any(taken) {
         return None;
     }
     let (color, parent) = (owner.color, owner.parent);
+    // Heard where the track is: by its sends alone when it is out of the mix.
+    let master_send = owner.master_send;
+    let sends = if master_send {
+        Vec::new()
+    } else {
+        owner.sends.clone()
+    };
     // In the order of the plugin's outputs.
     let after = project
         .tracks
@@ -125,6 +147,8 @@ pub fn add_output(
         t.color = color;
         t.stereo = true;
         t.plugin_output = Some(output);
+        t.master_send = master_send;
+        t.sends = sends;
     }
     move_tracks(project, &[new], after, true);
     Some(new)
@@ -1690,6 +1714,47 @@ mod tests {
             .collect();
         assert_eq!(channels, [0, 2]);
         assert_eq!(output_strips(&p, a), [kick, hats]);
+        // A strip routed elsewhere stays there in the copy, and one copied alone is a plain bus.
+        let other = add_bus(&mut p, "Other");
+        set_parent(&mut p, hats, Some(other)).unwrap();
+        let again = crate::edit::duplicate_track(&mut p, a).unwrap();
+        let parents: Vec<_> = output_strips(&p, again)
+            .iter()
+            .map(|&s| p.track(s).unwrap().parent)
+            .collect();
+        assert_eq!(parents, [Some(bus), Some(other)]);
+        p.remove_track(again);
+        let alone = crate::edit::duplicate_track(&mut p, kick).unwrap();
+        assert_eq!(p.track(alone).unwrap().plugin_output, None);
+        p.remove_track(alone);
+        set_parent(&mut p, hats, Some(bus)).unwrap();
+        // Selected with the instrument, they are copied once.
+        let count = p.tracks.len();
+        let copies = crate::edit::duplicate_tracks(&mut p, &[kick, a, hats]);
+        assert_eq!((copies.len(), p.tracks.len()), (1, count + 3));
+        p.remove_track(copies[0]);
+        // In a branch of a parallel chain, the plugin keeps them.
+        let chain = add_parallel(&mut p, Channel::Track(a), 0).unwrap();
+        move_within(&mut p, Channel::Track(a), drums, (Some((chain, 1)), 0)).unwrap();
+        assert_eq!(output_strips(&p, a).len(), 2);
+        assert_eq!(output_source(&p, kick), Some(a));
+        let more = add_output(&mut p, a, output(6), "More").unwrap();
+        let copy_in_branch = crate::edit::duplicate_track(&mut p, a).unwrap();
+        assert_eq!(output_strips(&p, copy_in_branch).len(), 3);
+        p.remove_track(copy_in_branch);
+        remove_output(&mut p, drums, 6);
+        assert!(p.track(more).is_none());
+        move_within(&mut p, Channel::Track(a), drums, (None, 0)).unwrap();
+        remove_insert(&mut p, Channel::Track(a), chain);
+        // Out of the mix, heard through a send: so is a new output.
+        add_send(&mut p, a, b).unwrap();
+        p.track_mut(a).unwrap().master_send = false;
+        let sent = add_output(&mut p, a, output(6), "Sent").unwrap();
+        let strip = p.track(sent).unwrap();
+        assert!(!strip.master_send && strip.sends[0].target == b);
+        remove_output(&mut p, drums, 6);
+        p.track_mut(a).unwrap().master_send = true;
+        remove_send(&mut p, a, b);
         // Gone with the plugin, and back when that is undone.
         let mut history = crate::History::new(p);
         history.edit("Remove", |p| remove_insert(p, Channel::Track(a), drums));

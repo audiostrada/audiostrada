@@ -1169,10 +1169,10 @@ impl PluginProcessor for Vst2Processor {
             }
         }
         crate::fill_inputs(&mut self.buffers_in, left, right, n);
-        if self.accumulating {
-            for buffer in &mut self.buffers_out {
-                buffer[..n].fill(0.0);
-            }
+        // An output left alone plays nothing, not the block before.
+        let kept = if self.accumulating { 0 } else { 2 };
+        for buffer in self.buffers_out.iter_mut().skip(kept) {
+            buffer[..n].fill(0.0);
         }
         // SAFETY: the pointers lead to buffers of at least `n` frames, alive for the call.
         unsafe {

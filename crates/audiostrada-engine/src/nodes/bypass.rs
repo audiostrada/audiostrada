@@ -36,6 +36,24 @@ impl BypassFade {
         !bypass && self.mix == 0.0
     }
 
+    /// The share of the effect's sound now.
+    pub fn mix(&self) -> f32 {
+        self.mix
+    }
+
+    /// Fades another output of the effect, from the share `from` the block began at.
+    pub fn fade(&self, out: &mut [f32], from: f32, bypass: bool) {
+        if from == self.mix && self.mix == 1.0 {
+            return;
+        }
+        let step = if bypass { -self.step } else { self.step };
+        let mut mix = from;
+        for s in out {
+            mix = (mix + step).clamp(0.0, 1.0);
+            *s *= mix;
+        }
+    }
+
     /// Keeps the input aside when the block will be blended with it.
     pub fn keep(&mut self, left: &[f32], right: &[f32], bypass: bool) {
         let target = if bypass { 0.0 } else { 1.0 };

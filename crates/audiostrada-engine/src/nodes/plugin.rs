@@ -68,8 +68,6 @@ pub struct PluginNode {
     key: [Vec<f32>; 2],
     levels: Levels,
     fade: BypassFade,
-    /// Level the other outputs ended the last block at: they fade with the bypass.
-    others: f32,
 }
 
 impl std::fmt::Debug for PluginNode {
@@ -108,7 +106,6 @@ impl PluginNode {
                 key: [Vec::new(), Vec::new()],
                 levels,
                 fade: BypassFade::new(),
-                others: 1.0,
             },
             PluginControls {
                 to_plugin,
@@ -216,7 +213,6 @@ impl Processor for PluginNode {
                 layer.collect();
             }
             self.levels.bypassed(left, right);
-            self.others = 0.0;
             return;
         }
         self.fade.keep(left, right, bypass);
@@ -260,25 +256,19 @@ impl Processor for PluginNode {
             left.fill(0.0);
             right.fill(0.0);
         }
+        let from = self.fade.mix();
         self.fade.blend(left, right, bypass);
         self.levels.output(left, right);
-        let target = if bypass { 0.0 } else { 1.0 };
-        let step = (target - self.others) / n.max(1) as f32;
         for ch in MAIN_CHANNELS..b.output_channels() {
             let out = b.output(ch);
             if !self.processor.read_output(ch - MAIN_CHANNELS, out)
                 || out.iter().any(|s| !s.is_finite())
             {
                 out.fill(0.0);
-            } else if step != 0.0 {
-                let mut level = self.others;
-                for s in out {
-                    level += step;
-                    *s *= level;
-                }
+            } else {
+                self.fade.fade(out, from, bypass);
             }
         }
-        self.others = target;
     }
 
     fn reset(&mut self) {
