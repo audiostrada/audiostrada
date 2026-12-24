@@ -28,6 +28,7 @@ pub mod extension;
 mod favorites;
 mod files;
 mod frame_stats;
+mod hardware_editor;
 pub(crate) use audiostrada_editors::gear;
 mod host;
 pub use audiostrada_editors::{i18n, trf};
@@ -2290,8 +2291,15 @@ impl eframe::App for AudioStradaApp {
                 ));
             }
         }
-        let inputs = self.host.stream().map_or(0, |s| s.info().inputs as usize);
-        self.doc.borrow_mut().set_stream_inputs(inputs);
+        let stream = self.host.stream().map_or_else(Default::default, |s| {
+            let info = s.info();
+            document::StreamShape {
+                inputs: info.inputs as usize,
+                outputs: info.outputs as usize,
+                buffer_ms: info.buffer_latency_ms() as f32,
+            }
+        });
+        self.doc.borrow_mut().set_stream(stream);
         self.run_requests(ctx);
         self.reveal_clip(ctx);
         self.follow_selection();

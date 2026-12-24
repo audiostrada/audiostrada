@@ -8031,3 +8031,90 @@ Cabine
 
 Guitar: Psychedelic
 Guitare : Psychédélique
+
+Hardware insert
+Insert matériel
+
+External gear on a track: sent to the interface's outputs, back through its inputs, in time with the other tracks.
+Un appareil externe sur une piste : envoyé aux sorties de l'interface, repris par ses entrées, calé avec les autres pistes.
+
+Out {first}-{second}
+Sort. {first}-{second}
+
+Out {output}
+Sort. {output}
+
+Connections
+Branchements
+
+Send to
+Envoi vers
+
+Return from
+Retour de
+
+Levels
+Niveaux
+
+Sent
+Envoyé
+
+Returned
+Reçu
+
+Round trip
+Aller-retour
+
+Measured with
+Mesuré avec
+
+Measure
+Mesurer
+
+Sends a short noise to the gear and times its return. Playback stops meanwhile.
+Envoie un bruit bref à l'appareil et chronomètre son retour. La lecture s'arrête pendant ce temps.
+
+No audio device is running.
+Aucun périphérique audio n'est démarré.
+
+Outputs 1-2 play the mix: set more outputs, and the inputs to return from, in Preferences › Audio.
+Les sorties 1-2 jouent le mixage : ajoutez des sorties, et les entrées du retour, dans Préférences › Audio.
+
+The audio device does not have these outputs or inputs now.
+Le périphérique audio n'a pas ces sorties ou ces entrées en ce moment.
+
+Choose where the gear is plugged; until then the sound goes through unchanged.
+Choisissez où l'appareil est branché ; d'ici là, le son passe sans changement.
+
+The audio buffer or rate changed since the round trip was measured: measure again.
+Le tampon ou la fréquence audio a changé depuis la mesure de l'aller-retour : mesurez à nouveau.
+
+Measure the round trip to keep this track in time with the others.
+Mesurez l'aller-retour pour garder cette piste calée avec les autres.
+
+Exports and freezing go through the gear in real time. Freeze the track to keep its sound without it.
+Les exports et le gel passent par l'appareil en temps réel. Gelez la piste pour garder son son sans lui.
+
+The hardware inserts lost the audio device: it stopped, or the computer could not keep up in real time. Try again, with a larger buffer if needed.
+Les inserts matériels ont perdu le périphérique audio : il s'est arrêté, ou l'ordinateur n'a pas suivi en temps réel. Réessayez, avec un tampon plus grand si besoin.
+
+Hardware inserts need the audio device: none is running. Start it, or bypass them.
+Les inserts matériels ont besoin du périphérique audio : aucun n'est démarré. Démarrez-le, ou contournez-les.
+
+Stop the recording first: hardware inserts need the audio device.
+Arrêtez d'abord l'enregistrement : les inserts matériels ont besoin du périphérique audio.
+
+A hardware insert uses outputs or inputs the audio device does not have now. Enable more in Preferences › Audio.
+Un insert matériel utilise des sorties ou des entrées que le périphérique audio n'a pas en ce moment. Activez-en d'autres dans Préférences › Audio.
+
+Choose an output and an input first.
+Choisissez d'abord une sortie et une entrée.
+
+Measure the round trip
+Mesurer l'aller-retour
+
+Round trip measured: {ms} ms ({samples} samples)
+Aller-retour mesuré : {ms} ms ({samples} échantillons)
+
+Nothing came back from the gear: check the cables, the levels, and the output and input chosen.
+Rien n'est revenu de l'appareil : vérifiez les câbles, les niveaux, et la sortie et l'entrée choisies.

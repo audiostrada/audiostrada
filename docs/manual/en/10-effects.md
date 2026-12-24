@@ -400,6 +400,29 @@ alignment in milliseconds and phase rotation.
 
 <!-- effect:utility -->
 
+### Hardware insert
+
+External gear on a track, a bus or the master: a compressor, an EQ, a pedal behind a reamp box.
+The sound goes to outputs of the audio interface, through the gear, and back by its inputs; the
+other tracks wait for it, so everything stays in time.
+
+1. In *Preferences › Audio*, open enough outputs and inputs. Outputs 1-2 play the mix, so the
+   gear takes the outputs from 3 on.
+2. Add the insert, choose the outputs it sends to and the inputs it returns from (*Mono* for a
+   single cable each way).
+3. **Measure**: a short noise goes through the gear and its return is timed. Turn off echoes and
+   reverbs on the gear for the measurement. *Time* can also be set by hand.
+
+*Send* and *Return* set the levels each way, *Mix* blends the return with the track, already
+lined up. Bypassed, nothing is sent. Measure again after changing the audio buffer or the sample
+rate: the editor says when it is needed.
+
+Save a preset for each piece of gear, plugged where it always is. One piece of gear serves one
+insert at a time: to use it on several tracks, freeze them one after the other. Exports,
+freezing and bouncing go through the gear in real time.
+
+<!-- effect:hardware -->
+
 ### Strada-Correct
 
 Automatic pitch correction for the voice, from a light touch to the stepped, synthetic voice.

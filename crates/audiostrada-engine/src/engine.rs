@@ -14,6 +14,7 @@ use audiostrada_rt::{Receiver, Sender, channel, permit_alloc};
 
 use crate::automation::AutomationSet;
 use crate::graph::{Graph, GraphError, NodeId, NodeKind, Port};
+use crate::hardware::{self, Bridge, BridgeEnd};
 use crate::pool::WorkerPool;
 use crate::record::{self, Capture, Recorder, TakeTarget};
 use crate::schedule::{Schedule, compile};
@@ -38,6 +39,7 @@ enum Command {
     Capture(Option<Box<Capture>>),
     Tap(Option<Box<TapWriter>>),
     Automation(Box<AutomationSet>),
+    Bridge(Option<Box<BridgeEnd>>),
 }
 
 enum Garbage {
@@ -46,6 +48,7 @@ enum Garbage {
     Capture(Box<Capture>),
     Tap(Box<TapWriter>),
     Automation(Box<AutomationSet>),
+    Bridge(Box<BridgeEnd>),
     /// Final schedule of a dropped processor, with the processors to give back to the graph.
     Returned(Box<Schedule>),
 }
@@ -72,6 +75,8 @@ pub struct Engine {
     /// Index in the audio thread's schedule of every node whose processor lives there.
     running: HashMap<NodeId, usize>,
     commands: Option<Sender<Command>>,
+    /// The interface is lent to a render or a measurement: the transport waits.
+    lent: bool,
     garbage: Option<Receiver<Garbage>>,
     shared: Arc<EngineShared>,
     tempo: Arc<TempoMap>,
@@ -96,6 +101,7 @@ impl Engine {
             graph: Graph::new(),
             running: HashMap::new(),
             commands: None,
+            lent: false,
             garbage: None,
             shared: Arc::new(EngineShared::default()),
             tempo: Arc::new(TempoMap::default()),
@@ -210,12 +216,18 @@ impl Engine {
     }
 
     pub fn play(&mut self) {
+        if self.lent {
+            return;
+        }
         self.transport.playing = true;
         self.send(Command::Play);
     }
 
     /// Plays once the metronome has counted `frames` in, the position held meanwhile.
     pub fn play_after_count_in(&mut self, frames: u64) {
+        if self.lent {
+            return;
+        }
         self.transport.playing = true;
         self.send(Command::CountIn(frames));
     }
@@ -291,6 +303,28 @@ impl Engine {
         self.send(Command::Tap(None));
     }
 
+    /// Lends the interface to a render whose hardware inserts take `routes`, the transport
+    /// stopped: nothing else plays until [`Self::close_bridge`].
+    pub fn open_bridge(
+        &mut self,
+        routes: &[audiostrada_dsp::hardware::Route],
+    ) -> Result<Bridge, String> {
+        if self.commands.is_none() {
+            return Err("no audio stream is running".into());
+        }
+        self.stop();
+        let (end, bridge) = hardware::bridge(routes, self.sample_rate);
+        self.lent = true;
+        self.send(Command::Bridge(Some(end)));
+        Ok(bridge)
+    }
+
+    pub fn close_bridge(&mut self) {
+        self.lent = false;
+        self.stop();
+        self.send(Command::Bridge(None));
+    }
+
     /// Stops capturing; the recorder finishes once the capture comes back as garbage.
     pub fn stop_recording(&mut self) {
         self.send(Command::Capture(None));
@@ -336,6 +370,7 @@ impl Engine {
                 Garbage::Capture(capture) => drop(capture),
                 Garbage::Tap(tap) => drop(tap),
                 Garbage::Automation(set) => drop(set),
+                Garbage::Bridge(end) => drop(end),
                 Garbage::Returned(schedule) => returned.push(schedule),
             }
         }
@@ -396,6 +431,7 @@ impl Engine {
             capture: None,
             tap: None,
             automation: None,
+            bridge: None,
             declick: Declick::new(sample_rate),
         }
     }
@@ -469,6 +505,8 @@ pub struct EngineProcessor {
     capture: Option<Box<Capture>>,
     tap: Option<Box<TapWriter>>,
     automation: Option<Box<AutomationSet>>,
+    /// The interface is lent to a render: the project waits.
+    bridge: Option<Box<BridgeEnd>>,
     declick: Declick,
 }
 
@@ -484,6 +522,12 @@ impl EngineProcessor {
     /// Moves the transport at once, for an offline render skipping what it does not keep.
     pub fn locate(&mut self, position: u64) {
         self.transport.position = position;
+    }
+
+    /// The bridge has not got the next `frames` of the render yet.
+    #[cfg(test)]
+    pub(crate) fn bridge_starves(&self, frames: usize) -> bool {
+        self.bridge.as_ref().is_some_and(|b| b.starves(frames))
     }
 
     /// Puts the worker threads of a render behind everything else, the audio first.
@@ -517,7 +561,7 @@ impl EngineProcessor {
     fn handle_commands(&mut self) {
         // A graph waiting for the silence holds back the commands sent after it.
         if self.declick.pending.is_some() {
-            if self.declick.gain > 0.0 {
+            if self.declick.gain > 0.0 && self.bridge.is_none() {
                 return;
             }
             if let Some(schedule) = self.declick.pending.take() {
@@ -527,7 +571,11 @@ impl EngineProcessor {
         while let Some(command) = self.commands.try_recv() {
             match command {
                 Command::Schedule(schedule) => {
-                    if self.declick.live && self.declick.gain > 0.0 && self.schedule.is_some() {
+                    if self.declick.live
+                        && self.declick.gain > 0.0
+                        && self.schedule.is_some()
+                        && self.bridge.is_none()
+                    {
                         self.declick.pending = Some(schedule);
                         return;
                     }
@@ -563,6 +611,13 @@ impl EngineProcessor {
                         self.discard(Garbage::Capture(old));
                     }
                 }
+                Command::Bridge(end) => {
+                    // Back to the project from silence.
+                    self.declick.gain = 0.0;
+                    if let Some(old) = std::mem::replace(&mut self.bridge, end) {
+                        self.discard(Garbage::Bridge(old));
+                    }
+                }
                 Command::Tap(tap) => {
                     if let Some(old) = std::mem::replace(&mut self.tap, tap) {
                         self.discard(Garbage::Tap(old));
@@ -577,6 +632,12 @@ impl EngineProcessor {
         let _flush = audiostrada_rt::NoDenormals::new();
         self.handle_commands();
         buffers.clear_outputs();
+        if let Some(bridge) = &mut self.bridge {
+            bridge.exchange(buffers);
+            self.shared
+                .publish(self.transport.playing, self.transport.position);
+            return;
+        }
         let Some(schedule) = self.schedule.as_deref_mut() else {
             return;
         };
@@ -654,6 +715,9 @@ impl AudioCallback for EngineProcessor {
     fn process(&mut self, buffers: &mut AudioBuffers<'_>, _time: &CallbackTime) {
         self.declick.live = true;
         self.render(buffers);
+        if self.bridge.is_some() {
+            return;
+        }
         self.declick.apply(buffers);
         if crate::evaluation::active() {
             let frames = buffers.frames();

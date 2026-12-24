@@ -1487,3 +1487,117 @@ fn files_imported_into_a_saved_project_are_copied_in_order_under_their_own_names
         "{messages:?}"
     );
 }
+
+/// A device of 4 outputs and 2 inputs in real time, outputs 3-4 cabled to the inputs at half the
+/// level, 600 samples late.
+fn gear(
+    mut processor: EngineProcessor,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let mut line: std::collections::VecDeque<[f32; 2]> =
+            std::iter::repeat_n([0.0; 2], 600).collect();
+        let mut storage = audiostrada_io::ChannelBuffers::new(2, 4, 256);
+        while !stopped.load(Ordering::Relaxed) {
+            for i in 0..256 {
+                let x = line.pop_front().unwrap_or_default();
+                for (ch, x) in x.into_iter().enumerate() {
+                    storage.input_mut(ch)[i] = x;
+                }
+            }
+            processor.render(&mut storage.buffers(256));
+            line.extend((0..256).map(|i| [2, 3].map(|ch| storage.output(ch)[i] * 0.5)));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    (stop, handle)
+}
+
+#[test]
+fn a_hardware_insert_is_measured_then_frozen_through_the_gear() {
+    let dir = temp("hardware");
+    let take = dir.join("take.wav");
+    let mut samples = vec![0.0; 9600];
+    samples[4000] = 0.8;
+    write_wav(&take, &AudioData::new(vec![samples], 48_000)).unwrap();
+    let mut doc = Document::new(AppDirs {
+        recordings: Some(dir.join("recordings")),
+        ..AppDirs::default()
+    });
+    doc.import(&[take]);
+    assert!(doc.wait_loaded(Duration::from_secs(10)));
+    let _ = doc.take_messages();
+    let t = doc.project().tracks[0].id;
+    let mut id = None;
+    doc.history_mut().edit("Gear", |p| {
+        id = routing::add_insert(p, Channel::Track(t), "hardware", Default::default());
+    });
+    let id = id.unwrap();
+    assert!(
+        doc.measure_hardware(Channel::Track(t), id).is_err(),
+        "not plugged"
+    );
+    doc.history_mut().edit("Plug", |p| {
+        routing::set_insert_param(p, Channel::Track(t), id, "output", 3.0);
+        routing::set_insert_param(p, Channel::Track(t), id, "input", 1.0);
+    });
+    let wait = |doc: &mut Document| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while doc.export_progress().is_some() || doc.hardware_busy() {
+            assert!(std::time::Instant::now() < deadline);
+            doc.update();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    // Without a device, no render pretends it went through.
+    doc.freeze(t).unwrap();
+    wait(&mut doc);
+    assert!(doc.project().tracks[0].frozen.is_none());
+    let told = doc.take_messages();
+    assert_eq!(told.len(), 1, "{told:?}");
+
+    let (stop, device) = gear(doc.player_mut().processor(48_000, 256));
+    doc.set_stream(StreamShape {
+        inputs: 2,
+        outputs: 4,
+        buffer_ms: 5.0,
+    });
+    doc.measure_hardware(Channel::Track(t), id).unwrap();
+    assert!(doc.start_recording(2, 0).is_err(), "the interface is taken");
+    wait(&mut doc);
+    let params = &routing::find_insert(doc.project(), Channel::Track(t), id)
+        .unwrap()
+        .params;
+    assert_eq!((params["delay"], params["buffer"]), (12.5, 5.0));
+
+    doc.freeze(t).unwrap();
+    wait(&mut doc);
+    let _ = doc.take_messages();
+    let frozen = doc.project().tracks[0].frozen.unwrap();
+    let path = &doc.project().sources[&frozen.source].path;
+    let audio = audiostrada_media::load(path).unwrap();
+    let heard = audio.channel(0);
+    let top = (0..heard.len())
+        .max_by(|&a, &b| heard[a].abs().total_cmp(&heard[b].abs()))
+        .unwrap();
+    assert_eq!(top, 4000, "in time");
+    doc.unfreeze(t);
+    doc.update();
+
+    // The device goes away in the middle.
+    doc.freeze(t).unwrap();
+    doc.update();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    device.join().unwrap();
+    wait(&mut doc);
+    assert!(doc.project().tracks[0].frozen.is_none());
+    let told = doc.take_messages();
+    assert_eq!(told.len(), 1, "{told:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

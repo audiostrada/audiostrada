@@ -5,6 +5,7 @@ mod engine;
 pub mod evaluation;
 pub mod export;
 mod graph;
+pub mod hardware;
 pub mod loudness;
 pub mod media;
 pub mod meter;

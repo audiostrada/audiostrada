@@ -320,6 +320,9 @@ impl Rendering {
                 }
                 shared.store(render.progress().to_bits(), Ordering::Relaxed);
             }
+            if render.broken() {
+                return Err(super::hardware::broken_message());
+            }
             write(render.finish(), &job.settings, &job.output, job.kind)
         });
         Self {
@@ -1120,6 +1123,7 @@ impl Document {
             if let Some(current) = &e.current {
                 current.cancel.store(true, Ordering::Relaxed);
             }
+            self.end_bridge();
             self.messages.push(tr("Export cancelled").into());
         }
     }
@@ -1136,6 +1140,7 @@ impl Document {
         if e.current.as_ref().is_some_and(|r| r.handle.is_finished())
             && let Some(done) = e.current.take()
         {
+            self.end_bridge();
             e.writing.push(done.handle);
             e.done += 1;
         }
@@ -1144,16 +1149,25 @@ impl Document {
             && self.media.loading() == 0
             && let Some(job) = e.pending.pop_front()
         {
-            let render = OfflineRender::new(
-                &job.project,
-                self.paths.as_ref(),
-                &self.media,
-                self.player.plugins().clone(),
-                job.start,
-                job.end,
-                f64::from(job.settings.tail),
-            );
-            e.current = Some(Rendering::start(render, job));
+            match self.bridge_for(&job.project) {
+                Ok(bridge) => {
+                    let render = OfflineRender::with_bridge(
+                        &job.project,
+                        self.paths.as_ref(),
+                        &self.media,
+                        self.player.plugins().clone(),
+                        (job.start, job.end, f64::from(job.settings.tail)),
+                        bridge,
+                    );
+                    e.current = Some(Rendering::start(render, job));
+                }
+                Err(error) => {
+                    e.done += 1;
+                    if !e.errors.contains(&error) {
+                        e.errors.push(error);
+                    }
+                }
+            }
         }
         let (finished, running): (Vec<_>, Vec<_>) =
             e.writing.into_iter().partition(|h| h.is_finished());

@@ -27,6 +27,7 @@ pub mod filter;
 pub mod flanger;
 pub mod gate;
 mod hall;
+pub mod hardware;
 pub mod imager;
 pub mod keys;
 pub mod limiter;
@@ -419,6 +420,7 @@ const BASE: &[&EffectInfo] = &[
     &pitch::INFO,
     &doubler::INFO,
     &trigger::INFO,
+    &hardware::INFO,
 ];
 
 /// Every built-in effect, in browser order: the chains' parameter tables are built at start.
@@ -444,6 +446,7 @@ pub fn declared_latency(id: &str, values: &[f32], rate: u32) -> Option<u32> {
         "limiter" => Some(limiter::latency_of(values, rate as f32)),
         "flanger" => Some(flanger::latency_of(values, rate as f32)),
         "pitch" => Some(pitch::latency_of(values, rate as f32)),
+        hardware::ID => Some(hardware::latency_of(values, rate as f32)),
         // Chains add up their stages, some of them left out in a take: made to be asked.
         "mastering" | "vocals" => {
             type Known = Vec<(String, u32, Vec<u32>, u32)>;
@@ -510,6 +513,7 @@ pub fn create(id: &str) -> Option<Box<dyn Effect>> {
         "mastering" => Some(Box::new(chain::Chain::master())),
         "vocals" => Some(Box::new(chain::Chain::vocals())),
         "utility" => Some(Box::new(utility::Utility::default())),
+        hardware::ID => Some(Box::new(hardware::Hardware::default())),
         "imager" => Some(Box::new(imager::Imager::default())),
         "channel" => Some(Box::new(channel::Channel::with_spectra())),
         "eq" => Some(Box::new(eq::Equalizer::default())),
