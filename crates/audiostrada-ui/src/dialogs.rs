@@ -39,46 +39,71 @@ pub fn any_open() -> bool {
     OPEN.load(Ordering::Relaxed) > 0
 }
 
-/// AudioStrada's main window, as the parent of the system's dialogs.
+thread_local! {
+    /// The window the dialog of this thread was asked from, 0 for the main one.
+    static OPENER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One of AudioStrada's windows, as the parent of the system's dialogs.
 #[cfg(not(target_os = "macos"))]
-struct MainWindow(RawWindowHandle);
+struct Parent(RawWindowHandle);
 
 #[cfg(not(target_os = "macos"))]
-impl HasWindowHandle for MainWindow {
+impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        // SAFETY: the main window outlives the dialogs opened over it.
+        // SAFETY: the system refuses a window closed meanwhile.
         Ok(unsafe { WindowHandle::borrow_raw(self.0) })
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-impl HasDisplayHandle for MainWindow {
+impl HasDisplayHandle for Parent {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         Err(HandleError::NotSupported)
     }
 }
 
-/// A file dialog that belongs to the main window: never behind it, and the focus goes back to
-/// it. Not on macOS, whose panels are already above every window and would become sheets.
+/// A file dialog that belongs to the window it is asked from: never behind it, and the focus
+/// goes back to it. Not on macOS, whose panels are already above every window and would become sheets.
 pub(crate) fn file_dialog() -> rfd::FileDialog {
     let dialog = rfd::FileDialog::new();
     #[cfg(not(target_os = "macos"))]
-    if let Some(main) = main_window() {
-        return dialog.set_parent(&main);
+    if let Some(parent) = parent_window() {
+        return dialog.set_parent(&parent);
     }
     dialog
 }
 
+#[cfg(not(target_os = "macos"))]
+fn opener() -> u64 {
+    match OPENER.get() {
+        0 => audiostrada_plugins::window::parent(),
+        window => window,
+    }
+}
+
 #[cfg(windows)]
-fn main_window() -> Option<MainWindow> {
-    let hwnd = std::num::NonZeroIsize::new(audiostrada_plugins::window::parent() as isize)?;
-    Some(MainWindow(Win32WindowHandle::new(hwnd).into()))
+fn parent_window() -> Option<Parent> {
+    let hwnd = std::num::NonZeroIsize::new(opener() as isize)?;
+    Some(Parent(Win32WindowHandle::new(hwnd).into()))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn main_window() -> Option<MainWindow> {
-    let window = audiostrada_plugins::window::parent();
-    (window != 0).then(|| MainWindow(XlibWindowHandle::new(window as _).into()))
+fn parent_window() -> Option<Parent> {
+    let window = opener();
+    (window != 0).then(|| Parent(XlibWindowHandle::new(window as _).into()))
+}
+
+/// The system's window of the viewport running, 0 for the main one.
+fn current_window(ctx: &egui::Context) -> u64 {
+    #[cfg(not(target_os = "macos"))]
+    if ctx.viewport_id() != egui::ViewportId::ROOT && !ctx.embed_viewports() {
+        return crate::windowing::title_of(ctx, ctx.viewport_id())
+            .and_then(|title| audiostrada_plugins::window::window_titled(&title))
+            .unwrap_or(0);
+    }
+    let _ = ctx;
+    0
 }
 
 fn key(id: impl Hash + Debug) -> egui::Id {
@@ -123,11 +148,14 @@ pub fn start<T: Send + 'static>(
     ] {
         ctx.request_repaint_of(id);
     }
+    let window = current_window(ctx);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        OPENER.set(window);
         // The floating windows go down first: GNOME opens a new window under an "always on
-        // top" one of the application.
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // top" one of the application. Plugin hosts look every 200 ms.
+        let wait = if cfg!(windows) { 200 } else { 350 };
+        std::thread::sleep(std::time::Duration::from_millis(wait));
         let chosen = dialog();
         OPEN.fetch_sub(1, Ordering::Relaxed);
         let _ = tx.send(chosen);

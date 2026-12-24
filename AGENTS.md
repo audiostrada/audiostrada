@@ -238,7 +238,9 @@ Windowing changes have broken another system almost every time, so:
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
 - System file dialogs are made by `dialogs::file_dialog()`, never `rfd::FileDialog::new()`: on
-  Windows and Linux they belong to the main window. On macOS they have no parent (they would
+  Windows and Linux they belong to the window they are asked from (`dialogs::start` notes it).
+  On Linux the main window has `_AUDIOSTRADA_DIALOG` meanwhile: plugin windows go down to the
+  normal level, under the dialog. On macOS they have no parent (they would
   become sheets) and are above every window anyway.
 - [windowing.rs](crates/audiostrada-ui/src/windowing.rs) notes, at the end of every
   viewport's pass, the menus it shows (its `Foreground` areas while a popup is open) on the

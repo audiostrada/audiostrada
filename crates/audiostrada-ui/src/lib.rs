@@ -1811,6 +1811,7 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
             Some((title, union.map(|v| v.round() as i32)))
         });
     audiostrada_plugins::window::publish_menu(main, menu.as_ref().map(|(t, a)| (t.as_deref(), *a)));
+    audiostrada_plugins::window::publish_dialog(main, dialogs::any_open());
     let followed = audiostrada_plugins::window::follow_main(main, &behind, &panels);
     if APP_ACTIVE.swap(followed.active, Ordering::Relaxed) != followed.active {
         ctx.request_repaint();
@@ -2697,7 +2698,14 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
         options.viewport.transparent = Some(true);
         options.window_builder = Some(Box::new(|window| window.with_transparent(false)));
     }
-    eframe::run_native("AudioStrada", options, Box::new(|_cc| Ok(Box::new(app))))
+    eframe::run_native(
+        "AudioStrada",
+        options,
+        Box::new(|cc| {
+            menu_windows::check_surface(cc);
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// The main window's screen refresh period (µs), for the other windows' pacing.

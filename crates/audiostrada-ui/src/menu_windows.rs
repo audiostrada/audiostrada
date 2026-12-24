@@ -7,6 +7,7 @@
 //! Windows, where surfaces are opaque, they cover the menu, their corners cut by the system.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use audiostrada_plugins::window::MENU_TITLE;
@@ -65,6 +66,50 @@ pub(crate) fn enabled() -> bool {
     *ON
 }
 
+/// The surfaces turned out to be opaque, whatever the compositor.
+static OPAQUE: AtomicBool = AtomicBool::new(false);
+
+/// Before the first frame: some drivers have no transparent surface under a compositor.
+pub(crate) fn check_surface(cc: &eframe::CreationContext<'_>) {
+    use eframe::wgpu::{CompositeAlphaMode, SurfaceTargetUnsafe};
+    use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
+    if !transparent() {
+        return;
+    }
+    let (Some(state), Ok(display), Ok(window)) = (
+        &cc.wgpu_render_state,
+        cc.display_handle(),
+        cc.window_handle(),
+    ) else {
+        return;
+    };
+    let target = SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: Some(display.as_raw()),
+        raw_window_handle: window.as_raw(),
+    };
+    // SAFETY: the window outlives this surface, dropped at the end.
+    if let Ok(surface) = unsafe { state.instance.create_surface_unsafe(target) } {
+        let modes = surface.get_capabilities(&state.adapter).alpha_modes;
+        let through = [
+            CompositeAlphaMode::PreMultiplied,
+            CompositeAlphaMode::PostMultiplied,
+        ];
+        OPAQUE.store(
+            !modes.iter().any(|m| through.contains(m)),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// AudioStrada is in front, though its window showing a menu may not have the focus: on macOS
+/// a click may open a menu without making the window key.
+fn application_active() -> bool {
+    #[cfg(target_os = "macos")]
+    return !cfg!(test) && audiostrada_plugins::window::application_active();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// The menu windows are transparent: the application's surfaces must allow it.
 pub(crate) fn transparent() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
@@ -74,7 +119,7 @@ pub(crate) fn transparent() -> bool {
         let composited = cfg!(target_os = "macos");
         enabled() && composited
     });
-    *ON
+    *ON && !OPAQUE.load(Ordering::Relaxed)
 }
 
 pub(crate) fn install(ctx: &egui::Context) {
@@ -100,25 +145,32 @@ pub(crate) fn places(ctx: &egui::Context) -> Vec<(String, [i32; 4])> {
     .unwrap_or_default()
 }
 
-/// The menus shown by the current window, submenus and their tooltips included.
+/// The menus shown by the current window, submenus and their tooltips included, from the back
+/// to the front. Not the messages, which take no click, nor what a dialog dims its window with.
 fn open_menus(ctx: &egui::Context) -> Vec<(egui::LayerId, egui::Rect)> {
     if !ctx.any_popup_open() {
         return Vec::new();
     }
-    ctx.memory(|m| {
-        let mut layers: Vec<egui::LayerId> = m
-            .areas()
-            .visible_layer_ids()
-            .into_iter()
+    let content = ctx.content_rect();
+    let mut layers: Vec<(egui::LayerId, egui::Rect)> = ctx.memory(|m| {
+        let visible = m.areas().visible_layer_ids();
+        // Areas just opened are not in the order yet.
+        let known: Vec<egui::LayerId> = m.layer_ids().collect();
+        let new = visible.iter().copied().filter(|l| !known.contains(l));
+        (known.iter().copied())
+            .filter(|l| visible.contains(l))
+            .chain(new)
             .filter(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip))
-            .collect();
-        layers.sort_by_key(|l| (l.order, l.id.value()));
-        layers
-            .into_iter()
             .filter_map(|l| Some((l, m.area_rect(l.id)?)))
-            .filter(|(_, r)| r.width() >= 1.0 && r.height() >= 1.0)
+            .filter(|(_, r)| r.width() >= 1.0 && r.height() >= 1.0 && !r.contains_rect(content))
             .collect()
-    })
+    });
+    layers.retain(|(l, _)| {
+        l.order == egui::Order::Tooltip
+            || egui::AreaState::load(ctx, l.id).is_some_and(|a| a.interactable)
+    });
+    layers.sort_by_key(|(l, _)| l.order);
+    layers
 }
 
 impl MenuWindows {
@@ -153,7 +205,9 @@ impl egui::Plugin for MenuWindows {
             return;
         }
         // Nothing lowers these windows behind another application: without the focus, they go.
-        let Some(inner) = ctx.input(|i| i.viewport().inner_rect.filter(|_| i.focused)) else {
+        let active = application_active();
+        let inner = ctx.input(|i| i.viewport().inner_rect.filter(|_| i.focused || active));
+        let Some(inner) = inner else {
             return;
         };
         let visuals = ctx.global_style().visuals.clone();
@@ -217,7 +271,8 @@ impl egui::Plugin for MenuWindows {
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         let owner = input.viewport_id;
         if let Some(events) = locked(&self.pointer).remove(&owner) {
-            input.events.extend(events);
+            // What was over the menu comes first: the pointer may be back in the window since.
+            input.events.splice(0..0, events);
         }
         // Going from a window to its menu leaves it: it is told once the menu is closed, if
         // the pointer has not come back since.
@@ -421,6 +476,58 @@ mod tests {
         f.frame(true, false, Vec::new());
         f.frame(true, false, Vec::new());
         assert_eq!(f.ctx.input(|i| i.pointer.latest_pos()), None);
+    }
+
+    #[test]
+    fn a_pointer_back_in_the_window_is_not_sent_back_to_the_menu() {
+        let mut f = Fixture::new(false);
+        f.open(true);
+        let pointer = f
+            .ctx
+            .with_plugin(|m: &mut MenuWindows| Arc::clone(&m.pointer))
+            .unwrap();
+        let over = Event::PointerMoved(pos2(45.0, 45.0));
+        locked(&pointer).insert(ViewportId::ROOT, vec![over, Event::PointerGone]);
+        let back = pos2(500.0, 400.0);
+        f.frame(true, true, vec![Event::PointerMoved(back)]);
+        assert_eq!(f.ctx.input(|i| i.pointer.latest_pos()), Some(back));
+    }
+
+    #[test]
+    fn only_menus_get_windows_from_the_back_to_the_front() {
+        let ctx = egui::Context::default();
+        let ids = ["first", "second", "third"].map(egui::Id::unique);
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                let ctx = ui.ctx().clone();
+                let area = |id, click: bool, at: Pos2| {
+                    egui::Area::new(id)
+                        .order(egui::Order::Foreground)
+                        .interactable(click)
+                        .fixed_pos(at)
+                };
+                area(egui::Id::unique("message"), false, pos2(600.0, 500.0))
+                    .show(&ctx, |ui| ui.label("Saved"));
+                area(egui::Id::unique("backdrop"), true, Pos2::ZERO).show(&ctx, |ui| {
+                    ui.allocate_space(vec2(800.0, 600.0));
+                });
+                for (i, id) in ids.into_iter().enumerate() {
+                    let at = egui::PopupAnchor::Position(pos2(20.0 + 30.0 * i as f32, 30.0));
+                    egui::Popup::new(id, ctx.clone(), at, ui.layer_id())
+                        .open(true)
+                        .show(|ui| ui.button("An entry"));
+                }
+                ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, ids[0]));
+                found = open_menus(&ctx).into_iter().map(|(l, _)| l.id).collect();
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(found, [ids[1], ids[2], ids[0]]);
     }
 
     #[test]

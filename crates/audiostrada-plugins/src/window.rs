@@ -279,6 +279,8 @@ mod imp {
         last: Option<(std::time::Instant, Vec<String>, Followed)>,
         /// The menu last published (see [`publish_menu`]).
         published: Option<(Option<String>, [i32; 4])>,
+        /// A file dialog was last said open (see [`publish_dialog`]).
+        dialog: bool,
     }
 
     thread_local! {
@@ -332,6 +334,44 @@ mod imp {
         with_follower(|f| f.publish_menu(main, menu));
     }
 
+    /// The property of the main window set while a file dialog is open: plugin windows go down
+    /// to the normal level, or the dialog would open under them.
+    const DIALOG: &[u8] = b"_AUDIOSTRADA_DIALOG";
+
+    /// Tells the plugin hosts whether a file dialog is open. Writes on change only.
+    pub fn publish_dialog(main: u64, open: bool) {
+        let Some(main) = u32::try_from(main).ok().filter(|&m| m != 0) else {
+            return;
+        };
+        with_follower(|f| {
+            if f.dialog == open {
+                return;
+            }
+            let c = &f.connection;
+            let Some(property) = atom(c, DIALOG) else {
+                return;
+            };
+            let _ = if open {
+                c.change_property32(PropMode::REPLACE, main, property, AtomEnum::CARDINAL, &[1])
+                    .map(drop)
+            } else {
+                c.delete_property(main, property).map(drop)
+            };
+            let _ = c.flush();
+            f.dialog = open;
+        });
+    }
+
+    /// The window of this process with that title.
+    pub fn window_titled(title: &str) -> Option<u64> {
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots[screen].root;
+        own_clients(&connection, root)
+            .into_iter()
+            .find(|&w| name_of(&connection, w).as_deref() == Some(title))
+            .map(u64::from)
+    }
+
     fn with_follower<T>(run: impl FnOnce(&mut Follower) -> T) -> Option<T> {
         FOLLOWER.with(|f| {
             let mut f = f.borrow_mut();
@@ -350,6 +390,7 @@ mod imp {
                     hidden_at: None,
                     last: None,
                     published: None,
+                    dialog: false,
                 });
             }
             f.as_mut().map(run)
@@ -589,7 +630,7 @@ mod imp {
         hidden: bool,
         checked: std::time::Instant,
         /// Floating above other windows, as AudioStrada's own are while it is in front.
-        above: bool,
+        pub(super) above: bool,
         /// Stepped aside for a menu of this window of AudioStrada's (see [`publish_menu`]).
         aside: Option<u32>,
     }
@@ -747,7 +788,8 @@ mod imp {
             let ours = active != 0
                 && (active == parent
                     || pid(active).is_some_and(|p| Some(p) == pid(parent))
-                    || cardinals(c, active, b"WM_TRANSIENT_FOR").first() == Some(&parent));
+                    || cardinals(c, active, b"WM_TRANSIENT_FOR").first() == Some(&parent))
+                && cardinals(c, parent, DIALOG).is_empty();
             if ours == self.above {
                 return;
             }
@@ -1174,6 +1216,14 @@ mod imp {
     }
 
     /// This thread's winit windows besides `main` and the menus' windows, with their titles.
+    /// The window of this process with that title.
+    pub fn window_titled(title: &str) -> Option<u64> {
+        winit_windows(hwnd(super::parent()))
+            .into_iter()
+            .find(|(_, t)| t == title)
+            .map(|(w, _)| w.0 as u64)
+    }
+
     fn winit_windows(main: HWND) -> Vec<(HWND, String)> {
         let mut windows = titled_windows(main);
         windows.retain(|(_, title)| !title.starts_with(super::MENU_TITLE));
@@ -2074,6 +2124,11 @@ mod imp {
 
     /// The number of the window holding `view`, which every process can look for: AudioStrada's
     /// main window, for [`super::set_parent`].
+    /// AudioStrada is the active application.
+    pub fn application_active() -> bool {
+        MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+    }
+
     pub fn window_number(view: *mut std::ffi::c_void) -> u64 {
         // SAFETY: a live content view, used on the main thread.
         unsafe { view.cast::<NSView>().as_ref() }
@@ -2747,13 +2802,13 @@ pub fn allow_foreground(pid: u32) {
 }
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
-    Followed, composited, follow_main, publish_menu, raise_parent, raise_titled,
-    window_back_from_aside,
+    Followed, composited, follow_main, publish_dialog, publish_menu, raise_parent, raise_titled,
+    window_back_from_aside, window_titled,
 };
 #[cfg(windows)]
-pub use imp::{Menu, own_windows, place_menu_windows};
+pub use imp::{Menu, own_windows, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
-pub use imp::{keep_windows_above, window_number};
+pub use imp::{application_active, keep_windows_above, window_number};
 
 impl std::fmt::Debug for HostWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2918,6 +2973,21 @@ mod tests {
         c.sync().unwrap();
         settle(&mut host);
         assert!(mapped(), "back with it");
+        // Over the other windows with AudioStrada in front, but not while a file dialog is
+        // open, though that dialog belongs to it.
+        let root = c.setup().roots[screen].root;
+        let active = atom(b"_NET_ACTIVE_WINDOW");
+        c.change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[main])
+            .unwrap();
+        c.sync().unwrap();
+        settle(&mut host);
+        assert!(host.above);
+        publish_dialog(u64::from(main), true);
+        settle(&mut host);
+        assert!(!host.above, "under the file dialog");
+        publish_dialog(u64::from(main), false);
+        settle(&mut host);
+        assert!(host.above);
         set_parent(0);
     }
 
