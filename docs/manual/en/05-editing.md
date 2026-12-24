@@ -224,7 +224,7 @@ freeze, bounce to a new track, export the track alone, new playlist, automation.
 - **Track height**: drag the bottom edge of a track's header (double-click it for the default
   height), or [[Alt]]+wheel and [[Ctrl+Shift+Up]] / [[Ctrl+Shift+Down]] for every track.
   **Compact**, over the track headers, brings every track to its smallest height; a second click
-  gives them their height back. **Master track** beside it shows or hides the master's track.
+  gives them their height back. **Master track** beside it shows or hides the master's track, **Tempo** the tempo lane.
 - **Overview**: the strip under the tracks shows the whole song in miniature with the visible
   part framed. Drag the frame to scroll, drag its edges to zoom, double-click to fit.
 - **Transients**: [[Tab]] and [[Shift+Tab]] take the playhead to the next or previous hit of the
@@ -234,6 +234,29 @@ freeze, bounce to a new track, export the track alone, new playlist, automation.
   Right-click the ruler or an empty part of a track for *Add marker here*. Click a marker, its
   flag or its name, to put the playhead on it; drag it to move it; double-click it to rename
   it (Enter keeps the name, Escape cancels).
+
+## Tempo changes
+
+*View > Tempo lane in the timeline*, or **Tempo** above the track headers, shows the tempo under
+the ruler as a line of steps, with the time signatures above it.
+
+- **Double-click** the line to add a tempo change on the nearest beat, or the strip at the top to
+  add a time signature at the start of the nearest bar, then type its value (*92.5*, *7/8*).
+  Double-click a change to type another value. The ruler's right-click menu adds them too.
+- **Drag** a change sideways to move it: it goes on the grid when snapping is on, on the beats
+  otherwise, anywhere with [[Ctrl]]. Drag it, or the line after it, up or down to set its tempo;
+  [[Shift]] sets tenths.
+- **Right-click** a change to type its value or delete it. The first ones, at the start of the
+  song, stay.
+
+A change moves the bars after it. MIDI clips follow them. With **Audio follows the bars**, audio
+clips start on the same beat too, as do the markers, the loop and the automation; their sound is
+not stretched (*Match project tempo* in the clip menu does that), and clips that touch on a track
+move together, so that no cut opens. Untick it to leave them at their time. A frozen track whose
+clips move is unfrozen.
+
+With a single tempo for the whole song, audio always keeps its time: set the tempo of a recording
+in the transport.
 
 ## Waveforms
 

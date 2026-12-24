@@ -12,10 +12,11 @@ De gauche à droite :
 - **Boucle**, **punch**, **métronome**, **REF** (écouter une piste de référence) et le
   chronomètre du **mode basse latence** (voir *Enregistrement*).
 - **Le compteur** : mesures.temps.ticks, avec le temps d'horloge en dessous.
-- **Tempo et signature** : glissez ou tapez le tempo, choisissez la signature rythmique. **TAP**
+- **Tempo et signature**, ceux de la tête de lecture : glissez ou tapez le tempo, choisissez la signature rythmique. **TAP**
   règle le tempo d'après vos clics : cliquez en rythme, au moins deux fois ; après deux secondes
   de pause, le comptage repart de zéro. Les clips MIDI gardent leurs mesures et leurs temps quand
-  le tempo change, les clips audio leur durée.
+  le tempo change, les clips audio leur place dans le temps. Pour un tempo qui change au fil du
+  morceau, voir *Changements de tempo* dans *Édition*.
 - **DSP** montre la charge de calcul et les décrochages ; l'**indicateur** de droite montre le
   niveau du master et sa sonie à court terme.
 

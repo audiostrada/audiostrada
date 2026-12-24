@@ -34,7 +34,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "set_tempo_map",
-            "Tempo and time signature changes over the song: tempos [{beat, bpm}] (beat 0 first), signatures [{bar (0-based), numerator, denominator}]. Clips keep their place in seconds.",
+            "Tempo and time signature changes over the song: tempos [{beat, bpm}] (beat 0 first), signatures [{bar (0-based), numerator, denominator}]. MIDI clips keep their beats; audio clips start on the same beat too (not stretched) unless the project says they keep their time.",
             json!({"tempos": {"type": "array"}, "signatures": {"type": "array"}}),
             &["tempos"],
         ),

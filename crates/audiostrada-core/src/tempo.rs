@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 const TICKS_PER_BEAT: u32 = 960;
 
+/// Two changes closer than this, in beats, are the same one.
+const SAME_BEAT: f64 = 1e-6;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TempoPoint {
     /// Position in beats where this tempo starts.
@@ -34,6 +37,18 @@ pub struct BarBeatTick {
     pub bar: u32,
     pub beat: u32,
     pub tick: u32,
+}
+
+/// A line of the grid: the start of a bar, or a beat in it (in signature units).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLine {
+    /// Position in quarter notes.
+    pub beat: f64,
+    /// Bar and beat, both 1-based.
+    pub bar: u32,
+    pub count: u32,
+    /// Quarter notes to the next beat.
+    pub unit: f64,
 }
 
 /// Serialized form: only the points; derived tables are rebuilt (and validated) on load.
@@ -139,14 +154,106 @@ impl TempoMap {
         }
     }
 
-    /// The same map with another tempo and signature at the start; the changes after it stay.
-    pub fn with_start(&self, bpm: f64, numerator: u32, denominator: u32) -> Self {
+    /// The same map with another tempo and signature where `beat` is: the tempo and the signature
+    /// playing there change, the others stay.
+    pub fn with_playing(&self, beat: f64, bpm: f64, numerator: u32, denominator: u32) -> Self {
         let mut tempos = self.tempos.clone();
-        tempos[0].bpm = bpm;
+        tempos[self.tempo_index_at_beat(beat)].bpm = bpm;
         let mut signatures = self.signatures.clone();
-        signatures[0].numerator = numerator;
-        signatures[0].denominator = denominator;
+        let playing = &mut signatures[self.signature_index_at_beat(beat)];
+        playing.numerator = numerator;
+        playing.denominator = denominator;
         Self::new(tempos, signatures)
+    }
+
+    /// The same map with `bpm` from `beat` on, in place of a change already there.
+    pub fn with_tempo(&self, beat: f64, bpm: f64) -> Self {
+        let mut tempos = self.tempos.clone();
+        tempos.retain(|t| (t.beat - beat).abs() >= SAME_BEAT);
+        tempos.push(TempoPoint { beat, bpm });
+        Self::new(tempos, self.signatures.clone())
+    }
+
+    /// The same map without the tempo change at `beat`; the first tempo stays.
+    pub fn without_tempo(&self, beat: f64) -> Self {
+        let mut tempos = self.tempos.clone();
+        tempos.retain(|t| t.beat == 0.0 || (t.beat - beat).abs() >= SAME_BEAT);
+        Self::new(tempos, self.signatures.clone())
+    }
+
+    /// The same map with a signature from `bar` (0-based) on, in place of a change already there.
+    pub fn with_signature(&self, bar: u32, numerator: u32, denominator: u32) -> Self {
+        let mut signatures = self.signatures.clone();
+        signatures.retain(|s| s.bar != bar);
+        signatures.push(TimeSignature {
+            bar,
+            numerator,
+            denominator,
+        });
+        Self::new(self.tempos.clone(), signatures)
+    }
+
+    /// The same map without the signature change at `bar`; the first signature stays.
+    pub fn without_signature(&self, bar: u32) -> Self {
+        let mut signatures = self.signatures.clone();
+        signatures.retain(|s| s.bar == 0 || s.bar != bar);
+        Self::new(self.tempos.clone(), signatures)
+    }
+
+    /// Where a bar (0-based) starts, in beats.
+    pub fn bar_start(&self, bar: u32) -> f64 {
+        self.bbt_to_beat(BarBeatTick {
+            bar: bar.saturating_add(1),
+            beat: 1,
+            tick: 0,
+        })
+    }
+
+    /// The bar (0-based) starting nearest to `beat`.
+    pub fn nearest_bar(&self, beat: f64) -> u32 {
+        let bar = self.beat_to_bbt(beat).bar - 1;
+        let (start, next) = (self.bar_start(bar), self.bar_start(bar.saturating_add(1)));
+        bar.saturating_add(u32::from(beat - start >= next - beat))
+    }
+
+    /// The nearest place of a grid of `step` quarter notes counted from each bar, or of whole
+    /// bars for `None`.
+    pub fn snap_beat(&self, beat: f64, step: Option<f64>) -> f64 {
+        let Some(step) = step.filter(|s| *s > 0.0) else {
+            return self.bar_start(self.nearest_bar(beat));
+        };
+        let bar = self.beat_to_bbt(beat).bar - 1;
+        let start = self.bar_start(bar);
+        let next = self.bar_start(bar.saturating_add(1));
+        let place = start + ((beat - start) / step).round() * step;
+        if next - beat < (place - beat).abs() || place > next {
+            next
+        } else {
+            place
+        }
+    }
+
+    /// The bars from the one holding `from` to `to`, with their beats if `every_beat`.
+    pub fn grid(&self, from: f64, to: f64, every_beat: bool) -> impl Iterator<Item = GridLine> {
+        let mut bar = self.beat_to_bbt(from).bar - 1;
+        let mut count = 0;
+        std::iter::from_fn(move || {
+            let start = self.bar_start(bar);
+            let signature = self.signature_at_bar(bar);
+            let unit = 4.0 / f64::from(signature.denominator);
+            let line = GridLine {
+                beat: start + f64::from(count) * unit,
+                bar: bar.saturating_add(1),
+                count: count + 1,
+                unit,
+            };
+            count += 1;
+            if !every_beat || count >= signature.numerator {
+                count = 0;
+                bar = bar.checked_add(1)?;
+            }
+            (line.beat <= to).then_some(line)
+        })
     }
 
     pub fn tempos(&self) -> &[TempoPoint] {
@@ -203,6 +310,12 @@ impl TempoMap {
 
     pub fn signature_at_beat(&self, beat: f64) -> TimeSignature {
         self.signatures[self.signature_index_at_beat(beat)]
+    }
+
+    /// The signature of a bar (0-based).
+    pub fn signature_at_bar(&self, bar: u32) -> TimeSignature {
+        let next = self.signatures.partition_point(|s| s.bar <= bar);
+        self.signatures[next.saturating_sub(1)]
     }
 
     pub fn beat_to_bbt(&self, beat: f64) -> BarBeatTick {
@@ -282,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_start_keeps_the_later_changes() {
+    fn changing_the_tempo_playing_keeps_the_other_changes() {
         let map = TempoMap::new(
             vec![
                 TempoPoint {
@@ -307,7 +420,7 @@ mod tests {
                 },
             ],
         )
-        .with_start(100.0, 3, 4);
+        .with_playing(2.0, 100.0, 3, 4);
         assert!(close(map.bpm_at_beat(0.0), 100.0));
         assert!(close(map.bpm_at_beat(16.0), 90.0));
         assert_eq!(
@@ -319,6 +432,52 @@ mod tests {
         );
         assert_eq!(map.signatures()[1].numerator, 7);
         assert!(close(map.beat_to_seconds(16.0), 16.0 * 0.6));
+    }
+
+    #[test]
+    fn changes_are_added_replaced_and_removed_but_never_the_first() {
+        let map = TempoMap::constant(120.0, 4, 4)
+            .with_tempo(16.0, 90.0)
+            .with_signature(2, 7, 8);
+        let map = map.with_tempo(16.0, 80.0).with_signature(2, 3, 4);
+        assert_eq!(map.tempos().len(), 2);
+        assert_eq!(map.signatures().len(), 2);
+        assert!(close(map.bpm_at_beat(16.0), 80.0));
+        assert_eq!(map.signature_at_bar(2).numerator, 3);
+        assert_eq!(map.signature_at_bar(1).numerator, 4);
+        let playing = map.with_playing(20.0, 70.0, 5, 4);
+        assert!(close(playing.bpm_at_beat(0.0), 120.0));
+        assert!(close(playing.bpm_at_beat(16.0), 70.0));
+        assert_eq!(playing.signature_at_bar(0).numerator, 4);
+        assert_eq!(playing.signature_at_bar(3).numerator, 5);
+        let back = map.without_tempo(16.0).without_signature(2);
+        assert_eq!(back, TempoMap::constant(120.0, 4, 4));
+        assert_eq!(back.without_tempo(0.0).without_signature(0), back);
+    }
+
+    #[test]
+    fn the_grid_starts_again_at_each_bar() {
+        // Two bars of 7/8 (3.5 quarter notes), then 3/4.
+        let map = TempoMap::constant(120.0, 7, 8).with_signature(2, 3, 4);
+        let bars: Vec<(f64, u32)> = map
+            .grid(0.0, 10.0, false)
+            .map(|l| (l.beat, l.bar))
+            .collect();
+        assert_eq!(bars, [(0.0, 1), (3.5, 2), (7.0, 3), (10.0, 4)]);
+        let beats: Vec<(f64, u32, u32)> = map
+            .grid(6.0, 9.0, true)
+            .map(|l| (l.beat, l.bar, l.count))
+            .collect();
+        assert_eq!(beats[0], (3.5, 2, 1), "from the start of the bar");
+        assert_eq!(
+            beats[6..],
+            [(6.5, 2, 7), (7.0, 3, 1), (8.0, 3, 2), (9.0, 3, 3)]
+        );
+        assert!(close(map.snap_beat(4.4, Some(1.0)), 4.5));
+        assert!(close(map.snap_beat(6.9, Some(1.0)), 7.0), "the next bar");
+        assert!(close(map.snap_beat(5.0, None), 3.5));
+        assert!(close(map.snap_beat(6.0, None), 7.0));
+        assert_eq!(map.nearest_bar(8.0), 2);
     }
 
     #[test]

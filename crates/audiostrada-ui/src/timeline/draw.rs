@@ -1,6 +1,7 @@
 //! Drawing the ruler, the grid, clips with their waveforms and fades, takes and lanes.
 
 use super::*;
+use audiostrada_core::tempo::{TempoMap, TimeSignature};
 use audiostrada_media::Peak;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +82,42 @@ fn strip(
     mesh.add_triangle(i - 1, i + 1, i);
 }
 
+/// Bars between two emphasized ones, at least `room` pixels apart from one another everywhere
+/// between the beats `from` and `to`.
+fn bars_every(tempo: &TempoMap, (from, to): (f64, f64), scale: Scale, rate: u32, room: f32) -> u64 {
+    let fastest = tempo
+        .tempos()
+        .iter()
+        .filter(|t| t.beat >= from && t.beat <= to)
+        .fold(tempo.bpm_at_beat(from), |m, t| m.max(t.bpm));
+    let shortest = tempo
+        .signatures()
+        .iter()
+        .filter(|s| (from..=to).contains(&tempo.bar_start(s.bar)))
+        .map(TimeSignature::beats_per_bar)
+        .fold(tempo.signature_at_beat(from).beats_per_bar(), f64::min);
+    let bar = shortest * 60.0 / fastest * f64::from(rate) / scale.zoom;
+    bars_apart(bar, f64::from(room))
+}
+
+/// Those bars: where they are on screen and their number (0-based).
+pub(super) fn bar_lines(
+    tempo: &TempoMap,
+    (from, to): (f64, f64),
+    scale: Scale,
+    rate: u32,
+    room: f32,
+) -> impl Iterator<Item = (f32, u32)> {
+    let every = bars_every(tempo, (from, to), scale, rate, room);
+    // From before the first one in view: its number and its shade reach into it.
+    let first = u64::from(tempo.beat_to_bbt(from).bar - 1) / every * every;
+    tempo
+        .grid(tempo.bar_start(first as u32), to, false)
+        .map(|l| (l.beat, l.bar - 1))
+        .filter(move |(_, bar)| u64::from(*bar) % every == 0)
+        .map(move |(beat, bar)| (scale.x(tempo.beat_to_sample(beat, rate)), bar))
+}
+
 impl TimelineView {
     pub(super) fn draw_ruler(
         &self,
@@ -111,62 +148,53 @@ impl TimelineView {
         );
         let rate = project.sample_rate;
         let tempo = &project.tempo;
-        let first_beat = tempo
-            .sample_to_beat(scale.sample(ruler.left()), rate)
-            .floor()
-            .max(0.0);
-        let last_beat = tempo
-            .sample_to_beat(scale.sample(ruler.right()), rate)
-            .ceil();
-        let beat_px = (tempo.beat_to_sample(first_beat + 1.0, rate)
-            - tempo.beat_to_sample(first_beat, rate)) as f64
-            / scale.zoom;
-        let per_bar = tempo.signature_at_beat(first_beat).beats_per_bar();
+        let beat_of = |x: f32| tempo.sample_to_beat(scale.sample(x), rate);
+        let (first, last) = (beat_of(ruler.left()), beat_of(ruler.right()));
+        let px = |beat: f64, length: f64| {
+            scale.x(tempo.beat_to_sample(beat + length, rate))
+                - scale.x(tempo.beat_to_sample(beat, rate))
+        };
         // Bar numbers 1, 2, 4, 8... bars apart, as many as fit.
-        let every = bars_apart(beat_px * per_bar, 44.0);
+        let numbered: Vec<(f32, u32)> =
+            bar_lines(tempo, (first, last), scale, rate, 44.0).collect();
         let weak = visuals.weak_text_color();
-        let mut beat = first_beat;
-        let mut count = 0;
-        while beat <= last_beat && count < 4000 {
-            count += 1;
-            let x = scale.x(tempo.beat_to_sample(beat, rate));
-            let bbt = tempo.beat_to_bbt(beat);
-            let on_bar = bbt.beat == 1 && bbt.tick == 0;
-            let bar = u64::from(bbt.bar.max(1) - 1);
-            let numbered = on_bar && bar % every == 0;
-            let (h, ink) = if numbered {
+        for line in tempo.grid(first, last, px(first, 1.0) > 6.0).take(4000) {
+            let x = scale.x(tempo.beat_to_sample(line.beat, rate));
+            let on_bar = line.count == 1;
+            let number = on_bar
+                && numbered
+                    .binary_search_by_key(&line.bar, |n| n.1 + 1)
+                    .is_ok();
+            let (h, ink) = if number {
                 (ruler.height() - 4.0, weak.gamma_multiply(0.9))
             } else if on_bar {
                 (9.0, weak.gamma_multiply(0.6))
             } else {
                 (5.0, weak.gamma_multiply(0.45))
             };
-            if on_bar || beat_px > 6.0 {
-                painter.vline(
-                    x,
-                    (ruler.bottom() - h)..=ruler.bottom(),
-                    Stroke::new(1.0, ink),
-                );
-            }
-            if numbered {
+            painter.vline(
+                x,
+                (ruler.bottom() - h)..=ruler.bottom(),
+                Stroke::new(1.0, ink),
+            );
+            if number {
                 painter.text(
                     pos2(x + 4.0, ruler.top() + 1.0),
                     Align2::LEFT_TOP,
-                    bbt.bar.to_string(),
+                    line.bar.to_string(),
                     crate::theme::strong(11.0),
                     visuals.text_color(),
                 );
-            } else if !on_bar && beat_px > 34.0 {
+            } else if !on_bar && px(line.beat, line.unit) > 34.0 {
                 // The beats, when they have room: "5.2".
                 painter.text(
                     pos2(x + 3.0, ruler.top() + 3.0),
                     Align2::LEFT_TOP,
-                    format!("{}.{}", bbt.bar, bbt.beat),
+                    format!("{}.{}", line.bar, line.count),
                     FontId::proportional(9.0),
                     weak.gamma_multiply(0.75),
                 );
             }
-            beat += 1.0;
         }
         if let Some((start, end)) = project.loop_range {
             let r = Rect::from_x_y_ranges(
@@ -249,71 +277,50 @@ impl TimelineView {
     ) {
         let rate = project.sample_rate;
         let tempo = &project.tempo;
-        let first = tempo
-            .sample_to_beat(scale.sample(lanes.left()), rate)
-            .floor()
-            .max(0.0);
-        let last = tempo
-            .sample_to_beat(scale.sample(lanes.right()), rate)
-            .ceil();
-        let beat_px = (tempo.beat_to_sample(first + 1.0, rate) - tempo.beat_to_sample(first, rate))
-            as f64
-            / scale.zoom;
-        let per_bar = tempo.signature_at_beat(first).beats_per_bar();
-        let every = bars_apart(beat_px * per_bar, 60.0);
+        let beat_of = |x: f32| tempo.sample_to_beat(scale.sample(x), rate);
+        let (first, last) = (beat_of(lanes.left()), beat_of(lanes.right()));
         let ink = visuals.text_color();
         let x_of = |beat: f64| scale.x(tempo.beat_to_sample(beat, rate));
-        let mut beat = first;
-        let mut count = 0;
-        while beat <= last && count < 4000 {
-            count += 1;
-            let bbt = tempo.beat_to_bbt(beat);
-            let on_bar = bbt.beat == 1 && bbt.tick == 0;
-            let x = x_of(beat);
-            if on_bar {
-                let bar = u64::from(bbt.bar.max(1) - 1);
-                let length = tempo.signature_at_beat(beat).beats_per_bar();
-                // Every other group of bars a shade apart, to keep one's place.
-                if (bar / every) % 2 == 1 && bar % every == 0 {
-                    let end = x_of(beat + length * every as f64);
-                    painter.rect_filled(
-                        Rect::from_x_y_ranges(x..=end, lanes.y_range()),
-                        0.0,
-                        ink.gamma_multiply(0.03),
-                    );
-                }
-                if bar % every == 0 {
-                    painter.vline(
-                        x,
-                        lanes.y_range(),
-                        Stroke::new(1.0, ink.gamma_multiply(0.13)),
-                    );
-                } else if beat_px * length > 8.0 {
-                    painter.vline(
-                        x,
-                        lanes.y_range(),
-                        Stroke::new(1.0, ink.gamma_multiply(0.06)),
-                    );
-                }
-            } else if beat_px > 14.0 {
+        let strong: Vec<(f32, u32)> = bar_lines(tempo, (first, last), scale, rate, 60.0).collect();
+        // Every other group of bars a shade apart, to keep one's place.
+        let every = u32::try_from(bars_every(tempo, (first, last), scale, rate, 60.0)).unwrap_or(1);
+        for &(x, bar) in strong.iter().filter(|(_, bar)| (bar / every) % 2 == 1) {
+            let end = x_of(tempo.bar_start(bar.saturating_add(every)));
+            painter.rect_filled(
+                Rect::from_x_y_ranges(x..=end, lanes.y_range()),
+                0.0,
+                ink.gamma_multiply(0.03),
+            );
+        }
+        let beat_px = x_of(first + 1.0) - x_of(first);
+        for line in tempo.grid(first, last, beat_px > 6.0).take(4000) {
+            let x = x_of(line.beat);
+            let unit = x_of(line.beat + line.unit) - x;
+            let shade = if line.count > 1 {
+                (unit > 14.0).then_some(0.045)
+            } else if strong.binary_search_by_key(&line.bar, |n| n.1 + 1).is_ok() {
+                Some(0.13)
+            } else {
+                (x_of(tempo.bar_start(line.bar)) - x > 8.0).then_some(0.06)
+            };
+            if let Some(shade) = shade {
                 painter.vline(
                     x,
                     lanes.y_range(),
-                    Stroke::new(1.0, ink.gamma_multiply(0.045)),
+                    Stroke::new(1.0, ink.gamma_multiply(shade)),
                 );
             }
             // Sixteenths, faintly, when there is room for them.
-            if beat_px > 64.0 {
-                for k in 1..4 {
-                    let xs = x_of(beat + f64::from(k) * 0.25);
+            let parts = (line.unit * 4.0).round() as u32;
+            if unit > 16.0 * parts as f32 {
+                for k in 1..parts {
                     painter.vline(
-                        xs,
+                        x_of(line.beat + f64::from(k) * 0.25),
                         lanes.y_range(),
                         Stroke::new(1.0, ink.gamma_multiply(0.02)),
                     );
                 }
             }
-            beat += 1.0;
         }
     }
 

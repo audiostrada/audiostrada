@@ -36,12 +36,14 @@ mod master;
 mod menus;
 mod note_editor;
 mod processing;
+mod tempo;
 pub(crate) mod toolbar;
 mod view;
 use draw::*;
 pub use draw::{WaveScale, WaveView};
 use gestures::*;
 pub use menus::TRACK_COLORS;
+pub(crate) use tempo::TEMPOS;
 pub use toolbar::Tool;
 
 const HEADER_WIDTH: f32 = 240.0;
@@ -214,6 +216,13 @@ pub struct TimelineView {
     lane_rects: Vec<(automation::LaneKey, Rect)>,
     /// Clip or lane under the last right click.
     menu: Option<menus::Menu>,
+    /// The tempo lane is shown, where it was drawn, and what is dragged, typed or right-clicked
+    /// on it.
+    pub show_tempo: bool,
+    tempo_rect: Rect,
+    tempo_drag: Option<tempo::TempoDrag>,
+    tempo_field: Option<tempo::TempoField>,
+    tempo_target: Option<(tempo::Change, f64)>,
     /// Position and marker under the last right click on the ruler.
     ruler_target: Option<(u64, Option<MarkerId>)>,
     /// Marker being renamed in the ruler, the name typed, and whether the field has the focus.
@@ -346,6 +355,11 @@ impl TimelineView {
             lane_menu: None,
             lane_rects: Vec::new(),
             menu: None,
+            show_tempo: false,
+            tempo_rect: Rect::NOTHING,
+            tempo_drag: None,
+            tempo_field: None,
+            tempo_target: None,
             ruler_target: None,
             marker_rename: None,
             requests: Vec::new(),
@@ -950,12 +964,14 @@ impl TimelineView {
                 .min(full.width() * 0.6)
                 .max(MIN_HEADER_WIDTH),
         );
-        // The master's band under the ruler, the tracks below it.
-        let band = if self.show_master {
-            master::band_height(&project)
-        } else {
-            0.0
-        };
+        // The tempo lane and the master's band under the ruler, the tracks below them.
+        let tempo_lane = if self.show_tempo { tempo::LANE } else { 0.0 };
+        let band = tempo_lane
+            + if self.show_master {
+                master::band_height(&project)
+            } else {
+                0.0
+            };
         let header = Rect::from_min_max(
             pos2(full.left(), full.top() + RULER_HEIGHT + band),
             pos2(full.left() + header_width, full.bottom()),
@@ -1337,10 +1353,19 @@ impl TimelineView {
             [one] => Some(*one),
             _ => None,
         });
-        if band > 0.0 {
-            let top = full.top() + RULER_HEIGHT;
-            let head = Rect::from_min_max(pos2(full.left(), top), pos2(header.right(), top + band));
-            let area = Rect::from_min_max(pos2(lanes.left(), top), pos2(lanes.right(), top + band));
+        let top = full.top() + RULER_HEIGHT;
+        let rows = |top: f32, bottom: f32| {
+            (
+                Rect::from_min_max(pos2(full.left(), top), pos2(header.right(), bottom)),
+                Rect::from_min_max(pos2(lanes.left(), top), pos2(lanes.right(), bottom)),
+            )
+        };
+        if self.show_tempo {
+            let rects = rows(top, top + tempo_lane);
+            self.tempo_lane(ui, &mut doc, &project, rects, scale, settings);
+        }
+        if self.show_master {
+            let (head, area) = rows(top + tempo_lane, top + band);
             self.master_band(ui, &mut doc, &project, (head, area), scale, &magnet);
         }
 
@@ -1888,6 +1913,113 @@ mod tests {
                 repeat: false,
                 modifiers: Modifiers::NONE,
             }]);
+        }
+
+        fn key(key: Key) -> Event {
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }
+        }
+
+        /// The tempo lane shown, at 100 pixels a bar from the start.
+        fn tempo_harness() -> (Harness, Rc<RefCell<Document>>, impl Fn(f64, f32) -> Pos2) {
+            let (mut h, doc, _) = harness();
+            h.view.show_tempo = true;
+            h.view.scroll = 0.0;
+            h.view.zoom = 960.0;
+            h.frame(vec![]);
+            h.frame(vec![]);
+            let lane = h.view.tempo_rect;
+            assert_eq!(
+                h.view.lanes_rect.top(),
+                lane.bottom(),
+                "the tracks below it"
+            );
+            let at =
+                move |beat: f64, y: f32| pos2(lane.left() + beat as f32 * 25.0, lane.top() + y);
+            (h, doc, at)
+        }
+
+        fn tempos(doc: &Rc<RefCell<Document>>) -> Vec<(f64, f64)> {
+            let d = doc.borrow();
+            d.project()
+                .tempo
+                .tempos()
+                .iter()
+                .map(|t| (t.beat, t.bpm))
+                .collect()
+        }
+
+        #[test]
+        fn a_double_click_on_the_tempo_lane_types_a_change_and_drags_edit_it() {
+            let (mut h, doc, at) = tempo_harness();
+            let type_at = |h: &mut Harness, pos: Pos2, text: &str| {
+                h.time += 2.0;
+                h.click(pos, Modifiers::NONE);
+                h.click(pos, Modifiers::NONE);
+                h.frame(vec![]);
+                assert!(h.view.tempo_field.is_some());
+                // The value is selected: typing takes its place.
+                h.frame(vec![Event::Text(text.into())]);
+                h.frame(vec![key(Key::Enter)]);
+                h.frame(vec![]);
+                assert!(h.view.tempo_field.is_none());
+            };
+            type_at(&mut h, at(16.1, 40.0), "60");
+            assert_eq!(tempos(&doc), [(0.0, 120.0), (16.0, 60.0)]);
+            type_at(&mut h, at(7.0, 6.0), "3/4");
+            {
+                let d = doc.borrow();
+                let signatures = d.project().tempo.signatures();
+                assert_eq!((signatures[1].bar, signatures[1].numerator), (2, 3));
+            }
+            // Sideways: two beats earlier. Down: 20 BPM less.
+            h.time += 2.0;
+            let step = at(16.0, 0.0).x;
+            let y = h.view.tempo_rect.bottom() - 5.0;
+            h.drag(pos2(step, y), pos2(step - 50.0, y));
+            assert_eq!(tempos(&doc), [(0.0, 120.0), (14.0, 60.0)]);
+            h.time += 2.0;
+            let step = at(14.0, 0.0).x;
+            h.drag(pos2(step + 30.0, y), pos2(step + 30.0, y + 40.0));
+            assert_eq!(tempos(&doc), [(0.0, 120.0), (14.0, 40.0)]);
+            // The signature, one bar later.
+            h.time += 2.0;
+            h.drag(at(8.2, 6.0), at(11.4, 6.0));
+            assert_eq!(doc.borrow().project().tempo.signatures()[1].bar, 3);
+            // Each was one step.
+            for _ in 0..5 {
+                assert!(doc.borrow_mut().history_mut().undo().is_some());
+            }
+            assert_eq!(tempos(&doc), [(0.0, 120.0)]);
+            assert_eq!(doc.borrow().project().tempo.signatures().len(), 1);
+        }
+
+        #[test]
+        fn the_playhead_stays_on_its_beat_when_a_change_before_it_moves_the_bars() {
+            let (_, doc, _) = tempo_harness();
+            let mut doc = doc.borrow_mut();
+            doc.player_mut().locate(24_000 * 12);
+            let settled = |doc: &Document, to: u64| {
+                for _ in 0..500 {
+                    if doc.player().position() == to {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                assert_eq!(doc.player().position(), to);
+            };
+            settled(&doc, 24_000 * 12);
+            doc.change_tempo("t", None, None, |m| m.with_tempo(8.0, 60.0));
+            settled(&doc, 24_000 * 16);
+            // The tempo playing there is the one edited, not the first.
+            doc.change_tempo("t", None, None, |m| m.with_playing(12.0, 30.0, 4, 4));
+            settled(&doc, 24_000 * 24);
+            assert_eq!(doc.project().tempo.bpm_at_beat(0.0), 120.0);
         }
 
         #[test]

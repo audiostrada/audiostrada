@@ -617,19 +617,35 @@ pub fn fades_in_range(project: &mut Project, tracks: &[TrackId], start: u64, end
 }
 
 /// Changes the tempo map. MIDI clips keep their place in bars and beats, with their notes and
-/// controllers, as on ticks-based tracks; audio clips stay at their time.
+/// controllers, as on ticks-based tracks. When the tempo changes along the song, the rest starts
+/// on the same beats too, unless `audio_keeps_time`: audio clips (without stretching their
+/// sound), markers, ranges and automation. A single tempo for the whole song leaves them at
+/// their time: that is how a recording gets its tempo.
 pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
     let rate = project.sample_rate;
-    let old = std::mem::replace(&mut project.tempo, tempo);
-    let new = &project.tempo;
-    let map = |sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
+    let old = std::mem::replace(&mut project.tempo, tempo.clone());
+    let new = tempo;
+    if old.tempos() == new.tempos() {
+        return;
+    }
+    let changes = old.tempos().len() > 1 || new.tempos().len() > 1;
+    let follow = changes && !project.audio_keeps_time;
+    let map = &|sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
+    let mut moved = Vec::new();
     for track in &mut project.tracks {
-        for clip in std::sync::Arc::make_mut(track).all_clips_mut() {
+        let mut track_moved = false;
+        let track = std::sync::Arc::make_mut(track);
+        if follow {
+            track_moved |= move_audio(track, map);
+            track_moved |= move_automation(&mut track.automation, map);
+        }
+        for clip in track.all_clips_mut() {
             if !clip.is_midi() {
                 continue;
             }
             let origin = clip.start.saturating_sub(clip.offset);
             let (start, end, new_origin) = (map(clip.start), map(clip.end()), map(origin));
+            track_moved |= (start, end) != (clip.start, clip.end());
             let Some(notes) = clip.notes.as_mut() else {
                 continue;
             };
@@ -649,7 +665,80 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
             clip.offset = start.saturating_sub(new_origin);
             clamp_fades(clip);
         }
+        for clips in std::iter::once(&mut track.clips)
+            .chain(track.alternates.iter_mut().map(|p| &mut p.clips))
+            .chain(track.takes.iter_mut().map(|p| &mut p.clips))
+        {
+            clips.sort_by_key(|c| (c.start, c.id));
+        }
+        if track_moved {
+            moved.push(track.id);
+        }
     }
+    if follow {
+        move_automation(&mut project.master.automation, map);
+        for marker in &mut project.markers {
+            marker.position = map(marker.position);
+        }
+        crate::section::map_ranges(project, map);
+    }
+    // What was rendered to play frozen no longer plays at the right place.
+    let stale: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .filter(|t| t.frozen.is_some())
+        .map(|t| t.id)
+        .filter(|&id| {
+            crate::routing::subtree(project, id)
+                .iter()
+                .any(|t| moved.contains(t))
+        })
+        .collect();
+    for id in stale {
+        if let Some(track) = project.track_mut(id) {
+            track.frozen = None;
+        }
+    }
+}
+
+fn move_automation(
+    lanes: &mut [crate::automation::AutomationLane],
+    map: impl Fn(u64) -> u64,
+) -> bool {
+    let mut moved = false;
+    for point in lanes.iter_mut().flat_map(|l| &mut l.points) {
+        let time = map(point.time);
+        moved |= time != point.time;
+        point.time = time;
+    }
+    moved
+}
+
+/// Moves a track's audio clips to where `map` puts their start. Those that touch or overlap, in
+/// its playlists and takes too, move as one, so that no cut opens and takes stay aligned.
+fn move_audio(track: &mut crate::model::Track, map: impl Fn(u64) -> u64) -> bool {
+    let mut spans: Vec<(u64, u64)> = track
+        .all_clips()
+        .filter(|c| !c.is_midi())
+        .map(|c| (c.start, c.end()))
+        .collect();
+    spans.sort_unstable();
+    let mut groups: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans {
+        match groups.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => groups.push((start, end)),
+        }
+    }
+    let mut moved = false;
+    for clip in track.all_clips_mut().filter(|c| !c.is_midi()) {
+        let group = groups.partition_point(|g| g.0 <= clip.start);
+        let first = groups[group.saturating_sub(1)].0;
+        let start = map(first) + (clip.start - first);
+        moved |= start != clip.start;
+        clip.start = start;
+    }
+    moved
 }
 
 pub fn set_clip_gain(project: &mut Project, id: ClipId, gain_db: f32) {
@@ -1400,29 +1489,8 @@ pub fn place_take(project: &mut Project, track: TrackId, mut take: Clip) -> Clip
 /// Nearest grid line to `position`. `beats` is the grid step in quarter notes, or `None` for
 /// whole bars.
 pub fn snap(position: u64, beats: Option<f64>, tempo: &TempoMap, rate: u32) -> u64 {
-    let beat = tempo.sample_to_beat(position, rate);
-    let snapped = match beats {
-        Some(step) if step > 0.0 => (beat / step).round() * step,
-        _ => {
-            let bbt = tempo.beat_to_bbt(beat);
-            let bar_start = tempo.bbt_to_beat(crate::tempo::BarBeatTick {
-                bar: bbt.bar,
-                beat: 1,
-                tick: 0,
-            });
-            let next_bar = tempo.bbt_to_beat(crate::tempo::BarBeatTick {
-                bar: bbt.bar + 1,
-                beat: 1,
-                tick: 0,
-            });
-            if beat - bar_start < next_bar - beat {
-                bar_start
-            } else {
-                next_bar
-            }
-        }
-    };
-    tempo.beat_to_sample(snapped.max(0.0), rate)
+    let beat = tempo.snap_beat(tempo.sample_to_beat(position, rate), beats);
+    tempo.beat_to_sample(beat.max(0.0), rate)
 }
 
 /// Records a take (see [`record_take`]), numbered after the takes of its track and
@@ -2176,6 +2244,68 @@ mod tests {
             audio_start,
             "audio stays"
         );
+    }
+
+    #[test]
+    fn a_tempo_change_along_the_song_keeps_everything_after_it_on_its_beat() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        // Bar 3 (4 s) then bar 5 (8 s), the second cut in two.
+        let source = p.track(t).unwrap().clips[0].source;
+        let track = p.track_mut(t).unwrap();
+        let model = track.clips[0].clone();
+        track.clips.clear();
+        for (id, start, length) in [
+            (901, 0, 1000),
+            (902, 192_000, 20_000),
+            (903, 384_000, 50_000),
+            (904, 434_000, 50_000),
+        ] {
+            track.clips.push(Clip {
+                id: ClipId(id),
+                source,
+                start,
+                length,
+                offset: 0,
+                ..model.clone()
+            });
+        }
+        track.frozen = Some(crate::model::Frozen { source, start: 0 });
+        add_marker(&mut p, 384_000);
+        p.loop_range = Some((384_000, 480_000));
+        p.punch_range = None;
+        let before = p.clone();
+        let starts = |p: &Project| -> Vec<u64> {
+            p.track(t).unwrap().clips.iter().map(|c| c.start).collect()
+        };
+        // Half the tempo from bar 4 (6 s) on: bar 5 starts at 10 s.
+        let slower = p.tempo.with_tempo(12.0, 60.0);
+        set_tempo(&mut p, slower.clone());
+        assert_eq!(starts(&p), [0, 192_000, 480_000, 530_000]);
+        assert_eq!(p.track(t).unwrap().clips[2].length, 50_000, "not stretched");
+        assert_eq!(p.markers.last().unwrap().position, 480_000);
+        assert_eq!(p.loop_range, Some((480_000, 672_000)));
+        assert!(p.track(t).unwrap().frozen.is_none(), "its render is stale");
+        // Taken away, everything is back.
+        let back = p.tempo.without_tempo(12.0);
+        set_tempo(&mut p, back);
+        assert_eq!(starts(&p), starts(&before));
+        assert_eq!(p.markers, before.markers);
+        assert_eq!(p.loop_range, before.loop_range);
+
+        let mut p = before.clone();
+        p.audio_keeps_time = true;
+        set_tempo(&mut p, slower);
+        assert_eq!(starts(&p), starts(&before));
+        assert_eq!(p.markers, before.markers);
+        assert!(p.track(t).unwrap().frozen.is_some());
+
+        // A change of signature alone moves nothing.
+        let mut p = before.clone();
+        let waltz = p.tempo.with_signature(1, 3, 4);
+        set_tempo(&mut p, waltz);
+        assert_eq!(starts(&p), starts(&before));
+        assert!(p.track(t).unwrap().frozen.is_some());
     }
 
     #[test]

@@ -715,11 +715,18 @@ fn load_well(ui: &mut Ui, status: &StreamStatus, k: f32) -> bool {
 
 /// Tempo and time signature, each over its caption.
 /// Returns where it was drawn.
+///
+/// They are those at the playhead; an edit goes on with the ones it began with.
 fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect {
     let dark = ui.visuals().dark_mode;
     let p = theme::palette(dark);
-    let mut bpm = tempo.bpm_at_beat(0.0);
-    let signature = tempo.signature_at_beat(0.0);
+    let held_id = egui::Id::unique("tempo-edited");
+    let held: Option<f64> = ui.data(|d| d.get_temp(held_id));
+    let beat = held.unwrap_or_else(|| {
+        tempo.sample_to_beat(doc.player().position(), doc.project().sample_rate)
+    });
+    let mut bpm = tempo.bpm_at_beat(beat);
+    let signature = tempo.signature_at_beat(beat);
     let (mut numerator, mut denominator) = (signature.numerator, signature.denominator);
     let (whole, _) = ui.allocate_exact_size(vec2(226.0, HEIGHT) * k, Sense::hover());
     theme::well(ui.painter(), whole, dark);
@@ -781,11 +788,11 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
         .put(
             tempo_cell,
             egui::DragValue::new(&mut bpm)
-                .range(20.0..=400.0)
+                .range(crate::timeline::TEMPOS)
                 .speed(0.5)
                 .fixed_decimals(1),
         )
-        .on_hover_text(tr("Tempo (drag or type)"));
+        .on_hover_text(tr("Tempo at the playhead (drag or type)"));
     let mut sig = None;
     let mut den_changed = false;
     let cell = Rect::from_min_size(
@@ -817,10 +824,15 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
         bpm = t;
     }
     if response.changed() || sig_changed || den_changed || tapped.is_some() {
-        doc.history_mut().edit_merged(tr("Tempo"), "tempo", |p| {
-            let tempo = p.tempo.with_start(bpm, numerator, denominator);
-            audiostrada_core::edit::set_tempo(p, tempo);
+        doc.change_tempo(tr("Tempo"), Some("tempo"), Some(beat), |map| {
+            map.with_playing(beat, bpm, numerator, denominator)
         });
+    }
+    let editing = |r: &egui::Response| r.dragged() || r.has_focus();
+    if editing(&response) || sig.as_ref().is_some_and(editing) {
+        ui.data_mut(|d| d.insert_temp(held_id, beat));
+    } else if held.is_some() {
+        ui.data_mut(|d| d.remove::<f64>(held_id));
     }
     end_gesture(doc.history_mut(), &response);
     if let Some(sig) = &sig {

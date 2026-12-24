@@ -10,6 +10,7 @@ use audiostrada_core::automation::{
 use audiostrada_core::autosave::{self, Autosaver};
 use audiostrada_core::file::{self, ProjectError};
 use audiostrada_core::routing::{self, Channel};
+use audiostrada_core::tempo::TempoMap;
 use audiostrada_core::{
     Clip, ClipId, History, Note, Project, ProjectPaths, RecordSource, Source, SourceId, TrackId,
     TrackKind, base64, edit,
@@ -290,6 +291,38 @@ impl Document {
 
     pub fn project(&self) -> &Project {
         self.history.project()
+    }
+
+    /// Changes the tempo map (an undo step, or a part of the gesture `merge`). When the tempo
+    /// changes along the song, the playhead stopped stays on its beat: `at`, or where it is.
+    pub fn change_tempo(
+        &mut self,
+        label: &str,
+        merge: Option<&str>,
+        at: Option<f64>,
+        f: impl FnOnce(&TempoMap) -> TempoMap,
+    ) {
+        let project = self.project();
+        let (rate, old) = (project.sample_rate, project.tempo.clone());
+        let new = f(&old);
+        if new == old {
+            return;
+        }
+        let changes = old.tempos().len() > 1 || new.tempos().len() > 1;
+        if changes && self.recording().is_some() {
+            self.notify(tr("The tempo changes cannot be edited while recording").into());
+            return;
+        }
+        let follow = changes && !project.audio_keeps_time;
+        let beat = at.unwrap_or_else(|| old.sample_to_beat(self.player.position(), rate));
+        let edit = |p: &mut Project| audiostrada_core::edit::set_tempo(p, new.clone());
+        match merge {
+            Some(key) => self.history.edit_merged(label, key, edit),
+            None => self.history.edit(label, edit),
+        };
+        if follow && old.tempos() != new.tempos() && !self.player.engine().playing() {
+            self.player.locate(new.beat_to_sample(beat, rate));
+        }
     }
 
     pub fn paths(&self) -> Option<&ProjectPaths> {

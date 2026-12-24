@@ -980,3 +980,39 @@ Toutes les pistes à leur hauteur minimale, comme avec Alt et la molette ; un se
 
 Shows or hides the master's track and its automation
 Affiche ou masque la piste du master et son automation
+
+Tempo lane in the timeline
+Piste de tempo dans la timeline
+
+Hide the tempo lane; its changes stay
+Masquer la piste de tempo ; ses changements restent
+
+Hide the tempo lane
+Masquer la piste de tempo
+
+Audio follows the bars
+L'audio suit les mesures
+
+When a change moves the bars, the audio clips after it start on the same beat, their sound not stretched, with the markers, the loop and the automation. Off, they keep their time; MIDI always follows the bars
+Quand un changement déplace les mesures, les clips audio qui le suivent commencent sur le même temps, sans étirer leur son, avec les marqueurs, la boucle et l'automation. Décoché, ils restent à leur place dans le temps ; le MIDI suit toujours les mesures
+
+Double-click to add a tempo change, or a time signature change at the top; drag a change sideways to move it, up or down to set its tempo; right-click to delete it
+Double-clic pour ajouter un changement de tempo, ou de métrique tout en haut ; glissez un changement de côté pour le déplacer, vers le haut ou le bas pour régler son tempo ; clic droit pour le supprimer
+
+Change {value}…
+Modifier {value}…
+
+Delete this change
+Supprimer ce changement
+
+Add a tempo change here…
+Ajouter un changement de tempo ici…
+
+Add a time signature change here…
+Ajouter un changement de métrique ici…
+
+The tempo changes cannot be edited while recording
+Les changements de tempo ne se modifient pas pendant l'enregistrement
+
+Shows or hides the tempo lane
+Affiche ou masque la piste de tempo

@@ -654,7 +654,12 @@ impl TimelineView {
                     }
                 }
                 ui.separator();
-                let bpm = doc.project().tempo.bpm_at_beat(0.0);
+                let bpm = {
+                    let p = doc.project();
+                    let start = edit::clip(p, clip).map_or(0, |c| c.start);
+                    p.tempo
+                        .bpm_at_beat(p.tempo.sample_to_beat(start, p.sample_rate))
+                };
                 match doc.clip_tempo(clip, ui.ctx()) {
                     None => {
                         ui.horizontal(|ui| {
@@ -841,6 +846,8 @@ impl TimelineView {
             doc.player_mut().locate(at);
             ui.close();
         }
+        let beat = project.tempo.sample_to_beat(at, project.sample_rate);
+        self.add_change_items(ui, &project, beat);
         if (self.range.is_some() || !self.selection.is_empty())
             && ui
                 .button(tr("Remove the selection"))

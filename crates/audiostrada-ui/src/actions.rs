@@ -146,6 +146,7 @@ actions! {
     CompactMixer => ("View", "Compact mixer"),
     MasterOnLeft => ("View", "Master on the left"),
     MasterTrack => ("View", "Master track in the timeline"),
+    TempoLane => ("View", "Tempo lane in the timeline"),
     TransportAtBottom => ("View", "Transport at the bottom"),
     LargeTransport => ("View", "Large transport"),
     FollowPlayhead => ("View", "Follow the playhead"),

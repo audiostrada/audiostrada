@@ -392,6 +392,8 @@ impl AudioStradaApp {
                 });
                 let master = self.views.borrow().timeline.show_master;
                 check(ui, &mut chosen, Action::MasterTrack, master);
+                let tempo = self.views.borrow().timeline.show_tempo;
+                check(ui, &mut chosen, Action::TempoLane, tempo);
                 let follow = self.prefs.follow_playhead;
                 check(ui, &mut chosen, Action::FollowPlayhead, follow);
                 check(

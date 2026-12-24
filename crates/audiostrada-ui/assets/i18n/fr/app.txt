@@ -784,8 +784,8 @@ Grille
 {action}. Right-click for the metronome settings
 {action}. Clic droit pour les réglages du métronome
 
-Tempo (drag or type)
-Tempo (glisser ou saisir)
+Tempo at the playhead (drag or type)
+Tempo à la tête de lecture (glisser ou saisir)
 
 Beats per bar
 Temps par mesure

@@ -864,6 +864,10 @@ pub struct Project {
     /// The loop range is kept, but playback does not loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loop_off: bool,
+    /// Tempo changes along the song move the MIDI clips only: the audio clips, the markers, the
+    /// loop and the automation keep their time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_keeps_time: bool,
     /// Read from older projects only: the loop is the time selection now, always.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loop_fixed: bool,
@@ -1075,6 +1079,7 @@ impl Project {
             all_fx_off: false,
             all_fx_matched: false,
             loop_off: false,
+            audio_keeps_time: false,
             loop_fixed: false,
             console: Default::default(),
             console_noise: false,
