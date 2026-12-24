@@ -8,6 +8,7 @@ use audiostrada_core::tempo::TempoMap;
 use audiostrada_midi::devices::MidiOutputs;
 use audiostrada_midi::follow::{Follower, Source, Status};
 use audiostrada_midi::sync::{FrameRate, Port};
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
@@ -50,14 +51,14 @@ impl Default for SyncPrefs {
 }
 
 impl SyncPrefs {
-    /// The input followed now.
-    fn followed(&self) -> Option<(&str, Source)> {
+    /// The input listened to, followed or not: a leader playing is joined at any time.
+    fn source(&self) -> Option<(&str, Source)> {
         let source = if self.leader_timecode {
             Source::Timecode
         } else {
             Source::Clock
         };
-        let port = self.leader.as_deref().filter(|_| self.following)?;
+        let port = self.leader.as_deref()?;
         Some((port, source))
     }
 
@@ -87,17 +88,10 @@ pub struct Light {
 pub(crate) struct Sync {
     /// The preferences in force.
     applied: Option<SyncPrefs>,
+    following: bool,
     tempo: Option<Arc<TempoMap>>,
     pub follower: Option<Arc<Follower>>,
     pub status: Status,
-}
-
-impl Sync {
-    /// Follows anew with the next look at the preferences.
-    pub fn forget(&mut self) {
-        self.applied = None;
-        self.tempo = None;
-    }
 }
 
 /// What the device followed is doing, in words.
@@ -131,7 +125,7 @@ pub(crate) fn describe(prefs: &SyncPrefs, status: &Status) -> String {
 
 impl AudioStradaApp {
     /// Keeps the other devices in time with the document, or the document with its leader.
-    pub(crate) fn synchronize(&mut self) {
+    pub(crate) fn synchronize(&mut self, ctx: &egui::Context) {
         let prefs = &self.prefs.sync;
         if self.prefs_applied && self.sync.applied.as_ref() != Some(prefs) {
             let before = self.sync.applied.replace(prefs.clone());
@@ -142,9 +136,13 @@ impl AudioStradaApp {
                     .get_or_insert_with(MidiOutputs::start)
                     .lead(led, frames);
             }
-            let followed = prefs.followed();
-            if before.as_ref().and_then(SyncPrefs::followed) != followed {
-                self.sync.follower = followed.map(|(_, source)| Arc::new(Follower::new(source)));
+            let source = prefs.source();
+            if before.as_ref().and_then(SyncPrefs::source) != source {
+                self.sync.follower = source.map(|(_, source)| {
+                    let ctx = ctx.clone();
+                    let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    Arc::new(Follower::new(source).waking(wake))
+                });
                 self.sync.status = Status::default();
                 self.doc.borrow_mut().stop_following();
                 self.open_midi_inputs();
@@ -169,7 +167,13 @@ impl AudioStradaApp {
         if let Some(follower) = &self.sync.follower {
             let now = Instant::now();
             self.sync.status = follower.status(now);
-            doc.follow(&self.sync.status, now);
+            let following = self.prefs.sync.following;
+            if following {
+                doc.follow(&self.sync.status, now);
+            } else if self.sync.following {
+                doc.stop_following();
+            }
+            self.sync.following = following;
         }
     }
 
@@ -189,38 +193,91 @@ mod tests {
     use super::*;
     use audiostrada_midi::follow::{Line, Place};
 
-    #[test]
-    fn a_leader_starts_stops_and_gives_its_tempo() {
-        let mut doc = crate::document::Document::new(Default::default());
-        let now = Instant::now();
-        let mut status = Status {
+    fn status(line: Option<(f64, u64)>, bpm: Option<f64>, at: Instant) -> Status {
+        Status {
             alive: true,
-            bpm: Some(127.97),
-            stands: Some((1, Place::Beat(8.0))),
+            bpm,
+            line: line.map(|(beat, start)| Line {
+                place: Place::Beat(beat),
+                at,
+                start,
+            }),
             ..Status::default()
-        };
-        doc.follow(&status, now);
-        assert!((doc.project().tempo.tempos()[0].bpm - 128.0).abs() < 1e-9);
-        let there = doc.project().tempo.beat_to_sample(8.0, 48_000);
-        assert!(doc.player().position().abs_diff(there) < 2);
-        assert_eq!(doc.history().undo_label(), None, "not an undo step");
+        }
+    }
 
-        status.line = Some(Line {
-            place: Place::Beat(8.0),
-            at: now,
-            start: 2,
-        });
-        status.bpm = Some(128.2);
-        doc.follow(&status, now);
-        assert!((doc.project().tempo.tempos()[0].bpm - 128.2).abs() < 1e-9);
-        // Playing, a hair more is left to the drift; a real change is taken.
-        let later = now + std::time::Duration::from_secs(1);
-        status.bpm = Some(128.5);
-        doc.follow(&status, later);
-        assert!((doc.project().tempo.tempos()[0].bpm - 128.2).abs() < 1e-9);
-        status.bpm = Some(140.0);
-        doc.follow(&status, later + std::time::Duration::from_secs(1));
-        assert!((doc.project().tempo.tempos()[0].bpm - 140.0).abs() < 1e-9);
+    fn document() -> crate::document::Document {
+        crate::document::Document::new(Default::default())
+    }
+
+    fn bpm(doc: &crate::document::Document) -> f64 {
+        doc.project().tempo.tempos()[0].bpm
+    }
+
+    #[test]
+    fn a_leader_at_rest_moves_the_playhead_and_not_the_tempo() {
+        let mut doc = document();
+        let now = Instant::now();
+        let mut rest = status(None, Some(98.0), now);
+        rest.stands = Some((1, Place::Beat(8.0)));
+        doc.follow(&rest, now);
+        assert_eq!((bpm(&doc), doc.history().is_dirty()), (120.0, false));
+        assert_eq!(doc.player().position(), 48_000 * 4);
+        // Told once: the user may then go elsewhere.
+        doc.player_mut().locate(0);
+        doc.follow(&rest, now);
+        assert_eq!(doc.player().position(), 0);
+        // Still playing when the place comes: gone to once stopped.
+        doc.player_mut().engine_mut().play();
+        rest.stands = Some((2, Place::Beat(4.0)));
+        doc.follow(&rest, now);
+        doc.player_mut().engine_mut().stop();
+        doc.follow(&rest, now);
+        assert_eq!(doc.player().position(), 48_000 * 2);
+    }
+
+    #[test]
+    fn the_leaders_tempo_is_taken_when_it_starts_then_refined() {
+        let mut doc = document();
+        let t0 = Instant::now();
+        let second = std::time::Duration::from_secs(1);
+        // It sends no clock while stopped: the tempo comes after a beat, close to ours.
+        doc.follow(&status(Some((0.0, 5)), None, t0), t0);
+        doc.follow(
+            &status(Some((1.0, 5)), Some(120.8), t0 + second),
+            t0 + second,
+        );
+        assert_eq!(bpm(&doc), 120.8);
+        // A little more is left to the drift until it is well known.
+        doc.follow(&status(Some((2.0, 5)), Some(121.0), t0), t0);
+        assert_eq!(bpm(&doc), 120.8);
+        let mut steady = status(Some((9.0, 5)), Some(121.02), t0);
+        steady.steady = true;
+        doc.follow(&steady, t0);
+        assert_eq!(bpm(&doc), 121.0);
+        steady.bpm = Some(121.1);
+        doc.follow(&steady, t0);
+        assert_eq!(bpm(&doc), 121.0);
+        // A real change, heard over a beat only.
+        doc.follow(&status(Some((12.0, 5)), Some(140.0), t0), t0);
+        assert_eq!(bpm(&doc), 140.0);
+        // All in one undo step.
+        doc.history_mut().undo();
+        assert_eq!((bpm(&doc), doc.history().undo_label()), (120.0, None));
+    }
+
+    #[test]
+    fn a_jump_of_the_leader_does_not_stop_the_song() {
+        let mut doc = document();
+        let now = Instant::now();
+        doc.follow(&status(Some((0.0, 1)), None, now), now);
+        doc.player_mut().engine_mut().play();
+        let mut jumping = status(None, None, now);
+        jumping.starting = true;
+        doc.follow(&jumping, now);
+        assert!(doc.player().engine().playing());
+        doc.follow(&status(None, None, now), now);
+        assert!(!doc.player().engine().playing());
     }
 
     #[test]

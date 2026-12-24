@@ -29,6 +29,10 @@ struct Run {
     position: u64,
     playing: bool,
     looping: Option<(u64, u64)>,
+    /// The stretch it goes on, when only the loop changed: its first frame, how many times it
+    /// went round and where it last started.
+    stretch: (u64, u64),
+    origin: u64,
 }
 
 impl Run {
@@ -85,11 +89,24 @@ impl SyncTap {
                 && r.after((frame - r.frame) as f64).0 == position as f64
         });
         if !goes_on {
+            let same = self.run.filter(|r| r.playing && playing).and_then(|r| {
+                let (place, rounds) = r.after((frame - r.frame) as f64);
+                (place == position as f64).then(|| {
+                    let origin = match (rounds, r.looping) {
+                        (1.., Some((start, _))) => start,
+                        _ => r.origin,
+                    };
+                    ((r.stretch.0, r.stretch.1 + rounds), origin)
+                })
+            });
+            let (stretch, origin) = same.unwrap_or(((frame, 0), position));
             self.run = Some(Run {
                 frame,
                 position,
                 playing,
                 looping,
+                stretch,
+                origin,
             });
             self.unsent = true;
         }
@@ -142,10 +159,14 @@ pub struct Timeline {
     anchor: Option<(Instant, f64)>,
     pace: f64,
     latency: f64,
+    /// The last block, and its instant.
+    last: Option<Instant>,
 }
 
 /// A callback later or earlier than expected by more than this starts the smoothing again.
 const LOST: f64 = 0.05;
+/// Without a block for so long, in seconds, the stream is dead and the song stopped.
+const DEAD: f64 = 0.5;
 
 impl Timeline {
     pub fn new(feed: SyncFeed) -> Self {
@@ -156,6 +177,7 @@ impl Timeline {
             anchor: None,
             pace,
             latency: 0.0,
+            last: None,
         }
     }
 
@@ -174,6 +196,7 @@ impl Timeline {
                 }
                 Note::Block { frame, at, latency } => {
                     self.latency = f64::from(latency);
+                    self.last = Some(at);
                     self.hear(at, frame as f64);
                 }
             }
@@ -211,6 +234,11 @@ impl Timeline {
         } else {
             -(anchor - now).as_secs_f64()
         };
+        let silent = self
+            .last
+            .map_or(0.0, |l| now.saturating_duration_since(l).as_secs_f64());
+        let dead = silent > DEAD;
+        let since = if dead { since - silent } else { since };
         let frame = frame + (since + ahead) / self.pace - self.latency;
         let run = self
             .runs
@@ -221,13 +249,21 @@ impl Timeline {
         let (position, rounds) = run.after(frame - run.frame as f64);
         let origin = match (rounds, run.looping) {
             (1.., Some((start, _))) => start,
-            _ => run.position,
+            _ => run.origin,
         };
+        if dead {
+            return Some(Heard {
+                playing: false,
+                position,
+                origin: position,
+                stretch: (u64::MAX, 0),
+            });
+        }
         Some(Heard {
             playing: run.playing,
             position,
             origin: origin as f64,
-            stretch: (run.frame, rounds),
+            stretch: (run.stretch.0, run.stretch.1 + rounds),
         })
     }
 }
@@ -272,7 +308,13 @@ impl Clock {
                 self.running = false;
             }
             self.stretch = Some(heard.stretch);
-            let from = if lost { now } else { tick(heard.origin) };
+            // Joined in the middle of it, the stretch is taken from here.
+            let origin = tick(heard.origin);
+            let from = if lost || now - origin > SIXTEENTH {
+                now
+            } else {
+                origin
+            };
             let sixteenth = ((from - 0.05) / SIXTEENTH).ceil().max(0.0) as i64;
             if sixteenth <= LAST_SIXTEENTH && (sixteenth > 0 || !heard.playing) {
                 send(&[0xF2, (sixteenth & 0x7F) as u8, (sixteenth >> 7) as u8]);
@@ -379,6 +421,9 @@ impl FrameRate {
     }
 }
 
+/// Quarter frames never sent late all at once: two whole times.
+const LATE: f64 = 16.0;
+
 /// MIDI timecode for one output, zero at the start of the song.
 #[derive(Debug, Default)]
 pub struct Timecode {
@@ -396,9 +441,13 @@ impl Timecode {
         send: &mut dyn FnMut(&[u8]),
     ) {
         let quarter = |position: f64| position / f64::from(rate.max(1)) * frames.fps() * 4.0;
-        if self.stretch != Some(heard.stretch) {
+        let now = quarter(heard.position);
+        let lost = heard.playing && now - self.next as f64 > LATE;
+        if self.stretch != Some(heard.stretch) || lost {
             self.stretch = Some(heard.stretch);
-            let from = quarter(heard.origin);
+            // Joined in the middle of it, the stretch is taken from here.
+            let origin = quarter(heard.origin);
+            let from = if now - origin > LATE { now } else { origin };
             let [h, m, s, f] = frames.split((from / 4.0 + 1e-6) as u64);
             let h = h | frames.code() << 5;
             send(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, h, m, s, f, 0xF7]);
@@ -408,7 +457,7 @@ impl Timecode {
         if !heard.playing {
             return;
         }
-        while self.next as f64 <= quarter(heard.position) {
+        while self.next as f64 <= now {
             let [h, m, s, f] = frames.split(self.next / 8 * 2);
             let piece = (self.next % 8) as u8;
             let half = match piece {
@@ -483,14 +532,27 @@ impl Leader {
                 .iter()
                 .position(|o| o.0.name == port.name)
                 .map(|i| old.swap_remove(i));
-            let (mut clock, timecode) = kept.map(|k| (k.1, k.2)).unwrap_or_default();
+            let (mut clock, mut timecode) = kept.map(|k| (k.1, k.2)).unwrap_or_default();
             if !port.clock {
                 clock.finish(&mut |m| send(&port.name, m));
+            }
+            if !port.timecode {
+                timecode = Timecode::default();
             }
             self.ports.push((port.clone(), clock, timecode));
         }
         for (port, mut clock, _) in old {
             clock.finish(&mut |m| send(&port.name, m));
+        }
+    }
+
+    /// The devices `there` does not know have gone or just come: they start anew.
+    pub fn rejoin(&mut self, there: impl Fn(&str) -> bool) {
+        for (port, clock, timecode) in &mut self.ports {
+            if !there(&port.name) {
+                *clock = Clock::default();
+                *timecode = Timecode::default();
+            }
         }
     }
 
@@ -802,5 +864,98 @@ mod tests {
         // A second later, the time of the frame is a second more.
         assert_eq!(quarters[104].1[1] >> 4, 0);
         assert_eq!(quarters[104 + 2].1[1], 0x23);
+    }
+
+    #[test]
+    fn changing_the_loop_does_not_stop_the_devices() {
+        let sent = lead(
+            clock(0.0),
+            TempoMap::constant(120.0, 4, 4),
+            6.0,
+            &[
+                (0.0, |p| p.playing = true),
+                (1.0, |p| p.looping = Some((0, 192_000))),
+                (1.3, |p| p.looping = Some((96_000, 192_000))),
+                // Past its end once: it went round, then lets go.
+                (4.5, |p| p.looping = None),
+            ],
+        );
+        assert_eq!(times(&sent, 0xFC).len(), 1, "only where it goes round");
+        let port = Port {
+            clock: false,
+            timecode: true,
+            ..clock(0.0)
+        };
+        let sent = lead(
+            port,
+            TempoMap::default(),
+            2.0,
+            &[
+                (0.0, |p| p.playing = true),
+                (1.0, |p| p.looping = Some((0, 192_000))),
+            ],
+        );
+        assert_eq!(times(&sent, 0xF0).len(), 1);
+    }
+
+    #[test]
+    fn a_dead_stream_stops_the_devices() {
+        let (mut player, feed) = Player::new();
+        let mut leader = Leader::default();
+        leader.set_feed(feed);
+        leader.set_ports(&[clock(0.0)], FrameRate::Pal, &mut |_, _| {});
+        player.playing = true;
+        let mut sent = Vec::new();
+        for ms in 0..3000 {
+            let t = f64::from(ms) / 1000.0;
+            while t < 1.0 && player.frame as f64 / f64::from(RATE) <= t {
+                player.block();
+            }
+            leader.step(player.time(t * f64::from(RATE)), &mut |_, m| {
+                sent.push((t, m.to_vec()));
+            });
+        }
+        let stops = times(&sent, 0xFC);
+        assert_eq!(stops.len(), 1);
+        assert!((1.4..1.6).contains(&stops[0]), "{}", stops[0]);
+    }
+
+    #[test]
+    fn an_output_joining_in_the_middle_starts_from_there() {
+        let (mut player, feed) = Player::new();
+        let mut leader = Leader::default();
+        leader.set_feed(feed);
+        player.playing = true;
+        let port = Port {
+            timecode: true,
+            ..clock(0.0)
+        };
+        let mut sent = Vec::new();
+        for ms in 0..8000 {
+            let t = f64::from(ms) / 1000.0;
+            while player.frame as f64 / f64::from(RATE) <= t {
+                player.block();
+            }
+            match ms {
+                4000 => {
+                    leader.set_ports(std::slice::from_ref(&port), FrameRate::Pal, &mut |_, _| {})
+                }
+                // Its device went and came back.
+                6000 => leader.rejoin(|_| false),
+                _ => {}
+            }
+            leader.step(player.time(t * f64::from(RATE)), &mut |_, m| {
+                sent.push((t, m.to_vec()));
+            });
+        }
+        // Eight beats in, then twelve.
+        let places: Vec<_> = sent.iter().filter(|m| m.1[0] == 0xF2).collect();
+        assert_eq!(places.len(), 2);
+        assert!((32..=33).contains(&places[0].1[1]) && (48..=49).contains(&places[1].1[1]));
+        assert_eq!(times(&sent, 0xFB).len(), 2);
+        let full: Vec<_> = sent.iter().filter(|m| m.1[0] == 0xF0).collect();
+        let frame = |m: &[u8]| i32::from(m[7]) * 25 + i32::from(m[8]);
+        assert!((frame(&full[0].1) - 100).abs() <= 1 && (frame(&full[1].1) - 150).abs() <= 1);
+        assert!((380..=402).contains(&times(&sent, 0xF1).len()));
     }
 }

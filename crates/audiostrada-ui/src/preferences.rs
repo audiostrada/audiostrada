@@ -15,7 +15,7 @@ use crate::settings::{AudioSettingsPanel, SettingsChange, WARN};
 use crate::theme;
 use crate::trf;
 use crate::ui_prefs::{ThemeChoice, UiPrefs};
-use audiostrada_midi::devices::same_port;
+use audiostrada_midi::devices::find_port;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Tab {
@@ -752,7 +752,7 @@ impl PreferencesWindow {
             sync.outputs
                 .iter()
                 .map(|o| o.port.clone())
-                .filter(|p| !present.iter().any(|n| same_port(p, n))),
+                .filter(|p| find_port(p, &present).is_none()),
         );
         let mut changed = false;
         card(ui, Some(tr("Synchronize other devices")), |ui| {
@@ -764,7 +764,10 @@ impl PreferencesWindow {
                 if i > 0 {
                     divider(ui);
                 }
-                let known = sync.outputs.iter().position(|o| same_port(&o.port, name));
+                let known = sync
+                    .outputs
+                    .iter()
+                    .position(|o| o.port == *name || find_port(&o.port, &present) == Some(name));
                 let mut output = known.map_or_else(
                     || crate::sync::SyncOutput {
                         port: name.clone(),
@@ -853,7 +856,10 @@ impl PreferencesWindow {
                             sync.following = false;
                         }
                         for name in &inputs {
-                            let on = sync.leader.as_ref().is_some_and(|l| same_port(l, name));
+                            let on = sync
+                                .leader
+                                .as_ref()
+                                .is_some_and(|l| find_port(l, &inputs) == Some(name));
                             if ui.selectable_label(on, name).clicked() && !on {
                                 sync.leader = Some(name.clone());
                                 sync.following = true;

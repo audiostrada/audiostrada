@@ -284,3 +284,6 @@ Suivre un appareil externe
 
 The device starts, stops and places the song. A project of a single tempo takes the one of its clock; a project with tempo changes keeps them.
 L'appareil démarre, arrête et place le morceau. Un projet à tempo unique prend celui de son horloge ; un projet avec des changements de tempo les garde.
+
+Tempo of the external device
+Tempo de l'appareil externe

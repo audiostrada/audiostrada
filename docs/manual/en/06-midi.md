@@ -133,7 +133,8 @@ to its place when it drifts away by more than 20 ms, never in the middle of a ta
 button of the transport, or *Transport › Follow the external device*, stops and resumes
 following; hovering it tells what the device is doing.
 
-- A project of a single tempo takes the one of the clock. A project with tempo changes keeps
+- A project of a single tempo takes the one of the clock when the device starts; undoing brings
+  the old one back. A project with tempo changes keeps
   them, so give the device the same ones.
 - The loop of the timeline is left aside while following: the device has its own.
 - Stopping by hand holds until the device starts again.
