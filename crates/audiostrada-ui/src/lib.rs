@@ -64,6 +64,7 @@ mod settings;
 mod setup_window;
 mod song_bar;
 mod song_tools;
+mod surface;
 mod synth_editor;
 mod synth_presets;
 mod tabs;
@@ -452,6 +453,9 @@ pub struct AudioStradaApp {
     toasts: Vec<(String, Instant)>,
     midi_outputs: Option<audiostrada_midi::devices::MidiOutputs>,
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
+    surface: surface::Surface,
+    /// The control surface's ports changed: it is opened again at the next frame.
+    surface_changed: bool,
     /// MIDI ports present at the last check, to notice devices plugged in or out.
     midi_ports: (Instant, Vec<String>, Vec<String>),
     /// Last logged state of the sound cards and of the stream (rate, frames, dropouts).
@@ -610,6 +614,8 @@ impl AudioStradaApp {
             toasts: Vec::new(),
             midi_outputs: None,
             midi_routes: Vec::new(),
+            surface: Default::default(),
+            surface_changed: true,
             midi_ports: (
                 Instant::now(),
                 audiostrada_midi::devices::input_names(),
@@ -667,8 +673,9 @@ impl AudioStradaApp {
         let doc = self.doc.borrow();
         let shared = std::sync::Arc::clone(doc.player().engine().shared());
         let disabled = self.prefs.midi_disabled.clone();
+        let surface = self.prefs.surface.clone();
         let (inputs, errors) = audiostrada_midi::devices::MidiInputs::open(
-            move |name| !disabled.iter().any(|d| d == name),
+            move |name| !surface.takes(name) && !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
         );
@@ -678,6 +685,43 @@ impl AudioStradaApp {
         }
         self.preferences.set_midi_open(inputs.names());
         self.midi_inputs = Some(inputs);
+    }
+
+    /// What the control surface and AudioStrada said to each other, for a bug report.
+    fn surface_log(&self) -> String {
+        let ports = &self.prefs.surface;
+        format!(
+            "AudioStrada {} on {}, Mackie Control\ninput: {}\noutput: {}\n{}",
+            whats_new::CURRENT,
+            std::env::consts::OS,
+            ports.input,
+            ports.output,
+            self.surface.log()
+        )
+    }
+
+    /// Opens the control surface when its ports appear or change, and follows it.
+    fn poll_surface(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.surface_changed) {
+            self.surface.close();
+            let (_, inputs, outputs) = &self.midi_ports;
+            let error = self.prefs.surface.among(inputs, outputs).and_then(|ports| {
+                let ctx = ctx.clone();
+                let opened = self.surface.open(ports, move || ctx.request_repaint());
+                opened.err()
+            });
+            if let Some(e) = &error {
+                tracing::warn!("control surface: {e}");
+            }
+            self.preferences.set_surface(self.surface.is_open(), error);
+        }
+        let actions = self.surface.poll(&mut self.doc.borrow_mut());
+        for action in actions {
+            self.run(ctx, action);
+        }
+        if let Some(next) = self.surface.next() {
+            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+        }
     }
 
     /// Logs the sound cards' state and the stream's rate, periods and dropouts when they change,
@@ -744,6 +788,9 @@ impl AudioStradaApp {
         }
         let inputs_changed = inputs != *old_inputs;
         let outputs_changed = outputs != *old_outputs;
+        let ports = &self.prefs.surface;
+        self.surface_changed |=
+            ports.among(&inputs, &outputs) != ports.among(old_inputs, old_outputs);
         self.midi_ports = (Instant::now(), inputs, outputs);
         if !messages.is_empty() {
             let mut doc = self.doc.borrow_mut();
@@ -2296,6 +2343,7 @@ impl eframe::App for AudioStradaApp {
         self.reveal_clip(ctx);
         self.follow_selection();
         self.answer_control(ctx);
+        self.poll_surface(ctx);
         {
             let _timed = frame_stats::scope("document");
             self.doc.borrow_mut().update();
@@ -2511,8 +2559,16 @@ impl eframe::App for AudioStradaApp {
             ),
         );
         drop(doc);
-        if outcome.midi_changed {
+        if outcome.surface_changed {
+            // Closed first: on Windows, a port opens only once.
+            self.surface.close();
+            self.surface_changed = true;
+        }
+        if outcome.midi_changed || outcome.surface_changed {
             self.open_midi_inputs();
+        }
+        if outcome.surface_log {
+            ctx.copy_text(self.surface_log());
         }
         if outcome.ui_changed {
             let mut views = self.views.borrow_mut();

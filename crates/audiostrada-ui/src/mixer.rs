@@ -717,6 +717,58 @@ fn released(response: &Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 
+/// What the VCA of a track adds to its level, in dB.
+pub(crate) fn vca_offset(doc: &Document, track: &Track) -> f32 {
+    let Some(v) = track.vca.and_then(|v| doc.project().track(v)) else {
+        return 0.0;
+    };
+    doc.automation_value(Channel::Track(v.id), &AutomationTarget::Gain)
+        .unwrap_or(v.gain_db)
+}
+
+/// Whether a track is muted, by its switch or by its automation.
+pub(crate) fn shown_mute(doc: &Document, track: &Track) -> bool {
+    let automated = doc.automation_value(Channel::Track(track.id), &AutomationTarget::Mute);
+    track.mute || automated.is_some_and(|v| v >= 0.5)
+}
+
+/// Flips a track's mute, written as automation when its mode does; `alone` leaves its group.
+pub(crate) fn flip_mute(doc: &mut Document, track: &Track, alone: bool) {
+    let channel = Channel::Track(track.id);
+    let mute = !shown_mute(doc, track);
+    let value = f32::from(u8::from(mute));
+    if doc.automation_gesture(channel, &AutomationTarget::Mute, Some(value)) {
+        // Switches keep writing until playback stops; in Read they only flip once.
+        if !(doc.automation_mode(channel).writes() && doc.player().engine().playing()) {
+            doc.automation_gesture(channel, &AutomationTarget::Mute, None);
+        }
+        return;
+    }
+    doc.history_mut()
+        .edit(&trf!("Mute {name}", name = track.name), |p| {
+            groups::maybe_alone(p, alone, |p| {
+                groups::set_switch(p, track.id, Link::Mute, mute)
+            })
+        });
+}
+
+pub(crate) fn flip_solo(doc: &mut Document, track: &Track, alone: bool) {
+    doc.history_mut()
+        .edit(&trf!("Solo {name}", name = track.name), |p| {
+            groups::maybe_alone(p, alone, |p| {
+                groups::set_switch(p, track.id, Link::Solo, !track.solo)
+            })
+        });
+}
+
+pub(crate) fn flip_arm(doc: &mut Document, track: &Track, alone: bool) {
+    doc.history_mut().modify_unrecorded(|p| {
+        groups::maybe_alone(p, alone, |p| {
+            groups::set_switch(p, track.id, Link::Arm, !track.armed)
+        })
+    });
+}
+
 /// Routes a control change through automation, falling back to a static edit; ends the
 /// gesture when the control is released.
 pub(crate) fn automated_control(

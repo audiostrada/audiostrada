@@ -181,6 +181,34 @@ impl WindowState {
     }
 }
 
+/// The MIDI ports of a control surface, empty without one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfacePorts {
+    pub input: String,
+    pub output: String,
+}
+
+impl SurfacePorts {
+    /// Whether the input `name` is the surface's, so not a keyboard to play.
+    pub fn takes(&self, name: &str) -> bool {
+        audiostrada_midi::devices::find_port(&[name.to_owned()], &self.input).is_some()
+    }
+
+    /// The names these ports have among `inputs` and `outputs`, once both are there.
+    pub fn among<'a>(
+        &self,
+        inputs: &'a [String],
+        outputs: &'a [String],
+    ) -> Option<(&'a str, &'a str)> {
+        use audiostrada_midi::devices::find_port;
+        Some((
+            find_port(inputs, &self.input)?,
+            find_port(outputs, &self.output)?,
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -212,6 +240,8 @@ pub struct UiPrefs {
     pub export: crate::document::ExportSettings,
     /// MIDI inputs left closed.
     pub midi_disabled: Vec<String>,
+    /// The Mackie Control surface's ports.
+    pub surface: SurfacePorts,
     /// Each plugin runs in its own process, so a crash cannot take AudioStrada down.
     pub plugin_sandbox: bool,
     /// Third-party plugins are neither scanned nor loaded, from the next start.
@@ -286,6 +316,7 @@ impl Default for UiPrefs {
             plugin_dirs: Vec::new(),
             export: crate::document::ExportSettings::default(),
             midi_disabled: Vec::new(),
+            surface: SurfacePorts::default(),
             plugin_sandbox: true,
             disable_plugins: false,
             auto_monitoring: false,

@@ -179,15 +179,6 @@ fn upright_name(ui: &Ui, room: Rect, name: &str) {
     );
 }
 
-/// What a track's VCA adds to its level now (its automation while it plays).
-fn vca_offset(doc: &Document, track: &Track) -> f32 {
-    let Some(v) = track.vca.and_then(|v| doc.project().track(v)) else {
-        return 0.0;
-    };
-    doc.automation_value(Channel::Track(v.id), &AutomationTarget::Gain)
-        .unwrap_or(v.gain_db)
-}
-
 pub(super) fn readout(ui: &mut Ui, width: f32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
     theme::well(ui.painter(), rect, ui.visuals().dark_mode);
@@ -958,7 +949,6 @@ impl MixerView {
         mode: bool,
     ) {
         let id = track.id;
-        let channel = Channel::Track(id);
         let plays = track.kind == TrackKind::Audio;
         let monitored = plays && !doc.is_instrument_track(id);
         // Flat, as in the track headers.
@@ -967,36 +957,12 @@ impl MixerView {
             theme::flat_toggle(ui, rect, &response, text, on, color);
             response.on_hover_text(hint).clicked()
         };
-        let auto_mute = doc.automation_value(channel, &AutomationTarget::Mute);
-        let shown_mute = track.mute || auto_mute.is_some_and(|v| v >= 0.5);
+        let shown_mute = shown_mute(doc, track);
         if toggle(ui, "M", shown_mute, theme::MUTE, tr("Mute")) {
-            let mute = !shown_mute;
-            if doc.automation_gesture(
-                channel,
-                &AutomationTarget::Mute,
-                Some(f32::from(u8::from(mute))),
-            ) {
-                // Switches keep writing until playback stops; in Read they only flip once.
-                if !(doc.automation_mode(channel).writes() && doc.player().engine().playing()) {
-                    doc.automation_gesture(channel, &AutomationTarget::Mute, None);
-                }
-            } else {
-                let alone = clutch(ui);
-                doc.history_mut()
-                    .edit(&trf!("Mute {name}", name = track.name), |p| {
-                        groups::maybe_alone(p, alone, |p| {
-                            groups::set_switch(p, id, Link::Mute, mute)
-                        })
-                    });
-            }
+            flip_mute(doc, track, clutch(ui));
         }
         if toggle(ui, "S", track.solo, theme::SOLO, tr("Solo")) {
-            let solo = !track.solo;
-            let alone = clutch(ui);
-            doc.history_mut()
-                .edit(&trf!("Solo {name}", name = track.name), |p| {
-                    groups::maybe_alone(p, alone, |p| groups::set_switch(p, id, Link::Solo, solo))
-                });
+            flip_solo(doc, track, clutch(ui));
         }
         let arm = plays.then(|| {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -1004,11 +970,7 @@ impl MixerView {
             response.on_hover_text(tr("Record arm")).clicked()
         });
         if arm == Some(true) {
-            let armed = !track.armed;
-            let alone = clutch(ui);
-            doc.history_mut().modify_unrecorded(|p| {
-                groups::maybe_alone(p, alone, |p| groups::set_switch(p, id, Link::Arm, armed))
-            });
+            flip_arm(doc, track, clutch(ui));
         }
         if monitored {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());

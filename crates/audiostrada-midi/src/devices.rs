@@ -1,4 +1,10 @@
-//! MIDI input devices (ALSA, CoreMIDI, WinMM through midir), feeding the live ring.
+//! MIDI devices (ALSA, CoreMIDI, WinMM through midir): inputs feeding the live ring, outputs, and
+//! control surfaces.
+
+use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use midir::{MidiInput, MidiInputConnection};
 
@@ -82,15 +88,9 @@ impl MidiInputs {
                     live.push(data, position());
                 }
             };
-            // midir panics when the system has no MIDI resources left (ALSA queues): an
-            // error for this input rather than a crash.
-            let connected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                input.connect(&port, "AudioStrada input", callback, ())
-            }));
-            match connected {
-                Ok(Ok(connection)) => connections.push((name, connection)),
-                Ok(Err(e)) => errors.push(format!("{name}: {e}")),
-                Err(_) => errors.push(format!("{name}: the MIDI system has no room left")),
+            match listen(input, &port, callback) {
+                Ok(connection) => connections.push((name, connection)),
+                Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
         (Self { connections }, errors)
@@ -98,6 +98,158 @@ impl MidiInputs {
 
     pub fn names(&self) -> Vec<String> {
         self.connections.iter().map(|c| c.0.clone()).collect()
+    }
+}
+
+/// Connects to an input. midir panics when the system has no MIDI resources left (ALSA
+/// queues): an error rather than a crash.
+fn listen(
+    input: MidiInput,
+    port: &midir::MidiInputPort,
+    callback: impl FnMut(u64, &[u8], &mut ()) + Send + 'static,
+) -> Result<MidiInputConnection<()>, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        input.connect(port, "AudioStrada input", callback, ())
+    }))
+    .map_err(|_| "the MIDI system has no room left".to_owned())?
+    .map_err(|e| e.to_string())
+}
+
+/// The port of `names` that `wanted` was chosen as: ALSA ends the names with the port's address
+/// (`24:0`), which changes when a device is plugged in again.
+pub fn find_port<'a>(names: &'a [String], wanted: &str) -> Option<&'a String> {
+    fn device(name: &str) -> &str {
+        match name.rsplit_once(' ') {
+            Some((device, address))
+                if address.split_once(':').is_some_and(|(client, port)| {
+                    client.parse::<u16>().is_ok() && port.parse::<u16>().is_ok()
+                }) =>
+            {
+                device
+            }
+            _ => name,
+        }
+    }
+    names
+        .iter()
+        .find(|n| *n == wanted)
+        .or_else(|| names.iter().find(|n| device(n) == device(wanted)))
+}
+
+/// Messages kept to tell what a control surface and AudioStrada said to each other.
+const LOG: usize = 4000;
+
+type ControlLog = Arc<Mutex<VecDeque<(Instant, bool, Vec<u8>)>>>;
+
+fn note(log: &ControlLog, sent: bool, message: &[u8]) {
+    let Ok(mut log) = log.lock() else {
+        return;
+    };
+    if log.len() == LOG {
+        log.pop_front();
+    }
+    log.push_back((Instant::now(), sent, message.to_vec()));
+}
+
+/// A control surface: every message both ways, system exclusive ones included.
+pub struct ControlPort {
+    input: Option<MidiInputConnection<()>>,
+    received: Receiver<Vec<u8>>,
+    /// Sending may wait for the device: a thread does it.
+    sender: Option<Sender<Vec<u8>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    log: ControlLog,
+    opened: Instant,
+}
+
+impl std::fmt::Debug for ControlPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlPort").finish_non_exhaustive()
+    }
+}
+
+impl ControlPort {
+    /// Opens a surface by the names of its two ports; `wake` is called, on another thread, when
+    /// a message arrives.
+    pub fn open(
+        input: &str,
+        output: &str,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let mut out = connect(output).ok_or_else(|| format!("{output}: cannot be opened"))?;
+        let client = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
+        let port = client
+            .ports()
+            .into_iter()
+            .find(|p| client.port_name(p).ok().as_deref() == Some(input))
+            .ok_or_else(|| format!("{input}: not found"))?;
+        let log = ControlLog::default();
+        let (arrived, received) = channel();
+        let heard = Arc::clone(&log);
+        let input = listen(client, &port, move |_, message, _| {
+            note(&heard, false, message);
+            if arrived.send(message.to_vec()).is_ok() {
+                wake();
+            }
+        })
+        .map_err(|e| format!("{input}: {e}"))?;
+        let (sender, to_send) = channel::<Vec<u8>>();
+        let said = Arc::clone(&log);
+        let thread = std::thread::Builder::new()
+            .name("midi-control".into())
+            .spawn(move || {
+                for message in to_send {
+                    if out.send(&message).is_ok() {
+                        note(&said, true, &message);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            input: Some(input),
+            received,
+            sender: Some(sender),
+            thread: Some(thread),
+            log,
+            opened: Instant::now(),
+        })
+    }
+
+    /// The next message received, if any.
+    pub fn receive(&self) -> Option<Vec<u8>> {
+        self.received.try_recv().ok()
+    }
+
+    pub fn send(&self, message: Vec<u8>) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(message);
+        }
+    }
+
+    /// The last messages both ways, one per line: seconds, direction, bytes.
+    pub fn log(&self) -> String {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for (at, sent, message) in self.log.lock().iter().flat_map(|l| l.iter()) {
+            let at = at.duration_since(self.opened).as_secs_f64();
+            let _ = write!(text, "{at:10.3} {}", if *sent { "->" } else { "<-" });
+            for byte in message {
+                let _ = write!(text, " {byte:02X}");
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+impl Drop for ControlPort {
+    fn drop(&mut self) {
+        self.input = None;
+        // The thread sends what is left, then ends.
+        self.sender = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -241,6 +393,16 @@ mod tests {
         assert!(!own_port("AudioStrada"));
         assert!(!own_port("AudioStradas:in"));
         assert!(!own_port("Midi Through:Port-0"));
+    }
+
+    #[test]
+    fn a_port_is_found_again_at_another_address() {
+        let names = ["Keys:Keys MIDI 1 20:0", "X-Touch:X-Touch MIDI 1 28:0"].map(str::to_owned);
+        let find = |wanted| find_port(&names, wanted).map(String::as_str);
+        assert_eq!(find("X-Touch:X-Touch MIDI 1 24:0"), Some(&*names[1]));
+        assert_eq!(find("Keys:Keys MIDI 1 20:0"), Some(&*names[0]));
+        assert_eq!(find("X-Touch:X-Touch MIDI 2 24:0"), None);
+        assert_eq!(find(""), None);
     }
 
     #[test]

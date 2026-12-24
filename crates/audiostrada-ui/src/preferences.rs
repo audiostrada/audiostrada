@@ -11,10 +11,10 @@ use crate::host::AudioHost;
 use crate::i18n::tr;
 use crate::keymap::{Keymap, Preset, Shortcut};
 use crate::palette::fuzzy_score;
-use crate::settings::{AudioSettingsPanel, SettingsChange, WARN};
+use crate::settings::{AudioSettingsPanel, OK, SettingsChange, WARN};
 use crate::theme;
 use crate::trf;
-use crate::ui_prefs::{ThemeChoice, UiPrefs};
+use crate::ui_prefs::{SurfacePorts, ThemeChoice, UiPrefs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Tab {
@@ -93,6 +93,9 @@ pub struct PreferencesWindow {
     notice: Option<String>,
     midi_ports: Option<Vec<String>>,
     midi_open: Vec<String>,
+    midi_outputs: Option<Vec<String>>,
+    /// Whether the control surface is open, and what went wrong.
+    surface: (bool, Option<String>),
     /// The custom theme's dialog is open.
     custom_open: bool,
 }
@@ -106,6 +109,10 @@ pub struct PrefsOutcome {
     pub rescan: Option<bool>,
     /// The set of enabled MIDI inputs changed.
     pub midi_changed: bool,
+    /// The control surface's ports changed.
+    pub surface_changed: bool,
+    /// The control surface's log goes to the clipboard.
+    pub surface_log: bool,
 }
 
 /// Width of the sidebar, of the names of the settings on a page, and height of the body.
@@ -157,7 +164,7 @@ impl Tab {
                 "Takes",
                 "Recording latency offset",
             ],
-            Tab::Midi => vec!["Inputs", "MIDI learn"],
+            Tab::Midi => vec!["Inputs", "MIDI learn", "Control surface (experimental)"],
             Tab::Keyboard => vec!["Preset"],
             Tab::Plugins => vec![
                 "Third-party plugins",
@@ -217,6 +224,10 @@ impl PreferencesWindow {
     }
 
     /// Inputs currently open, shown as available.
+    pub fn set_surface(&mut self, open: bool, error: Option<String>) {
+        self.surface = (open, error);
+    }
+
     pub fn set_midi_open(&mut self, open: Vec<String>) {
         self.midi_open = open;
     }
@@ -716,6 +727,73 @@ impl PreferencesWindow {
                  fader, knob or plugin parameter and choose MIDI learn to map a controller.",
             ),
         );
+        if refreshed {
+            self.midi_outputs = None;
+            // A surface that could not be opened is tried again.
+            outcome.surface_changed = true;
+        }
+        ui.add_space(12.0);
+        self.control_surface(ui, prefs, outcome);
+    }
+
+    /// The Mackie Control surface: its two ports, its state and its log.
+    fn control_surface(
+        &mut self,
+        ui: &mut egui::Ui,
+        prefs: &mut UiPrefs,
+        outcome: &mut PrefsOutcome,
+    ) {
+        let inputs = self
+            .midi_ports
+            .get_or_insert_with(audiostrada_midi::devices::input_names);
+        let outputs = self
+            .midi_outputs
+            .get_or_insert_with(audiostrada_midi::devices::output_names);
+        let before = prefs.surface.clone();
+        card(ui, Some(tr("Control surface (experimental)")), |ui| {
+            row(
+                ui,
+                tr("Receives from"),
+                Some(tr(
+                    "A controller with motorized faders, set to its Mackie Control (MCU) mode.",
+                )),
+                |ui| port_choice(ui, "surface-input", inputs, &mut prefs.surface.input),
+            );
+            divider(ui);
+            row(ui, tr("Sends to"), None, |ui| {
+                port_choice(ui, "surface-output", outputs, &mut prefs.surface.output);
+            });
+            if prefs.surface != SurfacePorts::default() {
+                divider(ui);
+                ui.horizontal(|ui| {
+                    match &self.surface {
+                        (true, _) => ui.label(RichText::new(tr("Connected")).color(OK)),
+                        (false, Some(e)) => ui.label(RichText::new(e).color(WARN)),
+                        (false, None) => ui.label(
+                            RichText::new(tr("Not connected")).color(theme::current(ui).weak),
+                        ),
+                    };
+                    outcome.surface_log |= ui
+                        .button(tr("Copy the log"))
+                        .on_hover_text(tr(
+                            "The MIDI messages exchanged, to paste in a bug report. They hold the \
+                             names of the tracks shown.",
+                        ))
+                        .clicked();
+                });
+            }
+        });
+        if prefs.surface != before {
+            // The two ports of a device usually share a name.
+            let surface = &mut prefs.surface;
+            if surface.input != before.input && !surface.takes(&surface.output) {
+                surface.output = audiostrada_midi::devices::find_port(outputs, &surface.input)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            outcome.ui_changed = true;
+            outcome.surface_changed = true;
+        }
     }
 
     fn keyboard(&mut self, ui: &mut egui::Ui, prefs: &mut UiPrefs, mac: bool) -> bool {
@@ -849,7 +927,31 @@ impl PreferencesWindow {
     }
 }
 
-/// A shortcut, drawn as a key.
+/// Chooses a MIDI port by name, or none.
+fn port_choice(ui: &mut egui::Ui, id: &str, names: &[String], chosen: &mut String) {
+    let current = audiostrada_midi::devices::find_port(names, chosen);
+    let text = match current {
+        Some(name) => name.clone(),
+        None if chosen.is_empty() => tr("None").to_owned(),
+        None => chosen.clone(),
+    };
+    let current = current.cloned();
+    egui::ComboBox::from_id_salt(id)
+        .width(280.0)
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(chosen, String::new(), tr("None"));
+            for name in names {
+                if ui
+                    .selectable_label(current.as_ref() == Some(name), name)
+                    .clicked()
+                {
+                    *chosen = name.clone();
+                }
+            }
+        });
+}
+
 /// The MIDI inputs, each to tick; `open` names the inputs that opened, the others enabled
 /// being marked unavailable. Whether the choice changed, and whether the list was refreshed.
 pub(crate) fn midi_inputs(
@@ -873,6 +975,12 @@ pub(crate) fn midi_inputs(
             }
             let mut enabled = !prefs.midi_disabled.contains(name);
             ui.horizontal(|ui| {
+                if prefs.surface.takes(name) {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, name));
+                    let weak = theme::current(ui).weak;
+                    ui.label(RichText::new(tr("control surface")).small().color(weak));
+                    return;
+                }
                 if ui.checkbox(&mut enabled, name).changed() {
                     if enabled {
                         prefs.midi_disabled.retain(|n| n != name);
@@ -895,6 +1003,7 @@ pub(crate) fn midi_inputs(
     (toggled, refresh)
 }
 
+/// A shortcut, drawn as a key.
 fn key_chip(ui: &mut egui::Ui, text: &str) {
     let p = theme::current(ui);
     let font = egui::FontId::monospace(12.0);

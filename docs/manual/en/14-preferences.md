@@ -50,6 +50,9 @@ AudioStrada starts it, without QjackCtl, and stops it when it quits.
 The MIDI inputs: tick the keyboards and controllers to use. *Refresh* finds a device plugged in
 after the start.
 
+The control surface: the two ports of a controller with motorized faders, in its Mackie Control
+mode (see *MIDI and the piano roll*), and the log of what it exchanged with AudioStrada.
+
 ## Recording
 
 Input monitoring of the armed tracks (always, or automatic), and the recording latency offset.

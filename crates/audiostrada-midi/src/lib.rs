@@ -3,6 +3,7 @@
 pub mod devices;
 pub mod file;
 pub mod live;
+pub mod mackie;
 
 /// A short MIDI message at a frame offset within a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

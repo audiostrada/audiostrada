@@ -697,3 +697,30 @@ Votre message
 
 Send the message
 Envoyer le message
+
+Control surface (experimental)
+Surface de contrôle (expérimental)
+
+Receives from
+Reçoit de
+
+A controller with motorized faders, set to its Mackie Control (MCU) mode.
+Un contrôleur à faders motorisés, réglé dans son mode Mackie Control (MCU).
+
+Sends to
+Envoie à
+
+Connected
+Connectée
+
+Not connected
+Non connectée
+
+Copy the log
+Copier le journal
+
+The MIDI messages exchanged, to paste in a bug report. They hold the names of the tracks shown.
+Les messages MIDI échangés, à coller dans un rapport de bug. Ils contiennent le nom des pistes affichées.
+
+control surface
+surface de contrôle

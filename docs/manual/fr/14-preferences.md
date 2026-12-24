@@ -51,6 +51,9 @@ tourne, AudioStrada le démarre, sans QjackCtl, et l'arrête en se fermant.
 Les entrées MIDI : cochez les claviers et contrôleurs à utiliser. *Actualiser* trouve un appareil
 branché après le démarrage.
 
+La surface de contrôle : les deux ports d'un contrôleur à faders motorisés, dans son mode Mackie
+Control (voir *MIDI et piano roll*), et le journal de ce qu'il a échangé avec AudioStrada.
+
 ## Enregistrement
 
 L'écoute de l'entrée des pistes armées (toujours, ou automatique), et la compensation de latence
