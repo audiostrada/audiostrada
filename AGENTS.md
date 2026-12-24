@@ -249,6 +249,26 @@ Windowing changes have broken another system almost every time, so:
   follows that state while running): Windows and macOS ask the system, `own_windows` and
   `keep_windows_above` returning the minimized panels.
 
+### Menus in windows of their own (being tried)
+
+With `AUDIOSTRADA_MENU_WINDOWS=1`, nothing steps aside for menus: each menu, submenu or tooltip
+of a menu is shown in a small window over it ([menu_windows.rs](crates/audiostrada-ui/src/menu_windows.rs)).
+egui still runs the menu inside its window; the small one shows a copy of what it drew and sends
+the pointer back. Off by default, until it is tried on the three systems; the rules on menus
+below hold without it.
+
+- These windows never take the focus, and close when their owner loses it. They are titled
+  `MENU_TITLE` and a number, which tells them from the floating windows.
+- **Linux:** override-redirect windows, transparent under a compositor (shadow, round corners).
+  Off on Wayland itself (`x11_windows` off), where a window cannot be placed. Tried on GNOME
+  Shell 50 only.
+- **Windows:** opaque, with the round corners of Windows 11. `place_menu_windows` puts them at
+  their place in pixels, on top of the topmost band, with `WS_EX_NOACTIVATE`. Not tried yet:
+  two screens of different scales, the first frame, Windows 10.
+- **macOS:** transparent, at the pop-up menu level. winit's windows all accept the keyboard:
+  `canBecomeKeyWindow` is replaced to refuse it for these. Not tried yet.
+- Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
+
 ### Windows
 
 - **AudioStrada's own windows** (winit viewports) are all owned by the main window, set with

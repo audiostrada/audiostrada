@@ -42,6 +42,7 @@ mod listening;
 mod main_dialogs;
 mod markers;
 mod menu_bar;
+mod menu_windows;
 mod metronome_window;
 mod midi_learn;
 mod midi_tools;
@@ -1880,6 +1881,10 @@ fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pa
             .collect();
         let minimized =
             audiostrada_plugins::window::own_windows(h.hwnd.get() as u64, &panels, &menus);
+        audiostrada_plugins::window::place_menu_windows(
+            h.hwnd.get() as u64,
+            &menu_windows::places(ctx),
+        );
         return panes_titled(detached, &minimized);
     }
     Vec::new()
@@ -2094,6 +2099,14 @@ pub(crate) fn floating_level(
 }
 
 impl eframe::App for AudioStradaApp {
+    /// Behind the panels, which cover the main window; the menus' windows need nothing there.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if menu_windows::transparent() {
+            return [0.0; 4];
+        }
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
     /// The keyboard goes to one window only: another one under the pointer gets its wheel
     /// with the modifier keys held there (Ctrl+wheel over the timeline after a move on the
     /// mixer on another screen).
@@ -2678,6 +2691,11 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
             }));
         }
         screens::set_x11(display && (app.prefs.x11_windows || !wayland));
+    }
+    // Surfaces may be transparent only if the main window asks for it, though it is not.
+    if menu_windows::transparent() {
+        options.viewport.transparent = Some(true);
+        options.window_builder = Some(Box::new(|window| window.with_transparent(false)));
     }
     eframe::run_native("AudioStrada", options, Box::new(|_cc| Ok(Box::new(app))))
 }

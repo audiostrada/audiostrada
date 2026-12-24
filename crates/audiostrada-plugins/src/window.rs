@@ -30,6 +30,10 @@ pub fn owner() -> u64 {
     parent
 }
 
+/// The start of the titles of the windows showing menus, which float above all the others and
+/// never take the focus.
+pub const MENU_TITLE: &str = "AudioStrada menu ";
+
 static GRABBED: std::sync::Mutex<Vec<(u32, u16)>> = std::sync::Mutex::new(Vec::new());
 
 /// Keys that plugin windows hand to AudioStrada rather than to the plugin (the transport's
@@ -300,6 +304,16 @@ mod imp {
     /// opened from that menu, which [`follow_main`] brings to the front again on its next call.
     pub fn window_back_from_aside() {
         with_follower(|f| f.back = true);
+    }
+
+    /// A compositor runs: windows may be transparent.
+    pub fn composited() -> bool {
+        let Ok((connection, screen)) = x11rb::connect(None) else {
+            return false;
+        };
+        atom(&connection, format!("_NET_WM_CM_S{screen}").as_bytes())
+            .and_then(|a| connection.get_selection_owner(a).ok()?.reply().ok())
+            .is_some_and(|r| r.owner != x11rb::NONE)
     }
 
     /// The property of the main window naming the window showing a menu and the menu's area
@@ -950,6 +964,9 @@ mod imp {
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
         MonitorFromPoint, MonitorFromWindow,
@@ -962,14 +979,15 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
-        DestroyWindow, EnumThreadWindows, EnumWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetClassNameW,
-        GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow,
-        IsWindowVisible, IsZoomed, RegisterClassW, RemovePropW, SW_HIDE, SW_MAXIMIZE, SW_SHOW,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU,
+        DestroyWindow, EnumThreadWindows, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT,
+        GetClassNameW, GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+        IsWindow, IsWindowVisible, IsZoomed, RegisterClassW, RemovePropW, SW_HIDE, SW_MAXIMIZE,
+        SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetPropW,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+        WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GA_ROOT, GetAncestor, MSG, SetWindowsHookExW, WH_GETMESSAGE, WM_KEYDOWN,
@@ -1155,8 +1173,14 @@ mod imp {
         last.1
     }
 
-    /// This thread's winit windows besides `main`, with their titles.
+    /// This thread's winit windows besides `main` and the menus' windows, with their titles.
     fn winit_windows(main: HWND) -> Vec<(HWND, String)> {
+        let mut windows = titled_windows(main);
+        windows.retain(|(_, title)| !title.starts_with(super::MENU_TITLE));
+        windows
+    }
+
+    fn titled_windows(main: HWND) -> Vec<(HWND, String)> {
         unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
             // SAFETY: `list` is the vector handed to EnumThreadWindows below, alive meanwhile.
             unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
@@ -1496,6 +1520,83 @@ mod imp {
             .filter(|(w, _)| panel_windows.contains(w) && unsafe { IsIconic(*w) }.as_bool())
             .map(|(_, title)| title.clone())
             .collect()
+    }
+
+    /// Puts the windows showing menus at their `places` (by title: left, top, right, bottom in
+    /// pixels), above every window, plugin windows included. They never take the focus, are
+    /// owned by the main window and have the system's round corners. Call it after
+    /// [`own_windows`].
+    pub fn place_menu_windows(main: u64, places: &[(String, [i32; 4])]) {
+        if places.is_empty() {
+            return;
+        }
+        let main = hwnd(main);
+        let mut menus: Vec<(HWND, [i32; 4])> = titled_windows(main)
+            .into_iter()
+            .filter_map(|(w, title)| {
+                let (_, place) = places.iter().find(|(t, _)| *t == title)?;
+                Some((w, *place))
+            })
+            .collect();
+        for &(window, place) in &menus {
+            keep_menu_window(window, main, place);
+        }
+        let order = z_order();
+        let rank = |w: HWND| order.iter().position(|&o| o == w).unwrap_or(usize::MAX);
+        menus.sort_by_key(|&(w, _)| std::cmp::Reverse(rank(w)));
+        let is_menu = |w: HWND| menus.iter().any(|&(m, _)| m == w);
+        // SAFETY: plain Win32 call.
+        let shown = |w: HWND| unsafe { IsWindowVisible(w) }.as_bool();
+        let covered = order
+            .iter()
+            .filter(|&&w| shown(w) && ours(w))
+            .skip_while(|&&w| is_menu(w))
+            .any(|&w| is_menu(w));
+        for &(window, _) in &menus {
+            if covered || !is_topmost(window) {
+                place_behind(window, None);
+            }
+        }
+    }
+
+    fn keep_menu_window(window: HWND, main: HWND, place: [i32; 4]) {
+        set_owner(window, main);
+        // SAFETY: plain Win32 calls on one of this thread's windows.
+        unsafe {
+            // winit sets its own styles again whenever the window's state changes.
+            let extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            let wanted = extended & !(WS_EX_APPWINDOW.0 as isize)
+                | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+            if extended != wanted {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, wanted);
+                let corners = DWMWCP_ROUNDSMALL;
+                // Refused before Windows 11: square corners.
+                let _ = DwmSetWindowAttribute(
+                    window,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corners).cast(),
+                    size_of_val(&corners) as u32,
+                );
+            }
+            // A title bar's smallest width would widen a short menu.
+            let style = GetWindowLongPtrW(window, GWL_STYLE);
+            let framed = (WS_CAPTION.0 | WS_THICKFRAME.0) as isize;
+            let restyled = style & framed != 0;
+            if restyled {
+                SetWindowLongPtrW(window, GWL_STYLE, style & !framed);
+            }
+            // winit draws an undecorated window one pixel lower than its frame.
+            let [left, top, right, bottom] = place;
+            let rect = rect_of(window);
+            if restyled || [rect.left, rect.top + 1, rect.right, rect.bottom + 1] != place {
+                let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+                if restyled {
+                    flags |= SWP_FRAMECHANGED;
+                }
+                let (width, height) = (right - left, bottom - top);
+                let _ = SetWindowPos(window, None, left, top - 1, width, height, flags);
+            }
+        }
     }
 
     thread_local! {
@@ -1956,13 +2057,13 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
-    use objc2::runtime::NSObjectProtocol;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::{AnyClass, Bool, Imp, NSObjectProtocol, Sel};
+    use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags,
-        NSFloatingWindowLevel, NSNormalWindowLevel, NSRunningApplication, NSScreen, NSView,
-        NSWindow, NSWindowCollectionBehavior, NSWindowLevel, NSWindowNumberListOptions,
-        NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+        NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication,
+        NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
+        NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_core_foundation::{
         CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
@@ -2043,6 +2144,35 @@ mod imp {
 
     fn over_all_level() -> NSWindowLevel {
         NSFloatingWindowLevel + 2
+    }
+
+    /// The windows showing menus: above every other window of AudioStrada.
+    fn menu_level() -> NSWindowLevel {
+        NSPopUpMenuWindowLevel
+    }
+
+    /// Stops the windows showing menus from taking the keyboard when clicked: winit's windows
+    /// all accept to become the key window.
+    fn keep_menus_from_the_keyboard() {
+        extern "C-unwind" fn can_become_key(window: &NSWindow, _: Sel) -> Bool {
+            Bool::new(!window.title().to_string().starts_with(super::MENU_TITLE))
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let method = AnyClass::get(c"WinitWindow")
+                .and_then(|c| c.instance_method(sel!(canBecomeKeyWindow)));
+            let Some(method) = method else {
+                tracing::warn!("winit's windows were not found: menus take the keyboard");
+                return;
+            };
+            // SAFETY: the method takes no argument and returns a BOOL, as this function does.
+            unsafe {
+                method.set_implementation(std::mem::transmute::<
+                    extern "C-unwind" fn(&NSWindow, Sel) -> Bool,
+                    Imp,
+                >(can_become_key));
+            }
+        });
     }
 
     /// A window kept above one rising above the plugin hosts' windows for its menu, in the same
@@ -2249,6 +2379,12 @@ mod imp {
                 continue;
             }
             let title = window.title().to_string();
+            if title.starts_with(super::MENU_TITLE) {
+                keep_menus_from_the_keyboard();
+                join_full_screen(&window);
+                keep_above(&window, active, menu_level());
+                continue;
+            }
             if panels.contains(&title) && window.isMiniaturized() {
                 docked.push(title);
                 continue;
@@ -2595,6 +2731,7 @@ mod imp {
             assert!(panel_level() < band_level() && band_level() < over_all_level());
             assert!(lifted_level(panel_level()) > over_all_level());
             assert!(lifted_level(band_level()) > lifted_level(panel_level()));
+            assert!(menu_level() > lifted_level(band_level()));
         }
     }
 }
@@ -2610,10 +2747,11 @@ pub fn allow_foreground(pid: u32) {
 }
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
-    Followed, follow_main, publish_menu, raise_parent, raise_titled, window_back_from_aside,
+    Followed, composited, follow_main, publish_menu, raise_parent, raise_titled,
+    window_back_from_aside,
 };
 #[cfg(windows)]
-pub use imp::{Menu, own_windows};
+pub use imp::{Menu, own_windows, place_menu_windows};
 #[cfg(target_os = "macos")]
 pub use imp::{keep_windows_above, window_number};
 
@@ -3011,14 +3149,14 @@ mod tests {
 #[cfg(all(test, windows))]
 #[allow(clippy::unwrap_used)]
 mod windows_tests {
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        GetForegroundWindow, GetWindowLongPtrW, HWND_TOP, HWND_TOPMOST, IsZoomed, RegisterClassW,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_APPWINDOW,
-        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOP, HWND_TOPMOST, IsZoomed,
+        RegisterClassW, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+        WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, TranslateMessage, WM_KEYDOWN,
@@ -3196,6 +3334,41 @@ mod windows_tests {
         }
         assert_eq!(imp::published_menu(main), None);
         destroy(&[away, over, main]);
+    }
+
+    /// A menu's window goes where its menu is, above a floating window raised since, and never
+    /// takes the focus.
+    #[test]
+    fn menu_windows_stay_above_the_others_without_the_focus() {
+        let _serial = serial();
+        let main = window("Main — menus", 0);
+        let editor = window("Editor — menus", 100);
+        let title = format!("{MENU_TITLE}test");
+        let menu = window(&title, 2100);
+        let place = [40, 60, 100, 360];
+        let places = [(title, place)];
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        for _ in 0..2 {
+            // SAFETY: plain Win32 call on a window of this test.
+            unsafe { SetWindowPos(editor, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
+            imp::own_windows(main.0 as u64, &[], &[]);
+            imp::place_menu_windows(main.0 as u64, &places);
+            assert!(topmost(menu) && z_rank(menu) < z_rank(editor));
+        }
+        assert_eq!(owner(menu), main.0 as isize);
+        // SAFETY: plain Win32 calls on a window of this test.
+        let (extended, rect) = unsafe {
+            let mut rect = RECT::default();
+            GetWindowRect(menu, &mut rect).unwrap();
+            (GetWindowLongPtrW(menu, GWL_EXSTYLE), rect)
+        };
+        assert_ne!(extended & WS_EX_NOACTIVATE.0 as isize, 0);
+        assert_eq!(
+            [rect.left, rect.top + 1, rect.right, rect.bottom + 1],
+            place,
+            "as narrow as the menu"
+        );
+        destroy(&[menu, editor, main]);
     }
 
     /// A panel maximized on its screen when the main window is minimized is maximized again

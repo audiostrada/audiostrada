@@ -94,6 +94,11 @@ pub(crate) fn title_of(ctx: &egui::Context, id: egui::ViewportId) -> Option<Stri
 
 /// Watches every window's passes for open menus (once, at startup).
 pub(crate) fn install(ctx: &egui::Context) {
+    crate::menu_windows::install(ctx);
+    // With windows of their own, menus are never covered: nothing steps aside.
+    if crate::menu_windows::enabled() {
+        return;
+    }
     ctx.on_end_pass(
         "audiostrada-menus",
         std::sync::Arc::new(|ui: &mut egui::Ui| note_menus(ui.ctx())),
@@ -153,7 +158,6 @@ fn menu_areas(ctx: &egui::Context) -> Vec<Area> {
     let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else {
         return Vec::new();
     };
-    let scale = native_scale(ctx);
     let layers: Vec<egui::LayerId> = ctx.memory(|m| {
         m.areas()
             .visible_layer_ids()
@@ -164,16 +168,15 @@ fn menu_areas(ctx: &egui::Context) -> Vec<Area> {
     layers
         .into_iter()
         .filter_map(|l| ctx.memory(|m| m.area_rect(l.id)))
-        .map(|r| {
-            let r = r.translate(inner.min.to_vec2());
-            [
-                r.min.x * scale,
-                r.min.y * scale,
-                r.max.x * scale,
-                r.max.y * scale,
-            ]
-        })
+        .map(|r| on_desktop(ctx, inner, r))
         .collect()
+}
+
+/// A rectangle of the current window, whose content is at `inner`, on the desktop.
+pub(crate) fn on_desktop(ctx: &egui::Context, inner: egui::Rect, rect: egui::Rect) -> Area {
+    let scale = native_scale(ctx);
+    let r = rect.translate(inner.min.to_vec2());
+    [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v * scale)
 }
 
 /// From egui's points to the system's units: pixels, or points with the interface's zoom on
