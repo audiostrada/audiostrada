@@ -118,7 +118,9 @@ pub fn add_tracks(
             };
             let name = wanted.name.trim().to_lowercase();
             let same = (project.tracks.iter())
-                .find(|t| t.kind == wanted.kind && t.name.trim().to_lowercase() == name);
+                .filter(|t| t.kind == wanted.kind && t.name.trim().to_lowercase() == name)
+                // Two buses of one name in the template stay two.
+                .find(|t| !ids.values().any(|&taken| taken == t.id));
             match same.map(|t| t.id) {
                 Some(there) => {
                     ids.insert(used, there);
@@ -295,6 +297,23 @@ mod tests {
         // Again: a second lead on the same buses.
         add_tracks(&mut other, &template, None);
         assert_eq!(other.tracks.len(), 4);
+    }
+
+    #[test]
+    fn two_buses_of_one_name_stay_two() {
+        let (mut p, [_, lead, ..]) = song();
+        let second = routing::add_bus(&mut p, "Reverb");
+        routing::add_send(&mut p, lead, second).unwrap();
+        let template = of_tracks(&p, &[lead]);
+        let mut other = Project::new("Other", 48_000);
+        let there = routing::add_bus(&mut other, "Reverb");
+        let new = add_tracks(&mut other, &template, None);
+        let sends = &other.track(new[0]).unwrap().sends;
+        assert_eq!(sends.len(), 2);
+        assert!(sends[0].target == there && sends[1].target != there);
+        let count = other.tracks.len();
+        add_tracks(&mut other, &template, None);
+        assert_eq!(other.tracks.len(), count + 1, "both are used again");
     }
 
     #[test]

@@ -312,23 +312,26 @@ pub fn call(doc: &mut Document, name: &str, args: &Value) -> Option<Result<Value
                     None => None,
                 };
                 let wanted = string("name").ok_or("`name` is needed")?;
-                let template = templates::named(Kind::Tracks, &wanted)?;
+                let template =
+                    templates::named(templates::root().as_deref(), Kind::Tracks, &wanted)?;
                 let added = doc.add_template(template, after)?;
                 Ok(json!({"tracks": added.iter().map(|t| t.0).collect::<Vec<_>>()}))
             }
             "save_template" => {
                 let name = string("name").ok_or("`name` is needed")?;
                 let root = templates::root().ok_or("no configuration folder")?;
-                let tracks = match args.get("tracks").and_then(Value::as_array) {
-                    Some(list) => Some(
+                let tracks = match args.get("tracks") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(list)) => Some(
                         list.iter()
                             .map(|t| track_id(doc, Some(t)))
                             .collect::<Result<Vec<_>, _>>()?,
                     ),
-                    None => None,
+                    // One track, not in a list.
+                    one => Some(vec![track_id(doc, one)?]),
                 };
-                doc.save_template(&root, &name, tracks.as_deref())?;
-                Ok(json!({"saved": name}))
+                let saved = doc.save_template(&root, &name, tracks.as_deref())?;
+                Ok(json!({"saved": saved}))
             }
             "read_automation" => {
                 let channel = track_ref(doc, args.get("track"))?;

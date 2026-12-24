@@ -130,23 +130,51 @@ pub fn load(root: Option<&Path>, kind: Kind, key: &str) -> Result<Project, Strin
     Ok(project)
 }
 
-/// The template of that name, whatever its case.
-pub fn named(kind: Kind, name: &str) -> Result<Project, String> {
-    let root = root();
-    list(root.as_deref(), kind)
-        .iter()
-        .find(|e| e.name.eq_ignore_ascii_case(name))
+/// The template of that name, whatever its case, as typed or as its folder is named. The
+/// user's come before the built-in ones.
+pub fn named(root: Option<&Path>, kind: Kind, name: &str) -> Result<Project, String> {
+    let wanted = [
+        name.trim().to_lowercase(),
+        names::clean(name).to_lowercase(),
+    ];
+    let entries = list(root, kind);
+    let is = |e: &&Entry| wanted.contains(&e.name.to_lowercase());
+    (entries.iter().filter(|e| !e.builtin).find(is))
+        .or_else(|| entries.iter().find(is))
         .ok_or_else(|| format!("no template {name} (see list_templates)"))
-        .and_then(|e| load(root.as_deref(), kind, &e.key))
+        .and_then(|e| load(root, kind, &e.key))
 }
 
-/// Removes one of the user's templates, with its folder.
-pub fn remove(root: &Path, kind: Kind, key: &str) -> Result<(), String> {
+/// In the folder of a template removed while a project used its files.
+const REMOVED: &str = ".removed";
+
+/// Deletes the folders left by [`remove`] for the projects then open.
+pub fn sweep(root: &Path) {
+    for kind in [Kind::Project, Kind::Tracks] {
+        let entries = std::fs::read_dir(folder(root, kind)).into_iter().flatten();
+        for dir in entries.flatten().map(|e| e.path()) {
+            if dir.join(REMOVED).is_file() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// Removes one of the user's templates, with its folder; `used`, the files of its effects stay
+/// until the next start.
+pub fn remove(root: &Path, kind: Kind, key: &str, used: bool) -> Result<(), String> {
     let name = key.strip_prefix(USER).unwrap_or_default();
     if name.is_empty() || names::clean(name) != name {
         return Err(tr("this template does not exist").into());
     }
-    std::fs::remove_dir_all(paths(root, kind, name).dir()).map_err(|e| e.to_string())
+    let paths = paths(root, kind, name);
+    let removed = if used {
+        std::fs::write(paths.dir().join(REMOVED), b"")
+            .and_then(|()| std::fs::remove_file(&paths.file))
+    } else {
+        std::fs::remove_dir_all(paths.dir())
+    };
+    removed.map_err(|e| e.to_string())
 }
 
 /// "12 tracks, 3 buses", for the list.
@@ -177,21 +205,21 @@ impl Document {
     }
 
     /// Saves the project's settings, or those of `tracks`, as the template `name`, replacing
-    /// one of that name.
+    /// one of that name. Returns the name it got.
     pub fn save_template(
         &mut self,
         root: &Path,
         name: &str,
         tracks: Option<&[TrackId]>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let name = names::clean(name);
         if name.is_empty() {
             return Err(tr("give the template a name").into());
         }
-        self.capture_plugin_states();
+        let project = self.with_plugin_states();
         let (kind, mut saved) = match tracks {
-            None => (Kind::Project, template::of_project(self.project())),
-            Some(ids) => (Kind::Tracks, template::of_tracks(self.project(), ids)),
+            None => (Kind::Project, template::of_project(&project)),
+            Some(ids) => (Kind::Tracks, template::of_tracks(&project, ids)),
         };
         if kind == Kind::Tracks && saved.tracks.is_empty() {
             return Err(tr("select the tracks to save first").into());
@@ -205,10 +233,12 @@ impl Document {
                 *file = paths.relativize(file);
             }
         });
-        saved.name = name;
+        saved.name = name.clone();
         let bytes = file::to_json(&saved).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(paths.dir()).map_err(|e| e.to_string())?;
-        file::write_atomic(&paths.file, &bytes).map_err(|e| e.to_string())
+        let _ = std::fs::remove_file(paths.dir().join(REMOVED));
+        file::write_atomic(&paths.file, &bytes).map_err(|e| e.to_string())?;
+        Ok(name)
     }
 
     /// Adds the tracks of a template beside a track, else at the end, and selects them.
@@ -379,6 +409,38 @@ mod tests {
     }
 
     #[test]
+    fn the_files_of_a_template_deleted_stay_for_the_project_using_them() {
+        let dir = temp("templates-used");
+        let root = dir.join("templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cab.wav"), b"cab").unwrap();
+        let mut doc = Document::new(AppDirs::default());
+        doc.history_mut().edit("Guitar", |p| {
+            let t = p.add_track("Guitar");
+            let i = routing::add_insert(p, Channel::Track(t), "amp_rig", Default::default());
+            let insert = routing::find_insert_mut(p, Channel::Track(t), i.unwrap()).unwrap();
+            insert.files.insert("ir".into(), dir.join("cab.wav"));
+        });
+        assert_eq!(doc.save_template(&root, "A/B", None).unwrap(), "A_B");
+        // Found as typed, and before a built-in one of its name.
+        assert!(named(Some(&root), Kind::Project, "a/b").is_ok());
+        doc.save_template(&root, tr("Mastering"), None).unwrap();
+        let mine = named(Some(&root), Kind::Project, tr("Mastering")).unwrap();
+        assert_eq!(mine.tracks[0].name, "Guitar");
+
+        let key = "user:A_B";
+        let used = load(Some(&root), Kind::Project, key).unwrap();
+        let file = used.tracks[0].inserts[0].files["ir"].clone();
+        remove(&root, Kind::Project, key, true).unwrap();
+        assert!(load(Some(&root), Kind::Project, key).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"cab");
+        sweep(&root);
+        assert!(!file.exists());
+        assert!(named(Some(&root), Kind::Project, tr("Mastering")).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_template_takes_the_effect_files_along_and_gives_them_to_projects() {
         let dir = temp("templates");
         let root = dir.join("templates");
@@ -430,14 +492,14 @@ mod tests {
         let added = doc.add_template(template, None).unwrap();
         assert_eq!(doc.selected_tracks(), added);
         for (kind, key) in [(Kind::Project, &mine.key), (Kind::Tracks, &tracks[0].key)] {
-            remove(&root, kind, key).unwrap();
+            remove(&root, kind, key, false).unwrap();
             assert!(load(Some(&root), kind, key).is_err());
         }
         assert_eq!(
             (cab(&doc, 0), cab(&doc, 1)),
             (b"cab".to_vec(), b"cab".to_vec())
         );
-        assert!(remove(&root, Kind::Project, "user:../projects").is_err());
+        assert!(remove(&root, Kind::Project, "user:../projects", false).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

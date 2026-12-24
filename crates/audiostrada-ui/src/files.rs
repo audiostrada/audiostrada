@@ -65,6 +65,11 @@ impl AudioStradaApp {
             let doc = self.doc.borrow();
             doc.is_blank() && doc.project().tracks.is_empty()
         };
+        if self.recovery.is_none()
+            && let Some(root) = templates::root()
+        {
+            templates::sweep(&root);
+        }
         if empty && self.recovery.is_none() && self.prefs.new_project.is_some() {
             let doc = self.fresh();
             self.replace(doc);
@@ -74,8 +79,13 @@ impl AudioStradaApp {
     /// Starts a project or adds tracks from the template chosen in its window.
     pub(super) fn template_window(&mut self, ctx: &egui::Context) {
         let before = self.prefs.new_project.clone();
+        // An untitled project uses the files of its template where they are, until it is saved.
+        let used = (0..self.tabs.len()).any(|i| {
+            self.with_tab(i, |d| d.paths().is_none() && !d.project().tracks.is_empty())
+                == Some(true)
+        });
         let chosen = match self.doc.try_borrow_mut() {
-            Ok(mut doc) => template_window::show(ctx, &mut doc, &mut self.prefs.new_project),
+            Ok(mut doc) => template_window::show(ctx, &mut doc, &mut self.prefs.new_project, used),
             Err(_) => return,
         };
         if self.prefs.new_project != before {
@@ -99,7 +109,7 @@ impl AudioStradaApp {
 
     /// Runs `pending`, asking first if the current project has unsaved changes.
     pub(super) fn request(&mut self, ctx: &egui::Context, pending: Pending) {
-        if self.doc.borrow().history().is_dirty() {
+        if self.doc.borrow().is_unsaved() {
             self.pending = Some(pending);
         } else {
             self.perform(ctx, pending);

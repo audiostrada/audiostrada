@@ -1056,7 +1056,10 @@ pub fn call_tool(
             let name = string("name").unwrap_or("Untitled").to_owned();
             let rate = arg("sample_rate").and_then(Value::as_u64).map(|r| r as u32);
             let mut project = match string("template") {
-                Some(t) => crate::templates::named(crate::templates::Kind::Project, t)?,
+                Some(t) => {
+                    let root = crate::templates::root();
+                    crate::templates::named(root.as_deref(), crate::templates::Kind::Project, t)?
+                }
                 None => audiostrada_core::Project::new(&name, 48_000),
             };
             project.name = name;

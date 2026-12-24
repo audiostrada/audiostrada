@@ -118,8 +118,12 @@ impl AudioStradaApp {
                         });
                     }
                 });
+            let untitled = offer.project.is_none();
             if !open && choice.is_none() {
                 self.recovery = None;
+                if untitled {
+                    self.start_from_default();
+                }
             }
             if let Some(recover) = choice {
                 self.recovery = None;
@@ -136,6 +140,8 @@ impl AudioStradaApp {
                     autosave::discard(&offer.autosave);
                     if let Some(file) = offer.project {
                         self.perform(ctx, Pending::Open(file, self.recovery_tab));
+                    } else {
+                        self.start_from_default();
                     }
                 }
             }

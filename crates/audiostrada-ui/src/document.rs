@@ -156,6 +156,17 @@ pub struct Document {
 /// The rate of the last audio stream, for projects opened later to decode their media at it.
 static STREAM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(48_000);
 
+fn store_states(
+    project: &mut Project,
+    states: Vec<(Channel, audiostrada_core::InsertId, Vec<u8>)>,
+) {
+    for (channel, id, state) in states {
+        if let Some(insert) = routing::find_insert_mut(project, channel, id) {
+            insert.state = Some(base64::encode(&state));
+        }
+    }
+}
+
 impl Document {
     pub(crate) fn with(
         project: Project,
@@ -315,7 +326,12 @@ impl Document {
 
     /// A new project nothing was done in yet: opening another one can take its place.
     pub fn is_blank(&self) -> bool {
-        self.paths.is_none() && !self.history.is_dirty()
+        self.paths.is_none() && !self.is_unsaved()
+    }
+
+    /// Something would be lost with it: changes not saved, or the take being recorded.
+    pub fn is_unsaved(&self) -> bool {
+        self.history.is_dirty() || self.recording.is_some()
     }
 
     /// Sends the project to the background, another tab taking the stream: stops playback,
@@ -774,13 +790,14 @@ impl Document {
         if states.is_empty() {
             return;
         }
-        self.history.modify_unrecorded(|p| {
-            for (channel, id, state) in states {
-                if let Some(insert) = routing::find_insert_mut(p, channel, id) {
-                    insert.state = Some(base64::encode(&state));
-                }
-            }
-        });
+        self.history.modify_unrecorded(|p| store_states(p, states));
+    }
+
+    /// The project with the current state of every plugin, left as it is.
+    pub(crate) fn with_plugin_states(&mut self) -> Project {
+        let mut project = self.project().clone();
+        store_states(&mut project, self.player.plugin_states());
+        project
     }
 
     /// Plugin parameter changes made in plugin windows go into the project.

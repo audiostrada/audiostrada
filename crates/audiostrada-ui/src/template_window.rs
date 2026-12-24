@@ -88,15 +88,17 @@ fn set(ctx: &egui::Context, state: State) {
 }
 
 /// Shows the window open, if any. Returns the template chosen to start a project or to add
-/// tracks from. `default` is the one every new project starts from.
+/// tracks from. `default` is the one every new project starts from; `used`, a project open may
+/// use the files of one.
 pub(crate) fn show(
     ctx: &egui::Context,
     doc: &mut Document,
     default: &mut Option<String>,
+    used: bool,
 ) -> Option<(Kind, String)> {
     let mut state = ctx.data(|d| d.get_temp::<State>(id()))?;
     let (keep, chosen) = match &mut state {
-        State::Choose { .. } => choose_window(ctx, &mut state, default),
+        State::Choose { .. } => choose_window(ctx, &mut state, default, used),
         State::Save { .. } => (save_window(ctx, &mut state, doc), None),
     };
     if keep {
@@ -111,6 +113,7 @@ fn choose_window(
     ctx: &egui::Context,
     state: &mut State,
     default: &mut Option<String>,
+    used: bool,
 ) -> (bool, Option<(Kind, String)>) {
     let State::Choose {
         kind,
@@ -207,7 +210,9 @@ fn choose_window(
             }
         });
     if delete && let (Some(root), Some(key)) = (templates::root(), chosen.clone()) {
-        if templates::remove(&root, kind, &key).is_ok() && default.as_ref() == Some(&key) {
+        let gone = templates::remove(&root, kind, &key, used).is_ok();
+        // Templates of tracks may have the same key as one of projects.
+        if gone && kind == Kind::Project && default.as_ref() == Some(&key) {
             *default = None;
         }
         *entries = templates::list(Some(&root), kind);
@@ -312,7 +317,7 @@ fn save_window(ctx: &egui::Context, state: &mut State, doc: &mut Document) -> bo
         let tracks = doc.selected_tracks().to_vec();
         let tracks = (*kind == Kind::Tracks).then_some(tracks.as_slice());
         match doc.save_template(&root, name, tracks) {
-            Ok(()) => doc.notify(trf!("Template {name} saved", name = name.trim())),
+            Ok(name) => doc.notify(trf!("Template {name} saved", name = name)),
             Err(e) => doc.notify(trf!("Cannot save the template: {error}", error = e)),
         }
     }
