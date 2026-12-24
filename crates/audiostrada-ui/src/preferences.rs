@@ -1505,7 +1505,7 @@ fn plugins_tab(
             }
             let open = ui.button(tr("Add folder…")).clicked();
             if let Some(dir) = crate::dialogs::ask(ui.ctx(), "plugin-folder", open, || {
-                let dialog = rfd::FileDialog::new().set_title(tr("Plugin folder"));
+                let dialog = crate::dialogs::file_dialog().set_title(tr("Plugin folder"));
                 crate::dialogs::remembered_dir(
                     "plugin-folder",
                     crate::dialogs::in_last_folder(dialog, "plugin-folder").pick_folder(),

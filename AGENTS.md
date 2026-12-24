@@ -237,6 +237,9 @@ Windowing changes have broken another system almost every time, so:
 - The system's windows are found by their titles, which are therefore unique: `floating_builder`
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
+- System file dialogs are made by `dialogs::file_dialog()`, never `rfd::FileDialog::new()`: on
+  Windows and Linux they belong to the main window. On macOS they have no parent (they would
+  become sheets) and are above every window anyway.
 - [windowing.rs](crates/audiostrada-ui/src/windowing.rs) notes, at the end of every
   viewport's pass, the menus it shows (its `Foreground` areas while a popup is open) on the
   desktop, in the system's units. `stepping_aside` holds the rule, tested everywhere.
