@@ -360,7 +360,7 @@ or other window managers yet.
   its log and in `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Its XTEST goes through the
   remote desktop portal, which asks permission: drive the main window with
   `AUDIOSTRADA_RECORD_SCRIPT` instead, and read `_NET_CLIENT_LIST_STACKING`.
-- Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`):
+- Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`, one at a time; run by CI):
   `plugin_windows_hide_while_the_main_window_is_minimized`,
   `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`.
 

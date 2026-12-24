@@ -60,6 +60,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      # The tests of the X11 windows skip themselves without a display of their own.
+      # -noreset: the server would restart, refusing connections, whenever a test closes its last.
+      - if: runner.os == 'Linux'
+        env:
+          AUDIOSTRADA_TEST_X11_KEYS: 1
+        run: >
+          sudo apt-get install -y xvfb &&
+          xvfb-run -a -s "-noreset" cargo test --workspace --lib --locked --
+          --test-threads=1 plugin_windows_ floating_windows_stay_transient
 
   # Optimized code paths (no debug assertions) and the benches, beside the builds.
   optimized:
