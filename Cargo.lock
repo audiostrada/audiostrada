@@ -666,6 +666,8 @@ dependencies = [
 name = "audiostrada-midi"
 version = "1.0.2"
 dependencies = [
+ "audiostrada-core",
+ "audiostrada-rt",
  "midir",
  "midly",
 ]

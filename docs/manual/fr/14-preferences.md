@@ -49,7 +49,8 @@ tourne, AudioStrada le démarre, sans QjackCtl, et l'arrête en se fermant.
 ## MIDI
 
 Les entrées MIDI : cochez les claviers et contrôleurs à utiliser. *Actualiser* trouve un appareil
-branché après le démarrage.
+branché après le démarrage. *Synchroniser d'autres appareils* et *Suivre un appareil externe*
+règlent l'horloge et le timecode MIDI : voir *Calé avec d'autres appareils* au chapitre MIDI.
 
 ## Enregistrement
 

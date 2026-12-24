@@ -15,6 +15,7 @@ use crate::settings::{AudioSettingsPanel, SettingsChange, WARN};
 use crate::theme;
 use crate::trf;
 use crate::ui_prefs::{ThemeChoice, UiPrefs};
+use audiostrada_midi::devices::same_port;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Tab {
@@ -92,6 +93,9 @@ pub struct PreferencesWindow {
     recording: Option<Action>,
     notice: Option<String>,
     midi_ports: Option<Vec<String>>,
+    midi_outputs: Option<Vec<String>>,
+    /// What the device followed is doing.
+    sync_text: String,
     midi_open: Vec<String>,
     /// The custom theme's dialog is open.
     custom_open: bool,
@@ -157,7 +161,14 @@ impl Tab {
                 "Takes",
                 "Recording latency offset",
             ],
-            Tab::Midi => vec!["Inputs", "MIDI learn"],
+            Tab::Midi => vec![
+                "Inputs",
+                "MIDI learn",
+                "Synchronize other devices",
+                "Follow an external device",
+                "Clock",
+                "Timecode",
+            ],
             Tab::Keyboard => vec!["Preset"],
             Tab::Plugins => vec![
                 "Third-party plugins",
@@ -217,6 +228,10 @@ impl PreferencesWindow {
     }
 
     /// Inputs currently open, shown as available.
+    pub fn set_sync_text(&mut self, text: String) {
+        self.sync_text = text;
+    }
+
     pub fn set_midi_open(&mut self, open: Vec<String>) {
         self.midi_open = open;
     }
@@ -716,6 +731,153 @@ impl PreferencesWindow {
                  fader, knob or plugin parameter and choose MIDI learn to map a controller.",
             ),
         );
+        ui.add_space(10.0);
+        if refreshed {
+            self.midi_outputs = None;
+        }
+        outcome.ui_changed |= self.sync_outputs(ui, prefs);
+        ui.add_space(10.0);
+        outcome.ui_changed |= self.sync_leader(ui, prefs);
+    }
+
+    /// Clock and timecode, output by output.
+    fn sync_outputs(&mut self, ui: &mut egui::Ui, prefs: &mut UiPrefs) -> bool {
+        let present = self
+            .midi_outputs
+            .get_or_insert_with(audiostrada_midi::devices::output_names)
+            .clone();
+        let sync = &mut prefs.sync;
+        let mut names = present.clone();
+        names.extend(
+            sync.outputs
+                .iter()
+                .map(|o| o.port.clone())
+                .filter(|p| !present.iter().any(|n| same_port(p, n))),
+        );
+        let mut changed = false;
+        card(ui, Some(tr("Synchronize other devices")), |ui| {
+            if names.is_empty() {
+                let weak = theme::current(ui).weak;
+                ui.label(RichText::new(tr("No MIDI output found.")).color(weak));
+            }
+            for (i, name) in names.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                let known = sync.outputs.iter().position(|o| same_port(&o.port, name));
+                let mut output = known.map_or_else(
+                    || crate::sync::SyncOutput {
+                        port: name.clone(),
+                        ..Default::default()
+                    },
+                    |i| sync.outputs[i].clone(),
+                );
+                let before = output.clone();
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(300.0, 22.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(300.0);
+                            ui.add(egui::Label::new(name).truncate());
+                        },
+                    );
+                    ui.checkbox(&mut output.clock, tr("Clock"));
+                    ui.checkbox(&mut output.timecode, tr("Timecode"));
+                    if output.clock || output.timecode {
+                        ui.add(
+                            egui::DragValue::new(&mut output.offset)
+                                .range(-200.0..=200.0)
+                                .speed(0.5)
+                                .max_decimals(1)
+                                .suffix(" ms"),
+                        )
+                        .on_hover_text(tr(
+                            "Negative when the device is late, positive when it is early",
+                        ));
+                        if !present.contains(name) {
+                            ui.label(RichText::new(tr("unavailable")).small().color(WARN));
+                        }
+                    }
+                });
+                if output != before {
+                    changed = true;
+                    if let Some(i) = known {
+                        sync.outputs.remove(i);
+                    }
+                    if output.clock || output.timecode || output.offset != 0.0 {
+                        sync.outputs.push(output);
+                    }
+                }
+            }
+            if sync.outputs.iter().any(|o| o.timecode) {
+                divider(ui);
+                ui.horizontal(|ui| {
+                    ui.label(tr("Timecode, frames per second"));
+                    for rate in audiostrada_midi::sync::FrameRate::ALL {
+                        let on = sync.frames == rate.code();
+                        if ui.selectable_label(on, rate.name()).clicked() && !on {
+                            sync.frames = rate.code();
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        });
+        hint(
+            ui,
+            tr(
+                "The clock gives the tempo, starts, stops and the position to drum machines, \
+                 synthesizers and sequencers; the timecode gives the time to recorders and video.",
+            ),
+        );
+        changed
+    }
+
+    /// The device AudioStrada follows.
+    fn sync_leader(&mut self, ui: &mut egui::Ui, prefs: &mut UiPrefs) -> bool {
+        let inputs = self.midi_ports.clone().unwrap_or_default();
+        let sync = &mut prefs.sync;
+        let before = sync.clone();
+        card(ui, Some(tr("Follow an external device")), |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("sync-leader")
+                    .width(300.0)
+                    .selected_text(sync.leader.as_deref().unwrap_or(tr("None")))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(sync.leader.is_none(), tr("None"))
+                            .clicked()
+                        {
+                            sync.leader = None;
+                            sync.following = false;
+                        }
+                        for name in &inputs {
+                            let on = sync.leader.as_ref().is_some_and(|l| same_port(l, name));
+                            if ui.selectable_label(on, name).clicked() && !on {
+                                sync.leader = Some(name.clone());
+                                sync.following = true;
+                            }
+                        }
+                    });
+                ui.selectable_value(&mut sync.leader_timecode, false, tr("Clock"));
+                ui.selectable_value(&mut sync.leader_timecode, true, tr("Timecode"));
+                if sync.leader.is_some() {
+                    ui.checkbox(&mut sync.following, tr("Follow"));
+                }
+            });
+            if sync.leader.is_some() {
+                ui.label(RichText::new(&self.sync_text).color(theme::current(ui).weak));
+            }
+        });
+        hint(
+            ui,
+            tr(
+                "The device starts, stops and places the song. A project of a single tempo takes \
+                 the one of its clock; a project with tempo changes keeps them.",
+            ),
+        );
+        *sync != before
     }
 
     fn keyboard(&mut self, ui: &mut egui::Ui, prefs: &mut UiPrefs, mac: bool) -> bool {

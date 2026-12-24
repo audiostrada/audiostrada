@@ -110,6 +110,16 @@ impl AudioStradaApp {
                     .borrow_mut()
                     .set_metronome(|m| m.enabled = !m.enabled);
             }
+            Action::FollowSync => {
+                let sync = &mut self.prefs.sync;
+                if sync.leader.is_none() {
+                    let text = tr("Choose the device to follow in Preferences › MIDI.");
+                    self.doc.borrow_mut().notify(text.to_owned());
+                } else {
+                    sync.following = !sync.following;
+                    self.ui_changed();
+                }
+            }
             Action::MetronomeSettings => crate::metronome_window::open(ctx),
             Action::ListenToReference => reference_window::toggle(ctx, &mut self.doc.borrow_mut()),
             Action::LowLatency => {

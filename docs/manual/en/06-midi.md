@@ -111,6 +111,33 @@ drawn inside the note; *Own channels* gives each note its channel.
 | [[Up]] / [[Down]] | transpose ([[Shift]]: an octave) |
 | [[Q]] | quantize |
 
+## In time with other devices
+
+*Preferences › MIDI* keeps drum machines, synthesizers, sequencers, recorders and other programs
+in time with AudioStrada, or AudioStrada in time with them.
+
+**AudioStrada leads.** Under *Synchronize other devices*, tick what each MIDI output gets:
+
+- **Clock**: the tempo, starts, stops and the position. It follows tempo changes, loops and
+  jumps, and goes on while stopped so that the devices know the tempo. Playback started between
+  two sixteenths starts the devices at the next one.
+- **Timecode** (MTC): the time from the start of the song, at 24, 25, 29.97 drop or 30 frames
+  per second.
+
+The number of milliseconds moves what an output gets: negative when its device is late, positive
+when it is early. Set it by ear, a click on each side.
+
+**AudioStrada follows.** Under *Follow an external device*, choose the input and what it sends,
+clock or timecode. AudioStrada then starts, stops and goes where the device does, and comes back
+to its place when it drifts away by more than 20 ms, never in the middle of a take. The **SYNC**
+button of the transport, or *Transport › Follow the external device*, stops and resumes
+following; hovering it tells what the device is doing.
+
+- A project of a single tempo takes the one of the clock. A project with tempo changes keeps
+  them, so give the device the same ones.
+- The loop of the timeline is left aside while following: the device has its own.
+- Stopping by hand holds until the device starts again.
+
 ## Controllers and MIDI learn
 
 A keyboard's knobs turn the built-in synth of the armed tracks with the standard controllers:

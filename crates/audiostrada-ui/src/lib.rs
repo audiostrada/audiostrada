@@ -64,6 +64,7 @@ mod settings;
 mod setup_window;
 mod song_bar;
 mod song_tools;
+mod sync;
 mod synth_editor;
 mod synth_presets;
 mod tabs;
@@ -452,6 +453,7 @@ pub struct AudioStradaApp {
     toasts: Vec<(String, Instant)>,
     midi_outputs: Option<audiostrada_midi::devices::MidiOutputs>,
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
+    sync: sync::Sync,
     /// MIDI ports present at the last check, to notice devices plugged in or out.
     midi_ports: (Instant, Vec<String>, Vec<String>),
     /// Last logged state of the sound cards and of the stream (rate, frames, dropouts).
@@ -610,6 +612,7 @@ impl AudioStradaApp {
             toasts: Vec::new(),
             midi_outputs: None,
             midi_routes: Vec::new(),
+            sync: sync::Sync::default(),
             midi_ports: (
                 Instant::now(),
                 audiostrada_midi::devices::input_names(),
@@ -671,6 +674,11 @@ impl AudioStradaApp {
             move |name| !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
+            self.prefs
+                .sync
+                .leader
+                .as_deref()
+                .zip(self.sync.follower.as_ref()),
         );
         drop(doc);
         for e in errors {
@@ -758,7 +766,11 @@ impl AudioStradaApp {
             self.open_midi_inputs();
         }
         if outputs_changed {
+            if let Some(outputs) = &self.midi_outputs {
+                outputs.reopen();
+            }
             self.midi_routes.clear();
+            self.sync.forget();
         }
     }
 
@@ -1343,7 +1355,14 @@ impl AudioStradaApp {
                 .tracks
                 .iter()
                 .any(|t| t.armed && !doc.is_instrument_track(t.id));
-            if player.engine().playing() || doc.recording().is_some() || sounding || listening {
+            // A leader heard is about to start.
+            let led = self.sync.status.alive;
+            if player.engine().playing()
+                || doc.recording().is_some()
+                || sounding
+                || listening
+                || led
+            {
                 self.lively_until = now + Duration::from_millis(1500);
             }
         }
@@ -2302,6 +2321,7 @@ impl eframe::App for AudioStradaApp {
         }
         self.stop_at_song_end();
         self.route_midi_outputs();
+        self.synchronize();
         ctx.request_repaint_after(self.refresh());
     }
 
@@ -2393,6 +2413,7 @@ impl eframe::App for AudioStradaApp {
             open_settings: false,
             health,
             buffer: self.host.config().buffer_size,
+            sync: self.sync_light(),
         };
         let transport_panel = if self.prefs.transport_bottom {
             egui::Panel::bottom("transport")
@@ -2498,6 +2519,8 @@ impl eframe::App for AudioStradaApp {
             self.ui_changed();
         }
         self.apply_audio_change(setup.audio);
+        self.preferences
+            .set_sync_text(sync::describe(&self.prefs.sync, &self.sync.status));
         let doc = self.doc.borrow();
         let outcome = self.preferences.show(
             &ctx,
