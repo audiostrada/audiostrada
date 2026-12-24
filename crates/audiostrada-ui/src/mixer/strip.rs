@@ -556,6 +556,7 @@ impl MixerView {
                 let icon = crate::track_icons::of(project, track);
                 let kind = match track.kind {
                     TrackKind::Vca => Some("VCA"),
+                    TrackKind::Bus if track.plugin_output.is_some() => Some(tr("OUT")),
                     TrackKind::Bus => Some(tr("BUS")),
                     TrackKind::Audio => None,
                 };
@@ -574,6 +575,11 @@ impl MixerView {
                 self.plate_editing(ui, doc, track, &drawn);
                 let plate = drawn.response.on_hover_text(if vca {
                     tr("VCA. Click to select, drag to reorder, right-click for options")
+                } else if track.plugin_output.is_some() {
+                    tr(
+                        "An output of an instrument. Click to select, drag to reorder, right-click \
+                        for options",
+                    )
                 } else if folder {
                     tr("Bus. Click to select, drag to reorder, right-click for options")
                 } else {
@@ -1112,7 +1118,22 @@ impl MixerView {
     /// The audio input to record, MIDI for an instrument, or the tracks a bus receives.
     fn input_choice(&mut self, ui: &mut Ui, doc: &mut Document, track: &Track, width: f32) {
         let id = track.id;
-        if track.kind == TrackKind::Bus {
+        if let Some((source, name)) = doc.plugin_output_name(track) {
+            let instrument = doc.project().track(source).map_or("", |t| t.name.as_str());
+            let hint = trf!(
+                "Plays the output {name} of {track}. Click to select its track",
+                name = name,
+                track = instrument
+            );
+            let button = egui::Button::new(name).wrap_mode(egui::TextWrapMode::Truncate);
+            if ui
+                .add_sized([width, 18.0], button)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                doc.set_track_selection(vec![source]);
+            }
+        } else if track.kind == TrackKind::Bus {
             let routed: Vec<TrackId> = doc
                 .project()
                 .tracks

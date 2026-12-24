@@ -1487,3 +1487,125 @@ fn files_imported_into_a_saved_project_are_copied_in_order_under_their_own_names
         "{messages:?}"
     );
 }
+
+/// A document whose first track plays a take through the test plugin, its two other outputs
+/// on strips of their own: the take inverted, and a quarter of it.
+fn with_plugin_outputs(name: &str) -> (PathBuf, Document, [TrackId; 3]) {
+    use audiostrada_core::routing::{self, Channel};
+    let dir = temp(name);
+    let take = dir.join("take.wav");
+    write_wav(&take, &AudioData::new(vec![vec![0.5; 9600]], 48_000)).unwrap();
+    let library =
+        audiostrada_test_plugin::built_library().expect("the test plugin is built with the tests");
+    std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
+    let mut database = audiostrada_plugins::scan::Database::default();
+    database.refresh(std::slice::from_ref(&dir), audiostrada_plugins::scan_file);
+    let mut doc = Document::new(AppDirs {
+        recordings: Some(dir.join("recordings")),
+        ..AppDirs::default()
+    });
+    doc.set_plugins(database);
+    doc.import(&[take]);
+    assert!(doc.wait_loaded(Duration::from_secs(10)));
+    let track = doc.project().tracks[0].id;
+    let mut insert = None;
+    doc.history_mut().edit("Insert", |p| {
+        let key = "clap:com.audiostrada.test-gain";
+        insert = routing::add_insert(p, Channel::Track(track), key, Default::default());
+    });
+    doc.update();
+    let insert = insert.unwrap();
+    let outputs = doc
+        .player_mut()
+        .plugin_outputs(Channel::Track(track), insert)
+        .to_vec();
+    assert_eq!(outputs.len(), 2);
+    for output in &outputs {
+        doc.set_plugin_output(track, insert, output, true);
+    }
+    let ids = [0, 1, 2].map(|i| doc.project().tracks[i].id);
+    assert_eq!(doc.project().tracks[1].name, "Aux");
+    assert_eq!(doc.project().tracks[2].name, "Mono");
+    (dir, doc, ids)
+}
+
+fn finish_renders(doc: &mut Document) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
+        doc.update();
+    }
+    assert!(doc.export_progress().is_none());
+}
+
+/// What a file plays in its middle.
+fn middle(path: &std::path::Path) -> f32 {
+    audiostrada_media::load(path).unwrap().channel(0)[4800]
+}
+
+#[test]
+fn an_instrument_is_frozen_with_its_other_outputs() {
+    let (dir, mut doc, [track, aux, mono]) = with_plugin_outputs("freeze-outputs");
+    let render = |doc: &Document, id| {
+        let frozen = doc.project().track(id).unwrap().frozen.expect("frozen");
+        middle(&doc.resolve(&doc.project().sources[&frozen.source].path))
+    };
+    // Muted or not, as any track.
+    doc.history_mut()
+        .edit("Mute", |p| p.track_mut(track).unwrap().mute = true);
+    doc.freeze(track).unwrap();
+    finish_renders(&mut doc);
+    for (id, value) in [(track, 0.5), (aux, -0.5), (mono, 0.125)] {
+        let level = render(&doc, id);
+        assert!((level - value).abs() < 0.001, "{value}: {level}");
+    }
+    let said = doc.take_messages();
+    assert_eq!(said.iter().filter(|m| *m == "Track frozen").count(), 1);
+    // One undo step for all of them.
+    doc.history_mut().undo();
+    assert!(doc.project().tracks.iter().all(|t| t.frozen.is_none()));
+    doc.history_mut().redo();
+    assert!(doc.project().tracks.iter().all(|t| t.frozen.is_some()));
+    // One of its outputs unfrozen: the instrument plays again, and all of them.
+    doc.unfreeze(aux);
+    assert!(doc.project().tracks.iter().all(|t| t.frozen.is_none()));
+    // An output frozen alone.
+    doc.freeze(aux).unwrap();
+    finish_renders(&mut doc);
+    assert!((render(&doc, aux) + 0.5).abs() < 0.001);
+    assert!(doc.project().track(track).unwrap().frozen.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_instruments_outputs_are_bounced_and_exported_each_to_its_file() {
+    let (dir, mut doc, [track, ..]) = with_plugin_outputs("stem-outputs");
+    let settings = ExportSettings {
+        stems: true,
+        mix: true,
+        tail: 0.0,
+        ..ExportSettings::default()
+    };
+    let ext = settings.format.extension();
+    doc.start_export(settings, &dir.join("Song.wav")).unwrap();
+    finish_renders(&mut doc);
+    let name = doc.project().track(track).unwrap().name.clone();
+    for (file, value) in [
+        ("Song".to_owned(), 0.125),
+        (format!("Song - {name}"), 0.5),
+        ("Song - Aux".to_owned(), -0.5),
+        ("Song - Mono".to_owned(), 0.125),
+    ] {
+        let level = middle(&dir.join(format!("{file}.{ext}")));
+        assert!((level - value).abs() < 0.01, "{file}: {level}");
+    }
+    doc.bounce(track).unwrap();
+    finish_renders(&mut doc);
+    let bounced = |doc: &Document| {
+        let tracks = doc.project().tracks.iter();
+        tracks.filter(|t| t.name.ends_with("(bounce)")).count()
+    };
+    assert_eq!(bounced(&doc), 3);
+    doc.history_mut().undo();
+    assert_eq!(bounced(&doc), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -3,6 +3,49 @@
 
 use super::*;
 
+/// The outputs of a plugin besides its main one, each ticked getting a strip of its own.
+fn outputs_menu(ui: &mut Ui, doc: &mut Document, track: TrackId, insert: InsertId) {
+    let outputs = doc
+        .player_mut()
+        .plugin_outputs(Channel::Track(track), insert)
+        .to_vec();
+    if outputs.is_empty() {
+        return;
+    }
+    let heard: Vec<u32> = doc
+        .project()
+        .tracks
+        .iter()
+        .filter_map(|t| t.plugin_output)
+        .filter(|o| o.insert == insert)
+        .map(|o| o.channel)
+        .collect();
+    let config = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let menu = egui::containers::menu::SubMenuButton::new(tr("Outputs")).config(config);
+    let (button, _) = menu.ui(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for output in &outputs {
+                    let mut on = heard.contains(&output.channel);
+                    let text = if output.stereo {
+                        output.name.clone()
+                    } else {
+                        trf!("{name} (mono)", name = output.name)
+                    };
+                    if ui.checkbox(&mut on, text).changed() {
+                        doc.set_plugin_output(track, insert, output, on);
+                    }
+                }
+            });
+    });
+    button.on_hover_text(tr(
+        "Tick an output to give it its own strip in the mixer, with its level, effects and \
+         sends. The main output stays on this track; the others are not heard until ticked",
+    ));
+}
+
 /// How an insert's slot looks.
 pub(super) struct Slot<'a> {
     pub(super) name: &'a str,
@@ -633,6 +676,9 @@ impl MixerView {
                     ui.menu_button(tr("Sidechain"), |ui| {
                         effect_frame::sidechain_menu(ui, doc, channel, insert)
                     });
+                }
+                if let Channel::Track(track) = channel {
+                    outputs_menu(ui, doc, track, id);
                 }
                 if ui.button(tr("Move up")).clicked() {
                     doc.history_mut().edit(tr("Move insert"), |p| {

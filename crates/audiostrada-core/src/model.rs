@@ -520,9 +520,22 @@ pub struct Track {
     /// The track whose processed takes this one receives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_from: Option<TrackId>,
+    /// The output of a plugin this bus plays, for the instruments heard on several strips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_output: Option<PluginOutput>,
     /// What *Prepare the track* did, to show it and to undo it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<Prepared>,
+}
+
+/// An output of a plugin besides its main one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginOutput {
+    pub insert: InsertId,
+    /// Its channel among those of the plugin's other outputs, and whether it takes the next.
+    pub channel: u32,
+    #[serde(default)]
+    pub stereo: bool,
 }
 
 /// The preparation of a track: the instrument it was prepared as, what was done, the effects
@@ -1377,6 +1390,7 @@ impl Project {
             height: 1.0,
             record_source: RecordSource::Raw,
             printed_from: None,
+            plugin_output: None,
             prepared: None,
         }));
         id

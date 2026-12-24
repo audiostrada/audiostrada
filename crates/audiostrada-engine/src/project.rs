@@ -22,8 +22,8 @@ use audiostrada_core::{
     ClipId, Insert as InsertModel, InsertId, Monitoring, Project, ProjectPaths, TrackId, TrackKind,
 };
 use audiostrada_dsp::db_to_gain;
-use audiostrada_plugins::PluginInstance;
 use audiostrada_plugins::scan::Database;
+use audiostrada_plugins::{OutputDesc, PluginInstance};
 
 use crate::automation::{AutomationSet, Conversion, Lane as AutomationLane};
 use crate::loudness::{LoudnessMeter, LoudnessReadout};
@@ -56,6 +56,10 @@ struct PluginSlot {
     /// A track started or stopped keying it: activated again with its sidechain input on or
     /// off, as plugins only hear of it then.
     rekey: bool,
+    /// What it plays besides its main output, and the channels of them the node gives: none
+    /// while no strip hears them.
+    outputs: Vec<OutputDesc>,
+    others: usize,
 }
 
 impl PluginSlot {
@@ -84,7 +88,7 @@ impl PluginSlot {
 #[derive(Debug)]
 enum InsertKind {
     Builtin(InsertControls),
-    Plugin(PluginSlot),
+    Plugin(Box<PluginSlot>),
 }
 
 #[derive(Debug)]
@@ -137,6 +141,8 @@ struct Plugins {
     low_latency: Option<u32>,
     /// Inserts the low latency mode bypasses.
     forced: Vec<InsertId>,
+    /// Plugins with outputs heard on strips of their own.
+    split: HashSet<InsertId>,
 }
 
 /// A plugin instance between its deactivation and its activation again (see
@@ -148,6 +154,8 @@ struct Restarting {
     known: HashMap<u32, f64>,
     /// Values for its audio side not sent yet: they go to the new one.
     unsent: Vec<(u32, f64)>,
+    /// Its other outputs, still told meanwhile.
+    outputs: Vec<OutputDesc>,
     /// Still waiting at the last sync (its insert is still there).
     seen: bool,
 }
@@ -214,6 +222,16 @@ impl Plugins {
         if sidechain {
             instance.set_sidechain_active(keyed);
         }
+        let outputs = instance.outputs();
+        let split = self.split.contains(&insert.id);
+        let others = if split {
+            audiostrada_plugins::outputs::channels(&outputs)
+        } else {
+            0
+        };
+        if !outputs.is_empty() {
+            instance.set_outputs_active(split);
+        }
         let (rate, max) = self.format;
         let mut processor = instance.activate(rate, max)?;
         processor.set_offline(self.offline);
@@ -225,7 +243,7 @@ impl Plugins {
             &descriptor.name,
             node.with_midi(midi).with_layer(layer),
             if sidechain { 4 } else { 2 },
-            2,
+            crate::nodes::PLUGIN_MAIN_CHANNELS + others,
         );
         let _ = engine.set_latency(node, latency);
         Ok(InsertNodes {
@@ -238,7 +256,7 @@ impl Plugins {
             latency,
             declared: latency,
             sidechain,
-            kind: InsertKind::Plugin(PluginSlot {
+            kind: InsertKind::Plugin(Box::new(PluginSlot {
                 instance,
                 controls,
                 known,
@@ -247,7 +265,9 @@ impl Plugins {
                 latency,
                 keyed,
                 rekey: false,
-            }),
+                outputs,
+                others,
+            })),
         })
     }
 }
@@ -797,6 +817,7 @@ impl ProjectPlayer {
                 resync: false,
                 low_latency: None,
                 forced: Vec::new(),
+                split: HashSet::new(),
             },
             overrides: HashMap::new(),
             live: LiveMidi::default(),
@@ -1066,7 +1087,9 @@ impl ProjectPlayer {
                         .controls
                         .keyed
                         .store(insert.sidechain.is_some(), Ordering::Relaxed);
-                    plugin.rekey = slot.sidechain && plugin.keyed != insert.sidechain.is_some();
+                    plugin.rekey = slot.sidechain && plugin.keyed != insert.sidechain.is_some()
+                        || !plugin.outputs.is_empty()
+                            && (plugin.others > 0) != plugins.split.contains(&insert.id);
                     for (key, &value) in &insert.params {
                         let (Ok(id), value) = (key.parse::<u32>(), f64::from(value)) else {
                             continue;
@@ -1208,6 +1231,11 @@ impl ProjectPlayer {
         self.console_off.set_off(project.console_off);
         self.plugins.paths = paths.cloned();
         self.plugins.forced.clear();
+        self.plugins.split = project
+            .tracks
+            .iter()
+            .filter_map(|t| Some(t.plugin_output?.insert))
+            .collect();
         let click = &project.metronome;
         self.click = (click.enabled && !self.plugins.offline, click.recording_only);
         self.apply_click();
@@ -1289,9 +1317,20 @@ impl ProjectPlayer {
         let driven =
             |key: (Channel, AutomationTarget)| automated.contains(&key) || held.contains(&key);
         let hardware = self.engine.graph().hardware_input();
+        // The other outputs of an instrument played live are as live as it is.
+        let live: HashSet<TrackId> = project
+            .tracks
+            .iter()
+            .filter(|t| is_live(t))
+            .flat_map(|t| {
+                routing::output_strips(project, t.id)
+                    .into_iter()
+                    .chain([t.id])
+            })
+            .collect();
         // Folders the live tracks play through, on their way to the master.
         let mut live_path = HashSet::new();
-        for track in project.tracks.iter().filter(|t| is_live(t)) {
+        for track in project.tracks.iter().filter(|t| live.contains(&t.id)) {
             let mut at = track.as_ref();
             while at.master_send
                 && let Some(parent) = at.parent.and_then(|p| project.track(p))
@@ -1444,7 +1483,7 @@ impl ProjectPlayer {
                 Some(&self.live),
                 // What is played keeps its effects (an amp, for instance), and the tracks it
                 // does not go through do not delay it.
-                if is_live(track) {
+                if live.contains(&track.id) {
                     LowLatency::Fast
                 } else if live_path.contains(&track.id) {
                     LowLatency::Bypass
@@ -1648,7 +1687,7 @@ impl ProjectPlayer {
                         ))
                     },
                     None,
-                    if is_live(track) {
+                    if live.contains(&track.id) {
                         LowLatency::Fast
                     } else if live_path.contains(&track.id) {
                         LowLatency::Bypass
@@ -1743,7 +1782,7 @@ impl ProjectPlayer {
             let Some(nodes) = self.tracks.get(&track.id) else {
                 continue;
             };
-            let live = is_live(track);
+            let live = live.contains(&track.id);
             let ids: Vec<NodeId> = nodes
                 .channel
                 .nodes()
@@ -1890,6 +1929,19 @@ impl ProjectPlayer {
                 };
                 stereo(nodes.channel.strip, target);
             }
+            if let Some(output) = track.plugin_output.filter(|_| track.frozen.is_none())
+                && let Some((node, others)) = self.plugin_node(project, output.insert)
+            {
+                for side in 0..2 {
+                    let channel = output.channel as usize + side * usize::from(output.stereo);
+                    if channel < others {
+                        keys.push((
+                            Port::new(node, crate::nodes::PLUGIN_MAIN_CHANNELS + channel),
+                            Port::new(nodes.channel.input, side),
+                        ));
+                    }
+                }
+            }
             for send in &nodes.sends {
                 let Some(target) = self.tracks.get(&send.target) else {
                     continue;
@@ -1909,6 +1961,20 @@ impl ProjectPlayer {
         }
         edges.extend(keys);
         edges
+    }
+
+    /// The node of a plugin of a track, and its channels besides the main ones.
+    fn plugin_node(&self, project: &Project, insert: InsertId) -> Option<(NodeId, usize)> {
+        let track = project
+            .tracks
+            .iter()
+            .find(|t| t.inserts.iter().any(|i| i.id == insert))?;
+        let inserts = &self.tracks.get(&track.id)?.channel.inserts;
+        let slot = inserts.iter().find(|n| n.id == insert)?;
+        match &slot.kind {
+            InsertKind::Plugin(plugin) => Some((slot.node, plugin.others)),
+            InsertKind::Builtin(_) => None,
+        }
     }
 
     /// Applies the routing edges; true if the graph changed.
@@ -2098,7 +2164,9 @@ impl ProjectPlayer {
                     continue;
                 };
                 if std::mem::take(&mut plugin.rekey) {
-                    tracing::debug!("plugin: activated again for its sidechain input");
+                    tracing::debug!(
+                        "plugin: activated again for its sidechain input or its outputs"
+                    );
                     restarts.push((channel, slot.id));
                 }
                 let mut heard = 0;
@@ -2222,6 +2290,7 @@ impl ProjectPlayer {
             instance: plugin.instance,
             known: plugin.known,
             unsent: plugin.unsent,
+            outputs: plugin.outputs,
             seen: true,
         });
         self.remove_node(slot.node);
@@ -2525,6 +2594,19 @@ impl ProjectPlayer {
         self.holder_mut(channel, id)
             .and_then(|h| h.inserts.iter().find(|n| n.id == id))
             .is_some_and(|n| n.sidechain)
+    }
+
+    /// The outputs of a plugin besides its main one.
+    pub fn plugin_outputs(&mut self, channel: Channel, id: InsertId) -> &[OutputDesc] {
+        if let Some(i) = self.plugins.restarting.iter().position(|r| r.id == id) {
+            return &self.plugins.restarting[i].outputs;
+        }
+        self.holder_mut(channel, id)
+            .and_then(|h| h.inserts.iter().find(|n| n.id == id))
+            .map_or(&[], |n| match &n.kind {
+                InsertKind::Plugin(plugin) => &plugin.outputs,
+                InsertKind::Builtin(_) => &[],
+            })
     }
 
     /// Levels before and after an insert, built-in or plugin: `[in L, in R, out L, out R,
@@ -3669,11 +3751,11 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
-    #[test]
-    fn a_plugin_insert_plays_on_every_system_and_hears_its_key() {
+    /// The test plugin's folder, a database with it, and what it says of itself.
+    fn test_plugin(name: &str) -> (PathBuf, Database, audiostrada_plugins::PluginDescriptor) {
         let library = audiostrada_test_plugin::built_library()
             .expect("the test plugin is built with the tests");
-        let dir = audiostrada_core::scratch::dir("engine-clap");
+        let dir = audiostrada_core::scratch::dir(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
         let mut database = Database::default();
@@ -3684,6 +3766,104 @@ mod tests {
             .find(|p| p.id == "com.audiostrada.test-gain")
             .cloned()
             .expect("the test plugin");
+        (dir, database, plugin)
+    }
+
+    #[test]
+    fn the_other_outputs_of_a_plugin_play_on_strips_of_their_own() {
+        let (dir, database, plugin) = test_plugin("engine-outputs");
+        let mut f = fixture("plugin-outputs", vec![0.5; 480_000]);
+        let t = f.history.project().tracks[0].id;
+        f.history.edit("Insert", |p| {
+            routing::add_insert(p, Channel::Track(t), &plugin.key(), Default::default());
+        });
+        let insert = f.history.project().tracks[0].inserts[0].id;
+        f.media.retain(&media_paths(f.history.project(), None));
+        assert!(f.media.wait(Duration::from_secs(10)));
+        f.player.set_plugins(database);
+        let mut processor = f.player.processor(48_000, 64);
+        f.player.sync(f.history.project(), None, &f.media);
+        f.player.engine_mut().play();
+        // What is heard once a change is applied, the plugin activated again if need be.
+        let mut heard = |f: &mut Fixture| {
+            for _ in 0..6 {
+                f.player.sync(f.history.project(), None, &f.media);
+                render(&mut processor, 10);
+                f.player.update();
+            }
+            let out = render(&mut processor, 20);
+            (out[out.len() - 2], out[out.len() - 1])
+        };
+        let check = |(l, r): (f32, f32), left: f32, right: f32, what: &str| {
+            assert!(close(l, left) && close(r, right), "{what}: {l} {r}");
+        };
+        check(heard(&mut f), 0.5, 0.5, "the main output alone");
+        let outputs = f.player.plugin_outputs(Channel::Track(t), insert).to_vec();
+        assert_eq!(outputs.len(), 2);
+        let add = |f: &mut Fixture, at: usize| {
+            let mut strip = None;
+            f.history.edit("Output", |p| {
+                let output = audiostrada_core::PluginOutput {
+                    insert,
+                    channel: outputs[at].channel,
+                    stereo: outputs[at].stereo,
+                };
+                strip = routing::add_output(p, t, output, &outputs[at].name);
+            });
+            strip.unwrap()
+        };
+        // The pair plays the input inverted: with the main output, silence.
+        let aux = add(&mut f, 0);
+        check(heard(&mut f), 0.0, 0.0, "with its pair");
+        // The mono one, a quarter of the input, on both sides.
+        let mono = add(&mut f, 1);
+        check(heard(&mut f), 0.125, 0.125, "with its mono output");
+        let set = |f: &mut Fixture, id, change: &dyn Fn(&mut audiostrada_core::Track)| {
+            f.history.edit("Set", |p| change(p.track_mut(id).unwrap()));
+        };
+        set(&mut f, aux, &|t| t.solo = true);
+        check(heard(&mut f), -0.5, -0.5, "an output soloed");
+        set(&mut f, aux, &|t| t.solo = false);
+        set(&mut f, t, &|t| t.solo = true);
+        check(
+            heard(&mut f),
+            0.125,
+            0.125,
+            "the instrument soloed with its outputs",
+        );
+        set(&mut f, t, &|t| t.solo = false);
+        set(&mut f, aux, &|t| t.gain_db = -6.0206);
+        check(heard(&mut f), 0.375, 0.375, "the level of an output");
+        set(&mut f, t, &|t| t.mute = true);
+        check(
+            heard(&mut f),
+            0.0,
+            0.0,
+            "the instrument muted with its outputs",
+        );
+        set(&mut f, t, &|t| t.mute = false);
+        f.history.edit("Bypass", |p| {
+            routing::set_bypass(p, Channel::Track(t), insert, true)
+        });
+        check(heard(&mut f), 0.5, 0.5, "bypassed, its input alone");
+        f.history.edit("Bypass", |p| {
+            routing::set_bypass(p, Channel::Track(t), insert, false)
+        });
+        f.history.edit("Outputs", |p| {
+            routing::remove_output(p, insert, outputs[0].channel);
+            p.remove_track(mono);
+        });
+        check(heard(&mut f), 0.5, 0.5, "back to the main output");
+        let _ = heard;
+        drop(processor);
+        f.player.update();
+        std::fs::remove_dir_all(&f.dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_insert_plays_on_every_system_and_hears_its_key() {
+        let (dir, database, plugin) = test_plugin("engine-clap");
         let mut f = fixture("test-plugin", vec![0.5; 48_000]);
         let t = f.history.project().tracks[0].id;
         f.history.edit("Insert", |p| {

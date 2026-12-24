@@ -1040,6 +1040,17 @@ impl crate::PluginInstance for Lv2Instance {
         requests
     }
 
+    fn outputs(&mut self) -> Vec<crate::OutputDesc> {
+        let names: Vec<String> = self
+            .ports
+            .iter()
+            .filter(|p| p.kind == PortKind::AudioOut)
+            .skip(2)
+            .map(|p| p.name.clone())
+            .collect();
+        crate::outputs::of_channels(&names, |_| false)
+    }
+
     fn has_gui(&mut self) -> bool {
         if self.ui_choice.is_none() {
             self.ui_choice = Some(host().ok().and_then(|mut h| ui::find(&mut h, self.plugin)));
@@ -1353,6 +1364,11 @@ impl PluginProcessor for Lv2Processor {
             self.latency
                 .store(self.controls[p.index as usize].to_bits(), Ordering::Relaxed);
         }
+    }
+
+    fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+        let buffer = self.outputs.get(channel + 2);
+        crate::outputs::copy(buffer, to)
     }
 
     fn reset(&mut self) {}

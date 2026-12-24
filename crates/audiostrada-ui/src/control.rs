@@ -91,6 +91,12 @@ pub fn tool_definitions(live: bool) -> Vec<Value> {
             &["track", "insert"],
         ),
         tool(
+            "plugin_outputs",
+            "The outputs of a plugin besides its main one (a drum machine's, a sampler's) and the bus each is heard on. With `heard`, the names of those to give a bus of their own in the mixer, the others losing theirs.",
+            json!({"track": track, "insert": {"type": "integer"}, "heard": {"type": "array", "items": {"type": "string"}}}),
+            &["track", "insert"],
+        ),
+        tool(
             "add_send",
             "Send a track to another (a bus).",
             json!({"from": track, "to": track}),
@@ -433,6 +439,9 @@ pub fn inspect(doc: &Document, full: bool) -> Value {
                 "inserts": inserts(&t.inserts),
                 "sends": t.sends.iter().map(|s| json!({"to": s.target.0, "gain_db": s.gain_db})).collect::<Vec<_>>(),
             });
+            if let Some(source) = routing::output_source(project, t.id) {
+                v["plugin_output_of"] = json!(source.0);
+            }
             if let Some(p) = &t.prepared {
                 v["express_mix"] = json!(p.instrument);
             }
@@ -689,6 +698,45 @@ pub fn call_tool(
                 }
             });
             Ok(json!("ok"))
+        }
+        "plugin_outputs" => {
+            let track = track_id(doc, arg("track"))?;
+            let insert = InsertId(
+                arg("insert")
+                    .and_then(Value::as_u64)
+                    .ok_or("`insert` id is needed")?,
+            );
+            let outputs = doc
+                .player_mut()
+                .plugin_outputs(Channel::Track(track), insert)
+                .to_vec();
+            if let Some(heard) = arg("heard").and_then(Value::as_array) {
+                let unknown = heard
+                    .iter()
+                    .find(|h| outputs.iter().all(|o| h.as_str() != Some(o.name.as_str())));
+                if let Some(unknown) = unknown {
+                    return Err(format!("no output {unknown}"));
+                }
+                for output in &outputs {
+                    let on = heard
+                        .iter()
+                        .any(|h| h.as_str() == Some(output.name.as_str()));
+                    doc.set_plugin_output(track, insert, output, on);
+                }
+            }
+            let strip = |channel| {
+                let mut tracks = doc.project().tracks.iter();
+                tracks.find_map(|t| {
+                    let o = t.plugin_output?;
+                    ((o.insert, o.channel) == (insert, channel)).then_some(t.id.0)
+                })
+            };
+            Ok(json!(
+                outputs
+                    .iter()
+                    .map(|o| json!({"name": o.name, "stereo": o.stereo, "bus": strip(o.channel)}))
+                    .collect::<Vec<_>>()
+            ))
         }
         "add_send" => {
             let from = track_id(doc, arg("from"))?;

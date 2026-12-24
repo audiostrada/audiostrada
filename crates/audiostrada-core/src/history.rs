@@ -64,6 +64,7 @@ impl History {
         f(&mut self.current);
         self.current.rebase_midi();
         self.current.separate_clip_inserts();
+        crate::routing::prune_outputs(&mut self.current);
         if unchanged(&mut self.current, &mut before) {
             return false;
         }

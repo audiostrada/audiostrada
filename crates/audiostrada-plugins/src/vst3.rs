@@ -1094,6 +1094,7 @@ pub struct Vst3Instance {
     heard: HashMap<u32, f64>,
     /// The sidechain bus is activated (see `set_sidechain_active`).
     sidechain_active: bool,
+    outputs_active: bool,
 }
 
 impl std::fmt::Debug for Vst3Instance {
@@ -1192,6 +1193,7 @@ impl Vst3Instance {
             has_editor: None,
             heard: HashMap::new(),
             sidechain_active: true,
+            outputs_active: false,
         };
         instance.sync_controller();
         instance.heard = instance.values().into_iter().collect();
@@ -1285,7 +1287,7 @@ impl crate::PluginInstance for Vst3Instance {
         );
         let aux = aux_input(&self.component);
         // SAFETY: plain calls on a live component; arrays outlive the calls.
-        let (inputs, outputs, key) = unsafe {
+        let (inputs, outputs, key, others) = unsafe {
             let n_in = self.component.getBusCount(audio, input).max(0) as usize;
             let n_out = self.component.getBusCount(audio, output).max(0) as usize;
             let current = |dir: BusDirection, i: usize| {
@@ -1313,7 +1315,9 @@ impl crate::PluginInstance for Vst3Instance {
             );
             for (dir, count) in [(input, n_in), (output, n_out)] {
                 for i in 0..count {
-                    let on = i == 0 || (aux && self.sidechain_active && dir == input && i == 1);
+                    let on = i == 0
+                        || (aux && self.sidechain_active && dir == input && i == 1)
+                        || (self.outputs_active && dir == output);
                     self.component
                         .activateBus(audio, dir, i as int32, on as TBool);
                 }
@@ -1334,7 +1338,14 @@ impl crate::PluginInstance for Vst3Instance {
             } else {
                 0
             };
-            (main(input, n_in), main(output, n_out), key)
+            let others: Vec<usize> = if self.outputs_active {
+                (1..n_out)
+                    .map(|i| Self::channels(current(output, i)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (main(input, n_in), main(output, n_out), key, others)
         };
         let mut setup = ProcessSetup {
             processMode: ProcessModes_::kRealtime as int32,
@@ -1360,6 +1371,16 @@ impl crate::PluginInstance for Vst3Instance {
         let in_ptrs = buffers_in.iter_mut().map(|b| b.as_mut_ptr()).collect();
         let out_ptrs = buffers_out.iter_mut().map(|b| b.as_mut_ptr()).collect();
         let key_ptrs = buffers_key.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        let mut buffers_other = vec![vec![0.0; max]; others.iter().sum()];
+        let mut other_ptrs: Vec<*mut f32> =
+            buffers_other.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        let mut buses_out = vec![bus_buffers(&mut [])];
+        let mut rest = other_ptrs.as_mut_slice();
+        for channels in others {
+            let (bus, after) = rest.split_at_mut(channels);
+            buses_out.push(bus_buffers(bus));
+            rest = after;
+        }
         // SAFETY: an all-zero ProcessContext is a valid "nothing known" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = f64::from(sample_rate);
@@ -1404,6 +1425,10 @@ impl crate::PluginInstance for Vst3Instance {
             out_ptrs,
             buffers_key,
             key_ptrs,
+            buffers_other,
+            _other_ptrs: other_ptrs,
+            buses_out,
+            filled: false,
             aux,
             keyed: false,
             changes_in: ParamChanges::new(),
@@ -1622,6 +1647,30 @@ impl crate::PluginInstance for Vst3Instance {
         self.sidechain_active = active;
     }
 
+    fn outputs(&mut self) -> Vec<crate::OutputDesc> {
+        let Some(processor) = self.component.cast::<IAudioProcessor>() else {
+            return Vec::new();
+        };
+        let audio = MediaTypes_::kAudio as MediaType;
+        let output = BusDirections_::kOutput as BusDirection;
+        // SAFETY: plain queries on a live component; BusInfo is plain C data.
+        let buses = unsafe {
+            let count = self.component.getBusCount(audio, output);
+            (1..count).map(|i| {
+                let mut info: BusInfo = std::mem::zeroed();
+                self.component.getBusInfo(audio, output, i, &mut info);
+                let mut arrangement: SpeakerArrangement = 0;
+                processor.getBusArrangement(output, i, &mut arrangement);
+                (utf16(&info.name), Self::channels(arrangement))
+            })
+        };
+        crate::outputs::of_buses(buses)
+    }
+
+    fn set_outputs_active(&mut self, active: bool) {
+        self.outputs_active = active;
+    }
+
     fn has_gui(&mut self) -> bool {
         if self.has_editor.is_none() {
             self.has_editor = Some(self.editor.is_some() || self.create_view().is_some());
@@ -1731,6 +1780,12 @@ pub struct Vst3Processor {
     /// The sidechain bus, active when the plugin has one, and whether it holds a key.
     buffers_key: Vec<Vec<f32>>,
     key_ptrs: Vec<*mut f32>,
+    /// The channels of the other output buses when they are heard; what the plugin is given
+    /// for each output bus, the main one first; whether the last block filled them.
+    buffers_other: Vec<Vec<f32>>,
+    _other_ptrs: Vec<*mut f32>,
+    buses_out: Vec<AudioBusBuffers>,
+    filled: bool,
     aux: bool,
     keyed: bool,
     changes_in: ComWrapper<ParamChanges>,
@@ -1750,6 +1805,17 @@ unsafe impl Send for Vst3Processor {}
 impl std::fmt::Debug for Vst3Processor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vst3Processor").finish_non_exhaustive()
+    }
+}
+
+/// A bus as the plugin is given it, over the channels `ptrs` leads to.
+fn bus_buffers(ptrs: &mut [*mut f32]) -> AudioBusBuffers {
+    AudioBusBuffers {
+        numChannels: ptrs.len() as int32,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: ptrs.as_mut_ptr(),
+        },
     }
 }
 
@@ -1816,6 +1882,7 @@ impl Vst3Processor {
     ) {
         let max = self.buffers_out.first().map_or(0, Vec::len);
         let n = left.len().min(right.len()).min(max);
+        self.filled = false;
         if n == 0 {
             return;
         }
@@ -1836,28 +1903,17 @@ impl Vst3Processor {
         crate::fill_inputs(&mut self.buffers_in, left, right, n);
         crate::fill_key(&mut self.buffers_key, key, &mut self.keyed, n);
         let mut input = [
-            AudioBusBuffers {
-                numChannels: self.in_ptrs.len() as int32,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 {
-                    channelBuffers32: self.in_ptrs.as_mut_ptr(),
-                },
-            },
-            AudioBusBuffers {
-                numChannels: self.key_ptrs.len() as int32,
-                silenceFlags: 0,
-                __field0: AudioBusBuffers__type0 {
-                    channelBuffers32: self.key_ptrs.as_mut_ptr(),
-                },
-            },
+            bus_buffers(&mut self.in_ptrs),
+            bus_buffers(&mut self.key_ptrs),
         ];
-        let mut output = AudioBusBuffers {
-            numChannels: self.out_ptrs.len() as int32,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 {
-                channelBuffers32: self.out_ptrs.as_mut_ptr(),
-            },
-        };
+        self.buses_out[0] = bus_buffers(&mut self.out_ptrs);
+        for bus in &mut self.buses_out {
+            bus.silenceFlags = 0;
+        }
+        // Some plugins leave alone the outputs they have nothing for.
+        for buffer in &mut self.buffers_other {
+            buffer[..n].fill(0.0);
+        }
         let changes_in = self
             .changes_in
             .as_com_ref::<IParameterChanges>()
@@ -1875,9 +1931,13 @@ impl Vst3Processor {
             } else {
                 i32::from(!self.in_ptrs.is_empty())
             },
-            numOutputs: i32::from(!self.out_ptrs.is_empty()),
+            numOutputs: if self.buses_out.len() > 1 {
+                self.buses_out.len() as int32
+            } else {
+                i32::from(!self.out_ptrs.is_empty())
+            },
             inputs: input.as_mut_ptr(),
-            outputs: &mut output,
+            outputs: self.buses_out.as_mut_ptr(),
             inputParameterChanges: changes_in,
             outputParameterChanges: changes_out,
             inputEvents: self
@@ -1893,6 +1953,7 @@ impl Vst3Processor {
         self.context.continousTimeSamples += n as i64;
         if ok(result) {
             crate::take_outputs(&self.buffers_out, left, right, n);
+            self.filled = true;
         }
         self.changes_out.last_values(&mut *params_out);
     }
@@ -1921,6 +1982,11 @@ impl PluginProcessor for Vst3Processor {
     ) {
         self.run(left, right, Some(key), params_in, midi, params_out);
     }
+    fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+        let buffer = self.buffers_other.get(channel).filter(|_| self.filled);
+        crate::outputs::copy(buffer, to)
+    }
+
     fn reset(&mut self) {}
 
     fn set_transport(&mut self, t: &crate::Transport) {

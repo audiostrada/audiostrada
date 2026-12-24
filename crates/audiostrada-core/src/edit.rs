@@ -32,11 +32,28 @@ pub fn duplicate_track(project: &mut Project, id: TrackId) -> Option<TrackId> {
     for clip in copy.all_clips_mut() {
         clip.id = project.new_clip_id();
     }
+    let mut renewed = Vec::new();
     for insert in &mut copy.inserts {
+        let old = insert.id;
         crate::routing::renew_ids(project, insert, &mut copy.automation);
+        renewed.push((old, insert.id));
     }
     let new = copy.id;
+    // The strips of its plugins' other outputs come along, playing the copies' outputs.
+    let strips = crate::routing::output_strips(project, id);
     project.tracks.insert(last + 1, std::sync::Arc::new(copy));
+    for strip in strips.into_iter().rev() {
+        let Some(output) = project.track(strip).and_then(|t| t.plugin_output) else {
+            continue;
+        };
+        let insert = renewed.iter().find(|(old, _)| *old == output.insert);
+        if let (Some(&(_, insert)), Some(copied)) = (insert, duplicate_track(project, strip)) {
+            if let Some(t) = project.track_mut(copied) {
+                t.plugin_output = Some(crate::model::PluginOutput { insert, ..output });
+            }
+            crate::routing::move_tracks(project, &[copied], new, true);
+        }
+    }
     Some(new)
 }
 

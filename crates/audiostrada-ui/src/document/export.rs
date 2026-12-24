@@ -252,6 +252,8 @@ pub(super) struct Exporting {
     written: usize,
     errors: Vec<String>,
     freeze: bool,
+    /// Said once all is done.
+    message: Option<&'static str>,
 }
 
 /// Rendered audio: left, right, rate.
@@ -414,18 +416,23 @@ fn played(project: &Project) -> Vec<(u64, u64)> {
 /// Silent copies of the tracks keying the sidechains of `heard`, with what plays into them:
 /// they reach no output, and last no longer than what is heard.
 fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
-    let sidechains = |t: &Track| -> Vec<TrackId> {
+    // The other outputs of an instrument need it too.
+    let sources = |t: &Track| -> Vec<TrackId> {
         let clips = t.clips.iter().flat_map(|c| routing::flatten(&c.inserts));
         routing::flatten(&t.inserts)
             .into_iter()
             .chain(clips)
             .filter_map(|i| i.sidechain)
+            .chain(routing::output_source(project, t.id))
             .collect()
     };
     let end = project
         .tracks
         .iter()
-        .filter(|t| heard.contains(&t.id))
+        .filter(|t| {
+            let outputs = || routing::output_strips(project, t.id);
+            heard.contains(&t.id) || outputs().iter().any(|o| heard.contains(o))
+        })
         .flat_map(|t| t.clips.iter().map(|c| c.end()))
         .max()
         .unwrap_or(0);
@@ -433,7 +440,7 @@ fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
     let mut next: Vec<TrackId> = heard
         .iter()
         .filter_map(|&id| project.track(id))
-        .flat_map(sidechains)
+        .flat_map(sources)
         .collect();
     while let Some(id) = next.pop() {
         if heard.contains(&id) || wanted.contains(&id) {
@@ -443,7 +450,7 @@ fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
             continue;
         };
         wanted.push(id);
-        next.extend(sidechains(t));
+        next.extend(sources(t));
         next.extend(routing::subtree(project, id));
         let feeding = |t: &&Arc<Track>| t.sends.iter().any(|s| s.target == id);
         next.extend(project.tracks.iter().filter(feeding).map(|t| t.id));
@@ -474,7 +481,8 @@ fn keys(project: &Project, heard: &[TrackId]) -> Vec<Arc<Track>> {
 }
 
 /// A copy of the project where only `track` (with its folder content) is heard, after its
-/// inserts and before its fader. The tracks keying its sidechains play along, silent.
+/// inserts and before its fader. The tracks keying its sidechains play along, silent, as does
+/// the instrument it plays an output of.
 fn isolate(project: &Project, track: TrackId) -> Option<Project> {
     let mut copy = project.clone();
     let inside = routing::subtree(project, track);
@@ -510,6 +518,11 @@ fn isolate(project: &Project, track: TrackId) -> Option<Project> {
         .chain(members)
         .chain(keys(project, &inside))
         .collect();
+    if let Some(source) = routing::output_source(project, track)
+        && let Some(t) = copy.track_mut(source)
+    {
+        t.mute = false;
+    }
     // The tracks keep the console; the master is not part of what is rendered.
     copy.console = Default::default();
     copy.master.gain_db = 0.0;
@@ -712,6 +725,7 @@ impl Document {
             written: 0,
             errors: Vec::new(),
             freeze,
+            message: None,
         });
     }
 
@@ -743,11 +757,11 @@ impl Document {
         }
         if settings.stems {
             let mut taken = std::collections::HashSet::new();
-            for track in project
-                .tracks
-                .iter()
-                .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
-            {
+            for track in project.tracks.iter().filter(|t| {
+                let source = routing::output_source(&project, t.id);
+                let plays = source.and_then(|s| project.track(s)).unwrap_or(t);
+                (t.kind == TrackKind::Audio || source.is_some()) && !plays.clips.is_empty()
+            }) {
                 // Tracks of one name, in any case, get a file each.
                 let name = names::clean(&track.name);
                 let name = (1..)
@@ -757,6 +771,12 @@ impl Document {
                 let mut soloed = project.clone();
                 for t in &mut soloed.tracks {
                     std::sync::Arc::make_mut(t).solo = t.id == track.id;
+                }
+                // The other outputs of an instrument have files of their own.
+                for id in routing::output_strips(&project, track.id) {
+                    if let Some(t) = soloed.track_mut(id) {
+                        t.mute = true;
+                    }
                 }
                 pending.push(Job {
                     settings: settings.clone(),
@@ -807,30 +827,57 @@ impl Document {
         Ok(())
     }
 
-    /// Renders a track with its inserts to a file and plays that instead (freeze).
+    /// Renders a track with its inserts to a file and plays that instead (freeze). The strips
+    /// of an instrument's other outputs are rendered first, each to its own file.
     pub fn freeze(&mut self, track: TrackId) -> Result<(), String> {
-        self.render_track(track, JobKind::Freeze(track), "frozen")
+        let mut tracks = routing::output_strips(self.project(), track);
+        tracks.retain(|&t| self.project().track(t).is_some_and(|t| t.frozen.is_none()));
+        tracks.push(track);
+        self.render_tracks(&tracks, JobKind::Freeze, "frozen")
     }
 
     /// Renders a track with its inserts onto a new track and mutes the original.
     pub fn bounce(&mut self, track: TrackId) -> Result<(), String> {
-        self.render_track(track, JobKind::Bounce(track), "bounce")
+        let mut tracks = routing::output_strips(self.project(), track);
+        tracks.push(track);
+        self.render_tracks(&tracks, JobKind::Bounce, "bounce")
     }
 
-    fn render_track(&mut self, track: TrackId, kind: JobKind, label: &str) -> Result<(), String> {
+    fn render_tracks(
+        &mut self,
+        tracks: &[TrackId],
+        kind: impl Fn(TrackId) -> JobKind,
+        label: &str,
+    ) -> Result<(), String> {
         if self.exporting.is_some() {
             return Err(tr("wait for the current export to finish").into());
         }
-        let name = self
-            .project()
-            .track(track)
-            .ok_or(tr("unknown track"))?
-            .name
-            .clone();
         self.capture_plugin_states();
+        let mut jobs: VecDeque<Job> = VecDeque::new();
+        for &track in tracks {
+            let job = self.track_job(track, kind(track), label, &jobs)?;
+            jobs.push_back(job);
+        }
+        self.history.end_gesture();
+        self.begin(jobs, true);
+        Ok(())
+    }
+
+    /// Renders a track alone, to a file none of `jobs` writes.
+    fn track_job(
+        &self,
+        track: TrackId,
+        kind: JobKind,
+        label: &str,
+        jobs: &VecDeque<Job>,
+    ) -> Result<Job, String> {
         let project = isolate(self.project(), track).ok_or(tr("unknown track"))?;
-        let name = names::clean(&name);
-        let output = names::free(&self.render_dir()?, |n| format!("{name} ({label} {n}).wav"));
+        let name = names::clean(&project.track(track).ok_or(tr("unknown track"))?.name);
+        let dir = self.render_dir()?;
+        let output = (1..)
+            .map(|n| dir.join(format!("{name} ({label} {n}).wav")))
+            .find(|path| !path.exists() && jobs.iter().all(|j| j.output != *path))
+            .unwrap_or_default();
         let end = project.length();
         let settings = ExportSettings {
             format: FileFormat::Wav32Float,
@@ -840,16 +887,14 @@ impl Document {
             tail: 2.0,
             ..ExportSettings::default()
         };
-        let job = Job {
+        Ok(Job {
             settings,
             project,
             output,
             kind,
             start: 0,
             end,
-        };
-        self.begin([job].into(), true);
-        Ok(())
+        })
     }
 
     /// Consolidate: renders what each of `spans` (track, start, end) plays (no effects, level
@@ -1090,8 +1135,14 @@ impl Document {
 
     pub fn unfreeze(&mut self, track: TrackId) {
         self.history.edit(tr("Unfreeze track"), |p| {
-            if let Some(t) = p.track_mut(track) {
-                t.frozen = None;
+            // An output of a frozen instrument has nothing to play without it.
+            let track = routing::output_source(p, track)
+                .filter(|&s| p.track(s).is_some_and(|t| t.frozen.is_some()))
+                .unwrap_or(track);
+            for id in routing::output_strips(p, track).into_iter().chain([track]) {
+                if let Some(t) = p.track_mut(id) {
+                    t.frozen = None;
+                }
             }
             p.prune_sources();
         });
@@ -1163,8 +1214,14 @@ impl Document {
                 Ok(Ok(f)) => {
                     e.written += 1;
                     match f.kind {
-                        JobKind::Freeze(track) => self.apply_freeze(track, &f),
-                        JobKind::Bounce(track) => self.apply_bounce(track, &f),
+                        JobKind::Freeze(track) => {
+                            self.apply_freeze(track, &f);
+                            e.message = Some(tr("Track frozen"));
+                        }
+                        JobKind::Bounce(track) => {
+                            self.apply_bounce(track, &f);
+                            e.message = Some(tr("Track bounced to a new track"));
+                        }
                         JobKind::Consolidate { track, start, end } => {
                             self.apply_consolidate(track, start, end, &f)
                         }
@@ -1187,6 +1244,7 @@ impl Document {
             self.exporting = Some(e);
             return;
         }
+        self.messages.extend(e.message.map(str::to_owned));
         self.messages.extend(
             e.errors
                 .iter()
@@ -1213,7 +1271,7 @@ impl Document {
 
     fn apply_bounce(&mut self, track: TrackId, finished: &Finished) {
         let source = self.rendered_source(finished);
-        self.history.edit(tr("Bounce track"), |p| {
+        self.history.edit_merged(tr("Bounce track"), "bounce", |p| {
             let Some(original) = p.track(track).cloned() else {
                 return;
             };
@@ -1239,19 +1297,16 @@ impl Document {
                 p.tracks.insert((last + 1).min(p.tracks.len()), moved);
             }
         });
-        self.messages
-            .push(tr("Track bounced to a new track").into());
     }
 
     fn apply_freeze(&mut self, track: TrackId, finished: &Finished) {
         let source = self.rendered_source(finished);
-        self.history.edit(tr("Freeze track"), |p| {
+        self.history.edit_merged(tr("Freeze track"), "freeze", |p| {
             let source = p.add_source(source);
             if let Some(t) = p.track_mut(track) {
                 t.frozen = Some(Frozen { source, start: 0 });
             }
         });
-        self.messages.push(tr("Track frozen").into());
     }
 }
 

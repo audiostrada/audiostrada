@@ -9,6 +9,16 @@ droit sur l'insert d'un instrument › *Ajouter un instrument…* pour en superp
 *Changer d'instrument…* pour remplacer le premier. Les pistes boîte à rythmes commencent avec
 Strada-Drums et se superposent de la même façon.
 
+**Sorties séparées.** Un plugin à plusieurs sorties (une boîte à rythmes, un sampler, un synthé à
+plusieurs parties) s'entend par sa sortie principale. Clic droit sur son insert › *Sorties*, et
+cochez les autres : chacune reçoit sa propre tranche dans le mixer, à côté de son instrument et
+sous le nom que lui donne le plugin, avec son niveau, son panoramique, ses effets, ses sends et sa
+sortie. Choisissez dans le plugin ce qui va vers quelle sortie. Le fader de l'instrument ne règle
+que sa sortie principale ; son muet et son solo valent pour toutes, et une sortie peut être mise
+en solo ou muette seule. Geler ou faire un bounce de l'instrument rend toutes ses sorties, et les
+stems ont un fichier pour chacune. Décochez une sortie, ou supprimez sa tranche, pour ne plus
+l'entendre.
+
 ## Strada-Synth
 
 ![Strada-Synth](img/fx/synth.webp)

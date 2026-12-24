@@ -76,7 +76,8 @@ AudioStrada is in active development: features land quickly, and some rough edge
   chords and a chord track, ghost notes, velocity, probability and MPE lanes, MIDI devices,
   overdub, MIDI learn, `.mid` import and export.
 - **Plugins**: CLAP, VST3, VST2 and LV2 with their own windows, each plugin in its own process so a
-  crashing plugin cannot take the session with it.
+  crashing plugin cannot take the session with it; the separate outputs of an instrument each on
+  their own mixer strip.
 - **Export**: WAV, FLAC, MP3 and Opus, dither, peak or LUFS normalization, stems and a render
   queue.
 - **Other DAWs**: DAWproject import and export (Bitwig Studio, Studio One, Cubase…), Reaper

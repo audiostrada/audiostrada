@@ -526,6 +526,8 @@ impl TimelineView {
                 } else {
                     let (text, hint) = if vca {
                         ("VCA", "")
+                    } else if track.plugin_output.is_some() {
+                        (tr("OUT"), "")
                     } else if track.kind == TrackKind::Bus {
                         (tr("BUS"), "")
                     } else if track.frozen.is_some() {

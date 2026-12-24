@@ -1,6 +1,7 @@
 //! A minimal CLAP plugin for the plugin host's tests: a stereo gain whose one parameter, in dB,
 //! moves by events in the audio thread or from the host, and is saved in its state. Its
-//! sidechain input is added to its output, to hear that the key arrives.
+//! sidechain input is added to its output, to hear that the key arrives. Its other outputs, a
+//! pair and a mono one, play its input inverted and a quarter of its left side.
 
 mod vst2;
 
@@ -16,8 +17,8 @@ use clap_sys::events::{
     clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
-    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO, clap_audio_port_info,
-    clap_plugin_audio_ports,
+    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_MONO, CLAP_PORT_STEREO,
+    clap_audio_port_info, clap_plugin_audio_ports,
 };
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, clap_param_info, clap_plugin_params,
@@ -166,21 +167,34 @@ unsafe extern "C" fn process(
                 *to.add(i) = *from.add(i) * factor + keyed.map_or(0.0, |k| *k.add(i));
             }
         }
+        for (port, factor) in [(1, -1.0), (2, 0.25)] {
+            if port >= process.audio_outputs_count as usize {
+                break;
+            }
+            let output = &*process.audio_outputs.add(port);
+            for c in 0..output.channel_count.min(input.channel_count) as usize {
+                let (from, to) = (*input.data32.add(c), *output.data32.add(c));
+                for i in 0..frames {
+                    *to.add(i) = *from.add(i) * factor;
+                }
+            }
+        }
     }
     CLAP_PROCESS_CONTINUE
 }
 
 unsafe extern "C" fn ports_count(_: *const clap_plugin, input: bool) -> u32 {
-    if input { 2 } else { 1 }
+    if input { 2 } else { 3 }
 }
 
 unsafe extern "C" fn port_get(
-    _: *const clap_plugin,
+    plugin: *const clap_plugin,
     index: u32,
     input: bool,
     info: *mut clap_audio_port_info,
 ) -> bool {
-    if index > u32::from(input) {
+    // SAFETY: a plugin of this library.
+    if index >= unsafe { ports_count(plugin, input) } {
         return false;
     }
     // SAFETY: the host gives a writable info.
@@ -189,15 +203,25 @@ unsafe extern "C" fn port_get(
         info.id = index;
         write_name(
             &mut info.name,
-            if index == 0 { "Main" } else { "Sidechain" },
+            match (input, index) {
+                (_, 0) => "Main",
+                (true, _) => "Sidechain",
+                (false, 1) => "Aux",
+                (false, _) => "Mono",
+            },
         );
         info.flags = if index == 0 {
             CLAP_AUDIO_PORT_IS_MAIN
         } else {
             0
         };
-        info.channel_count = 2;
-        info.port_type = CLAP_PORT_STEREO.as_ptr();
+        let mono = !input && index == 2;
+        info.channel_count = if mono { 1 } else { 2 };
+        info.port_type = if mono {
+            CLAP_PORT_MONO.as_ptr()
+        } else {
+            CLAP_PORT_STEREO.as_ptr()
+        };
         info.in_place_pair = if index == 0 { 0 } else { CLAP_INVALID_ID };
     }
     true

@@ -558,6 +558,46 @@ impl Document {
         }
     }
 
+    /// Gives an output of a plugin a strip of its own in the mixer, or takes it away.
+    pub fn set_plugin_output(
+        &mut self,
+        track: TrackId,
+        insert: audiostrada_core::InsertId,
+        output: &audiostrada_plugins::OutputDesc,
+        on: bool,
+    ) {
+        let (label, channel) = (tr("Plugin outputs"), output.channel);
+        if on {
+            let strip = audiostrada_core::PluginOutput {
+                insert,
+                channel,
+                stereo: output.stereo,
+            };
+            self.history.edit(label, |p| {
+                routing::add_output(p, track, strip, &output.name);
+            });
+        } else {
+            self.history
+                .edit(label, |p| routing::remove_output(p, insert, channel));
+        }
+    }
+
+    /// The name a plugin gives the output a bus plays, and the track of the plugin.
+    pub fn plugin_output_name(
+        &mut self,
+        bus: &audiostrada_core::Track,
+    ) -> Option<(TrackId, String)> {
+        let output = bus.plugin_output?;
+        let source = routing::output_source(self.project(), bus.id)?;
+        let name = self
+            .player
+            .plugin_outputs(routing::Channel::Track(source), output.insert)
+            .iter()
+            .find(|o| o.channel == output.channel)
+            .map_or_else(|| bus.name.clone(), |o| o.name.clone());
+        Some((source, name))
+    }
+
     /// True when the first insert of a track is an instrument: it records MIDI.
     pub fn is_instrument_track(&self, id: TrackId) -> bool {
         let Some(first) = self.project().track(id).and_then(|t| t.inserts.first()) else {

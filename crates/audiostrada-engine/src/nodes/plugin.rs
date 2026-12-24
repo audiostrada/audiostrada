@@ -26,6 +26,9 @@ pub struct AutomationSlot {
     pub active: AtomicBool,
 }
 
+/// The outputs of the node: the main pair, then the plugin's other outputs, channel by channel.
+pub const MAIN_CHANNELS: usize = 2;
+
 /// UI side of a plugin slot.
 #[derive(Debug)]
 pub struct PluginControls {
@@ -65,6 +68,8 @@ pub struct PluginNode {
     key: [Vec<f32>; 2],
     levels: Levels,
     fade: BypassFade,
+    /// Level the other outputs ended the last block at: they fade with the bypass.
+    others: f32,
 }
 
 impl std::fmt::Debug for PluginNode {
@@ -103,6 +108,7 @@ impl PluginNode {
                 key: [Vec::new(), Vec::new()],
                 levels,
                 fade: BypassFade::new(),
+                others: 1.0,
             },
             PluginControls {
                 to_plugin,
@@ -160,7 +166,13 @@ impl Processor for PluginNode {
 
     fn process(&mut self, ctx: &mut ProcessContext<'_>) {
         let b = &mut ctx.buffers;
-        for ch in 0..b.input_channels().min(b.output_channels()) {
+        for ch in MAIN_CHANNELS..b.output_channels() {
+            b.output(ch).fill(0.0);
+        }
+        for ch in 0..b
+            .input_channels()
+            .min(MAIN_CHANNELS.min(b.output_channels()))
+        {
             let (src, dst) = b.io(ch, ch);
             dst.copy_from_slice(src);
         }
@@ -204,6 +216,7 @@ impl Processor for PluginNode {
                 layer.collect();
             }
             self.levels.bypassed(left, right);
+            self.others = 0.0;
             return;
         }
         self.fade.keep(left, right, bypass);
@@ -249,6 +262,23 @@ impl Processor for PluginNode {
         }
         self.fade.blend(left, right, bypass);
         self.levels.output(left, right);
+        let target = if bypass { 0.0 } else { 1.0 };
+        let step = (target - self.others) / n.max(1) as f32;
+        for ch in MAIN_CHANNELS..b.output_channels() {
+            let out = b.output(ch);
+            if !self.processor.read_output(ch - MAIN_CHANNELS, out)
+                || out.iter().any(|s| !s.is_finite())
+            {
+                out.fill(0.0);
+            } else if step != 0.0 {
+                let mut level = self.others;
+                for s in out {
+                    level += step;
+                    *s *= level;
+                }
+            }
+        }
+        self.others = target;
     }
 
     fn reset(&mut self) {

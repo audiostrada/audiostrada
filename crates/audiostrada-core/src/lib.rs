@@ -25,7 +25,7 @@ pub use file::{ProjectError, ProjectPaths};
 pub use history::History;
 pub use model::{
     Branch, ClickSound, Clip, ClipId, ControlPoint, FadeShape, Frozen, Insert, InsertId, Marker,
-    MarkerId, Master, MetronomeSettings, MidiMapping, Monitoring, Note, Playlist, Prepared,
-    Project, RecordSource, ReferenceTrack, Source, SourceId, TakeInfo, Track, TrackId, TrackKind,
-    TrackSend, parse_variant, variant_path,
+    MarkerId, Master, MetronomeSettings, MidiMapping, Monitoring, Note, Playlist, PluginOutput,
+    Prepared, Project, RecordSource, ReferenceTrack, Source, SourceId, TakeInfo, Track, TrackId,
+    TrackKind, TrackSend, parse_variant, variant_path,
 };

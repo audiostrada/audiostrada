@@ -8,6 +8,15 @@ their sounds add up, and the effects after them process the mix. Right-click an 
 insert › *Add an instrument…* to layer another, *Change instrument…* to replace the first one.
 Drum tracks start with Strada-Drums and take layers the same way.
 
+**Separate outputs.** A plugin with several outputs (a drum machine, a sampler, a synth with
+several parts) is heard through its main one. Right-click its insert › *Outputs* and tick the
+others: each gets a strip of its own in the mixer, next to its instrument and under the name the
+plugin gives it, with its level, pan, effects, sends and output. Choose inside the plugin what
+goes to which output. The instrument's fader moves its main output alone; its mute and its solo
+hold for all of them, and an output can be soloed or muted by itself. Freezing or bouncing the
+instrument renders every output, and the stems have a file for each. Untick an output, or delete
+its strip, to stop hearing it.
+
 ## Strada-Synth
 
 ![Strada-Synth](img/fx/synth.webp)

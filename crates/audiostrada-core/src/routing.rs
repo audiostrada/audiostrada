@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::automation::{AutomationLane, AutomationTarget};
-use crate::model::{Branch, ClipId, Insert, InsertId, Project, TrackId, TrackKind, TrackSend};
+use crate::model::{
+    Branch, ClipId, Insert, InsertId, PluginOutput, Project, TrackId, TrackKind, TrackSend,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RoutingError {
@@ -49,7 +51,8 @@ fn audio(project: &Project, id: TrackId) -> Result<(), RoutingError> {
     }
 }
 
-/// Tracks fed directly by `id`: its folder (when it sends there) and its send targets.
+/// Tracks fed directly by `id`: its folder (when it sends there), its send targets and the
+/// strips of its plugins' other outputs.
 pub fn destinations(project: &Project, id: TrackId) -> Vec<TrackId> {
     let Some(t) = project.track(id).filter(|t| t.kind.carries_audio()) else {
         return Vec::new();
@@ -60,7 +63,109 @@ pub fn destinations(project: &Project, id: TrackId) -> Vec<TrackId> {
     {
         out.push(parent);
     }
+    out.extend(output_strips(project, id));
     out
+}
+
+/// The buses playing the other outputs of the plugins of track `id`.
+pub fn output_strips(project: &Project, id: TrackId) -> Vec<TrackId> {
+    let Some(track) = project.track(id) else {
+        return Vec::new();
+    };
+    project
+        .tracks
+        .iter()
+        .filter(|t| {
+            t.plugin_output
+                .is_some_and(|o| track.inserts.iter().any(|i| i.id == o.insert))
+        })
+        .map(|t| t.id)
+        .collect()
+}
+
+/// The track whose plugin the bus `id` plays an output of.
+pub fn output_source(project: &Project, id: TrackId) -> Option<TrackId> {
+    let output = project.track(id)?.plugin_output?;
+    project
+        .tracks
+        .iter()
+        .find(|t| t.inserts.iter().any(|i| i.id == output.insert))
+        .map(|t| t.id)
+}
+
+/// Gives an output of a plugin of `track` a strip of its own, after the track and the strips
+/// it has already, routed as the track is. An output has one strip at most.
+pub fn add_output(
+    project: &mut Project,
+    track: TrackId,
+    output: PluginOutput,
+    name: &str,
+) -> Option<TrackId> {
+    let owner = project.track(track)?;
+    let taken = |t: &std::sync::Arc<crate::Track>| {
+        t.plugin_output
+            .is_some_and(|o| (o.insert, o.channel) == (output.insert, output.channel))
+    };
+    if !owner.inserts.iter().any(|i| i.id == output.insert) || project.tracks.iter().any(taken) {
+        return None;
+    }
+    let (color, parent) = (owner.color, owner.parent);
+    // In the order of the plugin's outputs.
+    let after = project
+        .tracks
+        .iter()
+        .rfind(|t| {
+            t.parent == parent
+                && t.plugin_output
+                    .is_some_and(|o| o.insert == output.insert && o.channel < output.channel)
+        })
+        .map_or(track, |t| t.id);
+    let new = add_bus(project, name);
+    if let Some(t) = project.track_mut(new) {
+        t.color = color;
+        t.stereo = true;
+        t.plugin_output = Some(output);
+    }
+    move_tracks(project, &[new], after, true);
+    Some(new)
+}
+
+/// Takes away the strip of an output of a plugin: it is no longer heard.
+pub fn remove_output(project: &mut Project, insert: InsertId, channel: u32) {
+    let strips: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .filter(|t| {
+            t.plugin_output
+                .is_some_and(|o| (o.insert, o.channel) == (insert, channel))
+        })
+        .map(|t| t.id)
+        .collect();
+    for id in strips {
+        project.remove_track(id);
+    }
+}
+
+/// Removes the strips of outputs whose plugin is gone from the tracks, or was moved where
+/// they lead (a loop).
+pub(crate) fn prune_outputs(project: &mut Project) {
+    loop {
+        let stale: Vec<TrackId> = project
+            .tracks
+            .iter()
+            .filter(|t| t.plugin_output.is_some())
+            .map(|t| t.id)
+            .filter(|&id| {
+                output_source(project, id).is_none_or(|source| reaches(project, id, source))
+            })
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for id in stale {
+            project.remove_track(id);
+        }
+    }
 }
 
 /// True if audio flows from `from` to `to`, directly or through other tracks.
@@ -480,15 +585,20 @@ pub fn set_vca(
     Ok(())
 }
 
-/// Gain and mute of a track including its VCA.
+/// Gain and mute of a track including its VCA. An instrument muted mutes its other outputs.
 pub fn effective_gain(project: &Project, id: TrackId) -> (f32, bool) {
-    let Some(t) = project.track(id) else {
+    let with_vca = |id| {
+        let t = project.track(id)?;
+        Some(match t.vca.and_then(|v| project.track(v)) {
+            Some(v) => (t.gain_db + v.gain_db, t.mute || v.mute),
+            None => (t.gain_db, t.mute),
+        })
+    };
+    let Some((gain, mute)) = with_vca(id) else {
         return (0.0, true);
     };
-    match t.vca.and_then(|v| project.track(v)) {
-        Some(v) => (t.gain_db + v.gain_db, t.mute || v.mute),
-        None => (t.gain_db, t.mute),
-    }
+    let source = output_source(project, id).and_then(with_vca);
+    (gain, mute || source.is_some_and(|(_, mute)| mute))
 }
 
 /// What a solo lets through: the tracks heard in full, and those heard only through their sends,
@@ -507,7 +617,7 @@ impl Soloed {
 }
 
 /// What stays audible while something is soloed, or `None` when nothing is. Soloing a track
-/// keeps its destinations audible; soloing a folder or a VCA solos its members; the tracks
+/// keeps its destinations audible, its plugins' other outputs too; soloing a folder or a VCA solos its members; the tracks
 /// sending to a soloed bus feed it through their sends, their own output silent.
 pub fn solo_audible(project: &Project) -> Option<Soloed> {
     let soloed: Vec<TrackId> = project
@@ -1533,6 +1643,75 @@ mod tests {
             retarget_send(&mut p, a, other, delay),
             Err(RoutingError::Duplicate)
         );
+    }
+
+    #[test]
+    fn the_outputs_of_an_instrument_follow_it() {
+        let (mut p, a, b, bus) = project();
+        set_parent(&mut p, a, Some(bus)).unwrap();
+        let drums = add_insert(&mut p, Channel::Track(a), "clap:drums", BTreeMap::new()).unwrap();
+        let output = |channel| PluginOutput {
+            insert: drums,
+            channel,
+            stereo: true,
+        };
+        let hats = add_output(&mut p, a, output(2), "Hats").unwrap();
+        let kick = add_output(&mut p, a, output(0), "Kick").unwrap();
+        assert_eq!(add_output(&mut p, a, output(0), "Again"), None);
+        assert_eq!(add_output(&mut p, b, output(4), "Elsewhere"), None);
+        // Below it in the plugin's order, routed as it is.
+        let place = |id| p.tracks.iter().position(|t| t.id == id).unwrap();
+        assert_eq!((place(kick), place(hats)), (place(a) + 1, place(a) + 2));
+        assert_eq!(p.track(kick).unwrap().parent, Some(bus));
+        assert_eq!(output_strips(&p, a), [kick, hats]);
+        assert_eq!(output_source(&p, hats), Some(a));
+        assert_eq!(output_source(&p, a), None);
+        // No loop back into the instrument.
+        assert_eq!(add_send(&mut p, kick, a), Err(RoutingError::Cycle));
+        // Muted and soloed with it, or soloed alone.
+        p.track_mut(a).unwrap().mute = true;
+        assert!(effective_gain(&p, kick).1);
+        p.track_mut(a).unwrap().mute = false;
+        assert!(!effective_gain(&p, kick).1);
+        p.track_mut(a).unwrap().solo = true;
+        let heard = solo_audible(&p).unwrap();
+        assert!(heard.heard(kick) && heard.heard(hats) && !heard.heard(b));
+        p.track_mut(a).unwrap().solo = false;
+        p.track_mut(kick).unwrap().solo = true;
+        let heard = solo_audible(&p).unwrap();
+        assert!(heard.heard(kick) && !heard.heard(hats) && !heard.heard(a));
+        p.track_mut(kick).unwrap().solo = false;
+        // A copy of the instrument has outputs of its own.
+        let copy = crate::edit::duplicate_track(&mut p, a).unwrap();
+        let strips = output_strips(&p, copy);
+        let channels: Vec<u32> = strips
+            .iter()
+            .map(|&s| p.track(s).unwrap().plugin_output.unwrap().channel)
+            .collect();
+        assert_eq!(channels, [0, 2]);
+        assert_eq!(output_strips(&p, a), [kick, hats]);
+        // Gone with the plugin, and back when that is undone.
+        let mut history = crate::History::new(p);
+        history.edit("Remove", |p| remove_insert(p, Channel::Track(a), drums));
+        assert!(history.project().track(kick).is_none());
+        assert_eq!(output_strips(history.project(), copy).len(), 2);
+        history.undo();
+        assert_eq!(output_strips(history.project(), a), [kick, hats]);
+        history.edit("Remove track", |p| {
+            p.remove_track(a);
+        });
+        assert!(history.project().track(hats).is_none());
+        history.undo();
+        // Moved to the track its outputs lead to: they cannot.
+        history.edit("Move", |p| {
+            place_insert(
+                p,
+                (Channel::Track(a), drums),
+                (Channel::Track(bus), false, 0),
+                false,
+            );
+        });
+        assert!(output_strips(history.project(), bus).is_empty());
     }
 
     #[test]

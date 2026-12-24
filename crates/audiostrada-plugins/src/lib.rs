@@ -10,11 +10,14 @@ pub mod au;
 pub mod clap;
 pub mod guard;
 pub mod lv2;
+pub mod outputs;
 pub mod sandbox;
 pub mod scan;
 pub mod vst2;
 pub mod vst3;
 pub mod window;
+
+pub use outputs::OutputDesc;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -168,6 +171,13 @@ pub trait PluginInstance: std::fmt::Debug {
     /// Whether a track keys the sidechain input: it is activated so at the next `activate`
     /// (VST3 bus activation, CLAP port activation), for plugins that follow it on their own.
     fn set_sidechain_active(&mut self, _active: bool) {}
+    /// The outputs besides the main one (a drum machine's, a sampler's), in channel order.
+    fn outputs(&mut self) -> Vec<OutputDesc> {
+        Vec::new()
+    }
+    /// Whether the other outputs are heard: they are activated so at the next `activate`, and
+    /// read block by block with [`PluginProcessor::read_output`].
+    fn set_outputs_active(&mut self, _active: bool) {}
 }
 
 /// Audio side of a plugin instance; runs on audio threads, must not allocate or lock.
@@ -229,6 +239,11 @@ pub trait PluginProcessor: Send + std::fmt::Debug {
     ) {
         let _ = key;
         self.process(left, right, params_in, midi, params_out);
+    }
+    /// Copies channel `channel` of the other outputs (see [`PluginInstance::outputs`]), as the
+    /// last block left it, to `to`; false when there is nothing to hear.
+    fn read_output(&self, _channel: usize, _to: &mut [f32]) -> bool {
+        false
     }
     /// Clears tails after a transport jump.
     fn reset(&mut self);
