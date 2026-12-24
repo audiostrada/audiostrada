@@ -203,6 +203,10 @@ pub struct Clip {
     /// follows the clip when moved, and its audio when trimmed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<AutomationLane>,
+    /// Where a tempo change brought it onto the clip before it: while there, the next change
+    /// still moves it by its own beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<u64>,
     /// The audio editor's retouches, played over its source without changing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<Arc<crate::audio_edit::AudioEdits>>,
@@ -375,6 +379,7 @@ impl Clip {
             variations: Vec::new(),
             variation_names: BTreeMap::new(),
             take: None,
+            pushed: None,
             edits: None,
             inserts: Vec::new(),
             automation: Vec::new(),

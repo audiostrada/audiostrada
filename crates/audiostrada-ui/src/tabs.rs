@@ -57,6 +57,8 @@ impl AudioStradaApp {
         views.timeline.keep_clipboard(&mut parked.timeline);
         views.piano.keep_clipboard(&mut parked.piano);
         views.timeline.header_width = self.prefs.header_width;
+        views.timeline.show_master = self.prefs.timeline_master;
+        views.timeline.show_tempo = self.prefs.timeline_tempo;
     }
 
     /// Sends the current project to the background; its plugin windows open again on return.

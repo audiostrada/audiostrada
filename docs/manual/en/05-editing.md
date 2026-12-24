@@ -251,8 +251,9 @@ the ruler as a line of steps, with the time signatures above it.
 
 A change moves the bars after it. MIDI clips follow them. With **Audio follows the bars**, audio
 clips start on the same beat too, as do the markers, the loop and the automation; their sound is
-not stretched (*Match project tempo* in the clip menu does that), and clips that touch on a track
-move together, so that no cut opens. Untick it to leave them at their time. A frozen track whose
+not stretched (*Match project tempo* in the clip menu does that), and clips that touch on a track,
+or recorded together on several, move together, so that no cut opens and the takes stay in time
+with each other. Untick it to leave them at their time. A frozen track whose
 clips move is unfrozen.
 
 With a single tempo for the whole song, audio always keeps its time: set the tempo of a recording

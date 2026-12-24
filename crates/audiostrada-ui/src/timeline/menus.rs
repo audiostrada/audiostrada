@@ -460,8 +460,9 @@ impl TimelineView {
             .weak(),
         );
         // A drum pattern: what the bar clicked plays.
-        if !many && let Some((grid, chain)) = crate::drum_sequencer::clip_chain(doc.project(), &c) {
-            let bar = (at.saturating_sub(c.start) as f64 / (grid.step * 16.0)) as usize;
+        if !many && let Some((starts, chain)) = crate::drum_sequencer::clip_bars(doc.project(), &c)
+        {
+            let bar = starts.partition_point(|&s| s <= at).saturating_sub(1);
             if let Some(&now) = chain.get(bar) {
                 let mut choices = crate::drum_sequencer::shown_order(chain.clone());
                 if !choices.contains(&crate::drum_sequencer::FILL) {
@@ -654,12 +655,12 @@ impl TimelineView {
                     }
                 }
                 ui.separator();
-                let bpm = {
-                    let p = doc.project();
-                    let start = edit::clip(p, clip).map_or(0, |c| c.start);
+                let bpm_of = |p: &Project, id| {
+                    let start = edit::clip(p, id).map_or(0, |c| c.start);
                     p.tempo
-                        .bpm_at_beat(p.tempo.sample_to_beat(start, p.sample_rate))
+                        .bpm_at_beat(p.tempo.beat_playing(start, p.sample_rate))
                 };
+                let bpm = bpm_of(doc.project(), clip);
                 match doc.clip_tempo(clip, ui.ctx()) {
                     None => {
                         ui.horizontal(|ui| {
@@ -683,7 +684,7 @@ impl TimelineView {
                                 for id in &ids {
                                     if let Some(m) = edit::clip(p, *id) {
                                         let base = m.length as f64 / m.stretch;
-                                        let length = base * found / bpm;
+                                        let length = base * found / bpm_of(p, *id);
                                         edit::stretch_clip(p, *id, length.round() as u64);
                                     }
                                 }
@@ -846,7 +847,7 @@ impl TimelineView {
             doc.player_mut().locate(at);
             ui.close();
         }
-        let beat = project.tempo.sample_to_beat(at, project.sample_rate);
+        let beat = project.tempo.beat_playing(at, project.sample_rate);
         self.add_change_items(ui, &project, beat);
         if (self.range.is_some() || !self.selection.is_empty())
             && ui

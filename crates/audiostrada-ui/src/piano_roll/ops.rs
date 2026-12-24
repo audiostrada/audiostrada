@@ -65,15 +65,19 @@ pub struct Quantize {
     pub ends: bool,
 }
 
-fn grid_beat(beat: f64, q: &Quantize) -> f64 {
+/// The grid counts from each bar, as drawn; from four beats on, its steps are the bars.
+fn grid_beat(beat: f64, tempo: &TempoMap, q: &Quantize) -> f64 {
     let step = q.step.max(1e-6);
-    let index = (beat / step).round();
-    let swung = if index as i64 % 2 != 0 {
+    let place = tempo.snap_beat(beat, (step < 4.0).then_some(step));
+    // A place a hair before its bar belongs to it.
+    let bar = tempo.bar_start(tempo.beat_to_bbt(place + 1e-6).bar - 1);
+    let index = ((place - bar) / step).round();
+    let swung = if step < 4.0 && index as i64 % 2 != 0 {
         q.swing * step / 3.0
     } else {
         0.0
     };
-    index * step + swung
+    place + swung
 }
 
 pub fn quantize(notes: &mut [Note], chosen: &[usize], timing: Timing, q: &Quantize) {
@@ -83,9 +87,10 @@ pub fn quantize(notes: &mut [Note], chosen: &[usize], timing: Timing, q: &Quanti
         let Some(n) = notes.get_mut(i) else { continue };
         let start = timing.beat(n.start);
         let end = timing.beat(n.start + n.length);
-        let new_start = toward(start, grid_beat(start, q));
+        let new_start = toward(start, grid_beat(start, timing.tempo, q));
         let new_end = if q.ends {
-            let snapped = grid_beat(end, q).max(grid_beat(start, q) + q.step * 0.5);
+            let snapped = grid_beat(end, timing.tempo, q)
+                .max(grid_beat(start, timing.tempo, q) + q.step * 0.5);
             toward(end, snapped)
         } else {
             new_start + (end - start)
@@ -578,6 +583,16 @@ mod tests {
             swung[0].start, 16_000,
             "an off-beat eighth goes a third later"
         );
+        // Bars of seven eighths: the grid starts over at each.
+        let odd = TempoMap::constant(120.0, 7, 8);
+        let mut second = vec![note(85_000, 1_000, 60)];
+        let quarters = Quantize {
+            step: 1.0,
+            swing: 1.0,
+            ..q
+        };
+        quantize(&mut second, &[0], timing(&odd), &quarters);
+        assert_eq!(second[0].start, 84_000);
         let mut half = vec![note(4_000, 1_000, 60)];
         quantize(
             &mut half,

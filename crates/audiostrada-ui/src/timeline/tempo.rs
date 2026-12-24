@@ -36,6 +36,8 @@ pub(super) struct TempoDrag {
     origin: Pos2,
     /// Sideways moves it, up and down sets its tempo: settled by the first pixels.
     sideways: Option<bool>,
+    /// The pointer went away from where it was pressed: a long press changes nothing.
+    pulled: bool,
     map: Option<TempoMap>,
 }
 
@@ -93,10 +95,10 @@ fn value_text(map: &TempoMap, change: Change) -> String {
     }
 }
 
-/// Where each change is drawn: its label's rectangle, starting at its position.
+/// Where each change is drawn: its position and its label's rectangle.
 struct Labels {
-    tempos: Vec<(f64, Rect)>,
-    signatures: Vec<(u32, Rect)>,
+    tempos: Vec<(f64, f32, Rect)>,
+    signatures: Vec<(u32, f32, Rect)>,
 }
 
 /// The line's height for a tempo, between the slowest and the fastest of the song.
@@ -118,6 +120,8 @@ fn heights(map: &TempoMap, area: Rect) -> impl Fn(f64) -> f32 + use<> {
 fn labels(map: &TempoMap, grid: &TempoMap, area: Rect, scale: Scale, rate: u32) -> Labels {
     let x_of = |beat: f64| scale.x(grid.beat_to_sample(beat, rate));
     let y_of = heights(map, area);
+    // What plays at the left edge has its label there.
+    let pinned = |x: f32| x.max(area.left());
     let width = |text: &str| text.chars().count() as f32 * 7.0 + 8.0;
     Labels {
         tempos: map
@@ -126,7 +130,8 @@ fn labels(map: &TempoMap, grid: &TempoMap, area: Rect, scale: Scale, rate: u32) 
             .map(|t| {
                 let size = vec2(width(&bpm_text(t.bpm)), 16.0);
                 let at = pos2(x_of(t.beat), y_of(t.bpm) - 16.0);
-                (t.beat, Rect::from_min_size(at, size))
+                let label = Rect::from_min_size(pos2(pinned(at.x), at.y), size);
+                (t.beat, at.x, label)
             })
             .collect(),
         signatures: map
@@ -138,7 +143,8 @@ fn labels(map: &TempoMap, grid: &TempoMap, area: Rect, scale: Scale, rate: u32) 
                     SIGNATURES - 3.0,
                 );
                 let at = pos2(x_of(map.bar_start(s.bar)), area.top() + 1.0);
-                (s.bar, Rect::from_min_size(at, size))
+                let label = Rect::from_min_size(pos2(pinned(at.x), at.y), size);
+                (s.bar, at.x, label)
             })
             .collect(),
     }
@@ -149,17 +155,17 @@ impl Labels {
     fn at(&self, pos: Pos2, area: Rect) -> Option<Change> {
         let near = |r: &Rect| pos.x >= r.left() - 4.0 && pos.x <= r.right();
         if pos.y < area.top() + SIGNATURES {
-            let found = self.signatures.iter().rev().find(|(_, r)| near(r));
-            return found.map(|(bar, _)| Change::Signature(*bar));
+            let found = self.signatures.iter().rev().find(|(_, _, r)| near(r));
+            return found.map(|(bar, _, _)| Change::Signature(*bar));
         }
         self.tempos
             .iter()
             .rev()
-            .find(|(_, r)| {
-                let on_step = (pos.x - r.left()).abs() <= 4.0;
+            .find(|(_, x, r)| {
+                let on_step = (pos.x - x).abs() <= 4.0;
                 on_step || (near(r) && r.y_range().expand(3.0).contains(pos.y))
             })
-            .map(|(beat, _)| Change::Tempo(*beat))
+            .map(|(beat, _, _)| Change::Tempo(*beat))
     }
 }
 
@@ -217,7 +223,7 @@ impl TimelineView {
                 _ => CursorIcon::ResizeVertical,
             });
         }
-        if response.drag_started()
+        if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(pos) = ui
                 .input(|i| i.pointer.press_origin())
                 .or(response.interact_pointer_pos())
@@ -239,6 +245,7 @@ impl TimelineView {
                     }
                     Change::Tempo(_) => None,
                 },
+                pulled: false,
                 map: None,
             });
         }
@@ -249,10 +256,11 @@ impl TimelineView {
             && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
         {
             let delta = pos - drag.origin;
+            drag.pulled |= delta.length() >= 3.0;
             if drag.sideways.is_none() && delta.length() >= 4.0 {
                 drag.sideways = Some(delta.x.abs() >= delta.y.abs());
             }
-            drag.map = match (drag.sideways, drag.change) {
+            drag.map = match (drag.sideways.filter(|_| drag.pulled), drag.change) {
                 (Some(true), change) if !change.first() => {
                     let start = match change {
                         Change::Tempo(beat) => beat,
@@ -295,7 +303,7 @@ impl TimelineView {
             head.bottom() - 0.5,
             Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
         );
-        if response.drag_stopped()
+        if response.drag_stopped_by(egui::PointerButton::Primary)
             && let Some(drag) = self.tempo_drag.take()
             && let Some(map) = drag.map
         {
@@ -423,8 +431,8 @@ impl TimelineView {
         let shown = labels(map, grid, area, scale, rate);
         let y_of = heights(map, area);
         for (i, t) in map.tempos().iter().enumerate() {
-            let left = shown.tempos[i].1.left();
-            let next = shown.tempos.get(i + 1).map(|n| n.1.left());
+            let left = shown.tempos[i].1;
+            let next = shown.tempos.get(i + 1).map(|n| n.1);
             let right = next.unwrap_or(area.right()).min(area.right() + 10.0);
             if right < area.left() || left > area.right() {
                 continue;
@@ -452,14 +460,13 @@ impl TimelineView {
                 painter.galley(pos2(x, y - 14.5), galley, ink);
             }
         }
-        for (i, (bar, tab)) in shown.signatures.iter().enumerate() {
-            let next = shown.signatures.get(i + 1).map(|n| n.1.left());
-            let left = tab.left().max(area.left());
+        for (i, (bar, _, tab)) in shown.signatures.iter().enumerate() {
+            let next = shown.signatures.get(i + 1).map(|n| n.1);
+            let left = tab.left();
             if left > area.right() || next.is_some_and(|n| left + tab.width() > n && i == 0) {
                 continue;
             }
-            let tab = Rect::from_min_size(pos2(left, tab.top()), tab.size());
-            painter.rect_filled(tab, 3.0, ink.gamma_multiply(0.16));
+            painter.rect_filled(*tab, 3.0, ink.gamma_multiply(0.16));
             painter.text(
                 tab.center(),
                 Align2::CENTER_CENTER,
@@ -629,6 +636,21 @@ mod tests {
         }
         assert_eq!(bpm_text(120.0), "120");
         assert_eq!(bpm_text(92.5), "92.5");
+    }
+
+    #[test]
+    fn the_label_of_the_tempo_playing_at_the_left_edge_is_found_there() {
+        let map = TempoMap::constant(120.0, 4, 4).with_tempo(8.0, 90.0);
+        let area = Rect::from_min_size(pos2(100.0, 0.0), vec2(600.0, LANE));
+        let scale = Scale {
+            left: 100.0,
+            scroll: 96_000.0,
+            zoom: 480.0,
+        };
+        let shown = labels(&map, &map, area, scale, 48_000);
+        assert_eq!(shown.tempos[0].2.left(), 100.0);
+        let on = shown.tempos[0].2.center();
+        assert_eq!(shown.at(on, area), Some(Change::Tempo(0.0)));
     }
 
     #[test]

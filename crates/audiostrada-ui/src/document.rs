@@ -295,34 +295,36 @@ impl Document {
 
     /// Changes the tempo map (an undo step, or a part of the gesture `merge`). When the tempo
     /// changes along the song, the playhead stopped stays on its beat: `at`, or where it is.
+    /// False when it is refused, with a message.
     pub fn change_tempo(
         &mut self,
         label: &str,
         merge: Option<&str>,
         at: Option<f64>,
         f: impl FnOnce(&TempoMap) -> TempoMap,
-    ) {
+    ) -> bool {
         let project = self.project();
         let (rate, old) = (project.sample_rate, project.tempo.clone());
         let new = f(&old);
         if new == old {
-            return;
+            return true;
         }
         let changes = old.tempos().len() > 1 || new.tempos().len() > 1;
         if changes && self.recording().is_some() {
             self.notify(tr("The tempo changes cannot be edited while recording").into());
-            return;
+            return false;
         }
         let follow = changes && !project.audio_keeps_time;
-        let beat = at.unwrap_or_else(|| old.sample_to_beat(self.player.position(), rate));
+        let beat = at.unwrap_or_else(|| old.beat_playing(self.player.position(), rate));
         let edit = |p: &mut Project| audiostrada_core::edit::set_tempo(p, new.clone());
         match merge {
-            Some(key) => self.history.edit_merged(label, key, edit),
+            Some(key) => self.history.edit_restarted(label, key, edit),
             None => self.history.edit(label, edit),
         };
         if follow && old.tempos() != new.tempos() && !self.player.engine().playing() {
             self.player.locate(new.beat_to_sample(beat, rate));
         }
+        true
     }
 
     pub fn paths(&self) -> Option<&ProjectPaths> {

@@ -270,8 +270,9 @@ montre sous la règle le tempo en paliers, avec les métriques au-dessus.
 Un changement déplace les mesures qui le suivent. Les clips MIDI les suivent. Avec **L'audio suit
 les mesures**, les clips audio commencent eux aussi sur le même temps, comme les marqueurs, la
 boucle et l'automation ; leur son n'est pas étiré (*Caler sur le tempo du projet*, dans le menu
-des clips, s'en charge), et les clips qui se touchent sur une piste se déplacent ensemble, sans
-ouvrir de coupe. Décochez-le pour les laisser à leur place dans le temps. Une piste gelée dont les
+des clips, s'en charge), et les clips qui se touchent sur une piste, ou enregistrés ensemble
+sur plusieurs, se déplacent ensemble, sans ouvrir de coupe ni décaler les prises entre elles.
+Décochez-le pour les laisser à leur place dans le temps. Une piste gelée dont les
 clips se déplacent est dégelée.
 
 Avec un seul tempo pour tout le morceau, l'audio garde toujours sa place dans le temps : réglez le

@@ -249,8 +249,9 @@ pub fn call(
                     return Err("`tempos` is empty".into());
                 }
                 let map = TempoMap::new(tempos, signatures);
-                doc.history_mut()
-                    .edit("Tempo map", |p| edit::set_tempo(p, map));
+                if !doc.change_tempo("Tempo map", None, None, |_| map) {
+                    return Err("the tempo cannot change while recording".into());
+                }
                 Ok(json!("ok"))
             }
             "transform_midi" => {

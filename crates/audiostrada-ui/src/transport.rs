@@ -722,9 +722,8 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
     let p = theme::palette(dark);
     let held_id = egui::Id::unique("tempo-edited");
     let held: Option<f64> = ui.data(|d| d.get_temp(held_id));
-    let beat = held.unwrap_or_else(|| {
-        tempo.sample_to_beat(doc.player().position(), doc.project().sample_rate)
-    });
+    let beat = held
+        .unwrap_or_else(|| tempo.beat_playing(doc.player().position(), doc.project().sample_rate));
     let mut bpm = tempo.bpm_at_beat(beat);
     let signature = tempo.signature_at_beat(beat);
     let (mut numerator, mut denominator) = (signature.numerator, signature.denominator);
@@ -753,6 +752,7 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
         .on_hover_text(tr("Tap tempo: click on the beat, at least twice"));
     let id = egui::Id::unique("tap-tempo");
     let mut tapped = None;
+    let mut tap_beat = beat;
     // On the press, not the release: the tap is the beat.
     if tap.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
         let now = ui.input(|i| i.time);
@@ -760,6 +760,12 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
         if taps.last().is_some_and(|&last| now - last > 2.0) {
             taps.clear();
         }
+        // All the taps set the tempo playing at the first one.
+        let first = egui::Id::unique("tap-beat");
+        if taps.is_empty() {
+            ui.data_mut(|d| d.insert_temp(first, beat));
+        }
+        tap_beat = ui.data(|d| d.get_temp(first)).unwrap_or(beat);
         taps.push(now);
         if taps.len() > 8 {
             taps.remove(0);
@@ -795,6 +801,7 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
         .on_hover_text(tr("Tempo at the playhead (drag or type)"));
     let mut sig = None;
     let mut den_changed = false;
+    let mut choosing = false;
     let cell = Rect::from_min_size(
         pos2(divider + 10.0 * k, top),
         vec2(rect.right() - divider - 18.0 * k, row),
@@ -807,7 +814,7 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
                     .on_hover_text(tr("Beats per bar")),
             );
             ui.label(RichText::new("/").color(p.weak));
-            egui::ComboBox::from_id_salt("signature-denominator")
+            choosing = egui::ComboBox::from_id_salt("signature-denominator")
                 .width(34.0 * k)
                 .selected_text(denominator.to_string())
                 .show_ui(ui, |ui| {
@@ -816,20 +823,27 @@ fn tempo_well(ui: &mut Ui, doc: &mut Document, tempo: &TempoMap, k: f32) -> Rect
                             .selectable_value(&mut denominator, d, d.to_string())
                             .changed();
                     }
-                });
+                })
+                .inner
+                .is_some();
         });
     });
     let sig_changed = sig.as_ref().is_some_and(|r| r.changed());
     if let Some(t) = tapped {
         bpm = t;
     }
-    if response.changed() || sig_changed || den_changed || tapped.is_some() {
+    if tapped.is_some() {
+        doc.change_tempo(tr("Tempo"), Some("tempo"), None, |map| {
+            let s = map.signature_at_beat(tap_beat);
+            map.with_playing(tap_beat, bpm, s.numerator, s.denominator)
+        });
+    } else if response.changed() || sig_changed || den_changed {
         doc.change_tempo(tr("Tempo"), Some("tempo"), Some(beat), |map| {
             map.with_playing(beat, bpm, numerator, denominator)
         });
     }
     let editing = |r: &egui::Response| r.dragged() || r.has_focus();
-    if editing(&response) || sig.as_ref().is_some_and(editing) {
+    if editing(&response) || sig.as_ref().is_some_and(editing) || choosing && !den_changed {
         ui.data_mut(|d| d.insert_temp(held_id, beat));
     } else if held.is_some() {
         ui.data_mut(|d| d.remove::<f64>(held_id));

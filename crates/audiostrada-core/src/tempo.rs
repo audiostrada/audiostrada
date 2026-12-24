@@ -296,6 +296,19 @@ impl TempoMap {
         self.seconds_to_beat(sample as f64 / f64::from(sample_rate))
     }
 
+    /// The beat at `sample`, that of a tempo or signature change starting within it: a place
+    /// between two samples is rounded, maybe before the change.
+    pub fn beat_playing(&self, sample: u64, sample_rate: u32) -> f64 {
+        let beat = self.sample_to_beat(sample, sample_rate);
+        let next = self.sample_to_beat(sample + 1, sample_rate);
+        let changes = self.tempos.iter().map(|t| &t.beat);
+        changes
+            .chain(&self.signature_beats)
+            .copied()
+            .find(|&b| b > beat && b < next)
+            .unwrap_or(beat)
+    }
+
     pub fn beat_to_sample(&self, beat: f64, sample_rate: u32) -> u64 {
         (self.beat_to_seconds(beat) * f64::from(sample_rate))
             .round()

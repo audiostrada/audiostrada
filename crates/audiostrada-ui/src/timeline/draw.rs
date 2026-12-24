@@ -332,15 +332,16 @@ impl TimelineView {
         project: &Project,
         clip: &audiostrada_core::Clip,
     ) {
-        let Some((grid, chain)) = crate::drum_sequencer::clip_chain(project, clip) else {
+        let Some((starts, chain)) = crate::drum_sequencer::clip_bars(project, clip) else {
             return;
         };
-        let bar = (grid.step * 16.0 / self.zoom) as f32;
-        if bar < 6.0 {
-            return;
-        }
         for (b, &v) in chain.iter().enumerate() {
-            let left = rect.left() + b as f32 * bar;
+            let x = |at: u64| ((at - clip.start) as f64 / self.zoom) as f32;
+            let left = rect.left() + x(starts[b]);
+            let bar = x(starts[b + 1]) - x(starts[b]);
+            if bar < 6.0 {
+                continue;
+            }
             if left > rect.right() {
                 break;
             }

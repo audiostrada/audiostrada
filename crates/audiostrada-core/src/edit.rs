@@ -632,13 +632,12 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
     let follow = changes && !project.audio_keeps_time;
     let map = &|sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
     let mut moved = Vec::new();
+    if follow {
+        move_audio(project, map, &mut moved);
+    }
     for track in &mut project.tracks {
         let mut track_moved = false;
         let track = std::sync::Arc::make_mut(track);
-        if follow {
-            track_moved |= move_audio(track, map);
-            track_moved |= move_automation(&mut track.automation, map);
-        }
         for clip in track.all_clips_mut() {
             if !clip.is_midi() {
                 continue;
@@ -676,7 +675,7 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
         }
     }
     if follow {
-        move_automation(&mut project.master.automation, map);
+        move_automation(&mut project.master.automation, &[], map);
         for marker in &mut project.markers {
             marker.position = map(marker.position);
         }
@@ -701,44 +700,203 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
     }
 }
 
+/// Moves the points of a track's lanes with the audio under them (`spans`: start, end, new
+/// start), the others by `map`, in the same order.
 fn move_automation(
     lanes: &mut [crate::automation::AutomationLane],
+    spans: &[(u64, u64, u64)],
     map: impl Fn(u64) -> u64,
 ) -> bool {
     let mut moved = false;
-    for point in lanes.iter_mut().flat_map(|l| &mut l.points) {
-        let time = map(point.time);
-        moved |= time != point.time;
-        point.time = time;
+    for lane in lanes {
+        let mut last = 0;
+        for point in &mut lane.points {
+            let under = spans
+                .iter()
+                .rfind(|s| s.0 <= point.time && point.time < s.1);
+            let time = under.map_or_else(|| map(point.time), |s| s.2 + (point.time - s.0));
+            let time = time.max(last);
+            last = time;
+            moved |= time != point.time;
+            point.time = time;
+        }
     }
     moved
 }
 
-/// Moves a track's audio clips to where `map` puts their start. Those that touch or overlap, in
-/// its playlists and takes too, move as one, so that no cut opens and takes stay aligned.
-fn move_audio(track: &mut crate::model::Track, map: impl Fn(u64) -> u64) -> bool {
-    let mut spans: Vec<(u64, u64)> = track
-        .all_clips()
-        .filter(|c| !c.is_midi())
-        .map(|c| (c.start, c.end()))
-        .collect();
-    spans.sort_unstable();
-    let mut groups: Vec<(u64, u64)> = Vec::new();
-    for (start, end) in spans {
-        match groups.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => groups.push((start, end)),
+/// An audio clip playing, and the first of those it moves with.
+struct Piece {
+    track: usize,
+    start: u64,
+    end: u64,
+    /// Where the start of its recording would be, and its stretch.
+    origin: (i64, u64),
+    /// Brought there by a tempo change: it keeps its own beat.
+    pushed: bool,
+    with: usize,
+}
+
+fn origin(clip: &Clip) -> (i64, u64) {
+    (
+        clip.start as i64 - clip.offset as i64,
+        clip.stretch.to_bits(),
+    )
+}
+
+/// The audio clips playing and what moves as one: those that touch on a track, so that no cut
+/// opens, and what was recorded or is edited together on several, so that it stays in time.
+fn audio_pieces(project: &Project) -> Vec<Piece> {
+    fn root(pieces: &[Piece], mut i: usize) -> usize {
+        while pieces[i].with != i {
+            i = pieces[i].with;
+        }
+        i
+    }
+    fn join(pieces: &mut [Piece], a: usize, b: usize) {
+        let (a, b) = (root(pieces, a), root(pieces, b));
+        pieces[a.max(b)].with = a.min(b);
+    }
+    // Joins what overlaps, or touches, among pieces sorted by start.
+    fn sweep(pieces: &mut [Piece], order: &[usize], touch: bool) {
+        let mut last: Option<usize> = None;
+        for &i in order {
+            let meets = last.is_some_and(|l| {
+                pieces[i].start < pieces[l].end || touch && pieces[i].start == pieces[l].end
+            });
+            if let Some(l) = last
+                && meets
+                && !(touch && pieces[i].pushed)
+            {
+                join(pieces, l, i);
+            }
+            if last.is_none_or(|l| pieces[i].end >= pieces[l].end) {
+                last = Some(i);
+            }
         }
     }
-    let mut moved = false;
-    for clip in track.all_clips_mut().filter(|c| !c.is_midi()) {
-        let group = groups.partition_point(|g| g.0 <= clip.start);
-        let first = groups[group.saturating_sub(1)].0;
-        let start = map(first) + (clip.start - first);
-        moved |= start != clip.start;
-        clip.start = start;
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (track, t) in project.tracks.iter().enumerate() {
+        for c in t.clips.iter().filter(|c| !c.is_midi()) {
+            pieces.push(Piece {
+                track,
+                start: c.start,
+                end: c.end(),
+                origin: origin(c),
+                pushed: c.pushed == Some(c.start),
+                with: pieces.len(),
+            });
+        }
     }
-    moved
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by_key(|&i| (pieces[i].track, pieces[i].start));
+    for run in order
+        .chunk_by(|&a, &b| pieces[a].track == pieces[b].track)
+        .map(<[_]>::to_vec)
+        .collect::<Vec<_>>()
+    {
+        sweep(&mut pieces, &run, true);
+    }
+    order.sort_by_key(|&i| (pieces[i].origin, pieces[i].start));
+    for run in order
+        .chunk_by(|&a, &b| pieces[a].origin == pieces[b].origin)
+        .map(<[_]>::to_vec)
+        .collect::<Vec<_>>()
+    {
+        sweep(&mut pieces, &run, false);
+    }
+    for group in project
+        .groups
+        .iter()
+        .filter(|g| !project.groups_off && g.links(crate::groups::Link::Edit))
+    {
+        let mut run: Vec<usize> = (0..pieces.len())
+            .filter(|&i| group.tracks.contains(&project.tracks[pieces[i].track].id))
+            .collect();
+        run.sort_by_key(|&i| pieces[i].start);
+        sweep(&mut pieces, &run, false);
+    }
+    for i in 0..pieces.len() {
+        pieces[i].with = root(&pieces, i);
+    }
+    pieces
+}
+
+/// Moves the audio clips to where `map` puts the start of what they move with, unstretched, and
+/// the automation of their tracks along. Playlists and takes go with what plays over them.
+/// Adds the tracks where something moved to `moved`.
+fn move_audio(project: &mut Project, map: &impl Fn(u64) -> u64, moved: &mut Vec<TrackId>) {
+    let pieces = audio_pieces(project);
+    let mut first: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+    for p in &pieces {
+        let at = first.entry(p.with).or_insert(p.start);
+        *at = p.start.min(*at);
+    }
+    let place = |with: usize, at: u64| {
+        let first = first[&with];
+        map(first).saturating_add_signed(at as i64 - first as i64)
+    };
+    let mut fades = Vec::new();
+    for (index, track) in project.tracks.iter_mut().enumerate() {
+        let mine: Vec<&Piece> = pieces.iter().filter(|p| p.track == index).collect();
+        let track = std::sync::Arc::make_mut(track);
+        let before = track.clips.clone();
+        let mut spans: Vec<(u64, u64, u64)> = mine
+            .iter()
+            .map(|p| (p.start, p.end, place(p.with, p.start)))
+            .collect();
+        spans.sort_unstable();
+        let mut here = move_automation(&mut track.automation, &spans, map);
+        let mut playing = mine.iter();
+        let mut met: Vec<(u64, u64, usize)> = Vec::new();
+        let mut changed = false;
+        for clip in track.clips.iter_mut().filter(|c| !c.is_midi()) {
+            let Some(p) = playing.next() else { break };
+            let start = place(p.with, clip.start);
+            changed |= start != clip.start;
+            clip.start = start;
+            clip.pushed = None;
+            met.push((start, clip.end(), p.with));
+        }
+        for clip in track.clips.iter_mut().filter(|c| !c.is_midi()) {
+            let with = met
+                .iter()
+                .find(|m| m.0 == clip.start && m.1 == clip.end())
+                .map(|m| m.2);
+            // Over another one now, which it is not to stay with once the tempo is back.
+            if met
+                .iter()
+                .any(|m| Some(m.2) != with && m.0 <= clip.start && m.1 >= clip.start)
+            {
+                clip.pushed = Some(clip.start);
+            }
+        }
+        if changed {
+            fades.push((track.id, before));
+        }
+        here |= changed;
+        let others = track
+            .alternates
+            .iter_mut()
+            .chain(track.takes.iter_mut())
+            .flat_map(|p| &mut p.clips);
+        for clip in others.filter(|c| !c.is_midi()) {
+            let (start, end, from) = (clip.start, clip.end(), origin(clip));
+            let over = || mine.iter().filter(|p| p.start < end && p.end > start);
+            let start = over()
+                .find(|p| p.origin == from)
+                .or_else(|| over().find(|p| p.start <= start))
+                .or_else(|| over().next())
+                .map_or_else(|| map(start), |p| place(p.with, start));
+            here |= start != clip.start;
+            clip.start = start;
+        }
+        if here {
+            moved.push(track.id);
+        }
+    }
+    for (track, before) in fades {
+        update_crossfades(project, track, &before);
+    }
 }
 
 pub fn set_clip_gain(project: &mut Project, id: ClipId, gain_db: f32) {
@@ -2306,6 +2464,121 @@ mod tests {
         set_tempo(&mut p, waltz);
         assert_eq!(starts(&p), starts(&before));
         assert!(p.track(t).unwrap().frozen.is_some());
+    }
+
+    /// Audio clips of `track`: (id, start, offset, length).
+    fn lay(p: &mut Project, track: TrackId, clips: &[(u64, u64, u64, u64)]) {
+        let model = p.tracks[0].clips.first().cloned();
+        let model = model.or_else(|| p.tracks[0].takes.first().map(|t| t.clips[0].clone()));
+        let model = model.unwrap();
+        p.track_mut(track).unwrap().clips = clips
+            .iter()
+            .map(|&(id, start, offset, length)| Clip {
+                id: ClipId(id),
+                start,
+                offset,
+                length,
+                fade_in: 0,
+                fade_out: 0,
+                ..model.clone()
+            })
+            .collect();
+    }
+
+    fn starts_of(p: &Project, track: TrackId) -> Vec<u64> {
+        let clips = &p.track(track).unwrap().clips;
+        clips.iter().map(|c| c.start).collect()
+    }
+
+    #[test]
+    fn clips_met_through_a_faster_tempo_part_again_with_it() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        lay(
+            &mut p,
+            t,
+            &[(901, 0, 7, 180_000), (902, 192_000, 0, 60_000)],
+        );
+        let start = p.tempo.clone();
+        set_tempo(&mut p, start.with_tempo(2.0, 160.0));
+        let clips = p.track(t).unwrap().clips.clone();
+        assert_eq!(clips[1].start, 156_000);
+        assert_eq!(
+            (clips[0].fade_out, clips[1].fade_in),
+            (24_000, 24_000),
+            "a crossfade over their common part"
+        );
+        set_tempo(&mut p, start.clone());
+        assert_eq!(starts_of(&p, t), [0, 192_000]);
+        let clips = &p.track(t).unwrap().clips;
+        assert_eq!((clips[0].fade_out, clips[1].fade_in), (0, 0));
+        // Those cut from one another stay together.
+        lay(
+            &mut p,
+            t,
+            &[(901, 0, 7, 180_000), (902, 180_000, 180_007, 20_000)],
+        );
+        set_tempo(&mut p, start.with_tempo(2.0, 160.0));
+        assert_eq!(starts_of(&p, t), [0, 180_000]);
+    }
+
+    #[test]
+    fn what_was_recorded_together_stays_in_time_through_a_tempo_change() {
+        let (mut p, a, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        let b = p.add_track("Room");
+        lay(&mut p, a, &[(901, 48_000, 0, 480_000)]);
+        // Its silence taken out.
+        lay(
+            &mut p,
+            b,
+            &[(902, 48_000, 0, 50_000), (903, 300_000, 252_000, 60_000)],
+        );
+        // Something else, later.
+        let c = p.add_track("Horn");
+        lay(&mut p, c, &[(904, 480_000, 3, 1_000)]);
+        p.track_mut(a).unwrap().automation = vec![crate::automation::AutomationLane::new(
+            crate::automation::AutomationTarget::Gain,
+        )];
+        for time in [0, 100_000, 300_000, 600_000] {
+            p.track_mut(a).unwrap().automation[0].add(time, 0.0, Default::default());
+        }
+        let slower = p.tempo.with_tempo(4.0, 60.0);
+        set_tempo(&mut p, slower);
+        assert_eq!(starts_of(&p, a), [48_000]);
+        assert_eq!(starts_of(&p, b), [48_000, 300_000]);
+        assert_eq!(starts_of(&p, c), [864_000]);
+        let times: Vec<u64> = p.track(a).unwrap().automation[0]
+            .points
+            .iter()
+            .map(|p| p.time)
+            .collect();
+        assert_eq!(
+            times,
+            [0, 100_000, 300_000, 1_104_000],
+            "with the sound under them"
+        );
+    }
+
+    #[test]
+    fn a_long_take_does_not_tie_the_clips_comped_from_it() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        lay(&mut p, t, &[(901, 0, 0, 480_000)]);
+        let take = std::mem::take(&mut p.track_mut(t).unwrap().clips);
+        p.track_mut(t).unwrap().takes = vec![Playlist {
+            name: "1".into(),
+            clips: take,
+        }];
+        lay(
+            &mut p,
+            t,
+            &[(902, 0, 0, 48_000), (903, 384_000, 384_000, 50_000)],
+        );
+        let slower = p.tempo.with_tempo(4.0, 60.0);
+        set_tempo(&mut p, slower);
+        assert_eq!(starts_of(&p, t), [0, 672_000]);
+        assert_eq!(p.track(t).unwrap().takes[0].clips[0].start, 0);
     }
 
     #[test]

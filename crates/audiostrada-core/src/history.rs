@@ -51,25 +51,43 @@ impl History {
 
     /// Applies an undoable edit; returns false (and records nothing) if it changed nothing.
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project)) -> bool {
-        self.apply(label, None, f)
+        self.apply(label, None, false, f)
     }
 
     /// Like [`edit`](Self::edit), merging with the previous edit if it used the same key.
     pub fn edit_merged(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project)) -> bool {
-        self.apply(label, Some(key), f)
+        self.apply(label, Some(key), false, f)
     }
 
-    fn apply(&mut self, label: &str, key: Option<&str>, f: impl FnOnce(&mut Project)) -> bool {
+    /// Like [`edit_merged`](Self::edit_merged), `f` starting over from the project as it was when
+    /// the gesture began: for edits that depend on the way they came by.
+    pub fn edit_restarted(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project)) -> bool {
+        self.apply(label, Some(key), true, f)
+    }
+
+    fn apply(
+        &mut self,
+        label: &str,
+        key: Option<&str>,
+        restart: bool,
+        f: impl FnOnce(&mut Project),
+    ) -> bool {
         let mut before = self.current.clone();
+        let merge = self.can_merge
+            && key.is_some()
+            && self.undo.last().and_then(|e| e.merge_key.as_deref()) == key;
+        if restart
+            && merge
+            && let Some(first) = self.undo.last()
+        {
+            self.current = first.project.clone();
+        }
         f(&mut self.current);
         self.current.rebase_midi();
         self.current.separate_clip_inserts();
         if unchanged(&mut self.current, &mut before) {
             return false;
         }
-        let merge = self.can_merge
-            && key.is_some()
-            && self.undo.last().and_then(|e| e.merge_key.as_deref()) == key;
         if !merge {
             self.undo.push(Entry {
                 label: label.to_owned(),
