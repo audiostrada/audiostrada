@@ -1,9 +1,9 @@
 name: Labeler
 
-# Labels pull requests by the files they change. It reads only labeler.yml from the base
-# branch and never runs the pull request's code, which pull_request_target allows safely.
+# Labels pull requests by the files they change. Those from forks are skipped: they get a
+# read-only token, and GitHub blocks pull_request_target on public repositories.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
