@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use audiostrada_core::edit::{self, StripMode};
+use audiostrada_core::model::Monitoring;
 use audiostrada_core::routing::{self, Channel};
 use audiostrada_core::tempo::TempoMap;
 use audiostrada_core::{ClipId, InsertId, ProjectPaths, TrackId, TrackKind};
@@ -62,8 +63,8 @@ pub fn tool_definitions(live: bool) -> Vec<Value> {
         ),
         tool(
             "set_track",
-            "Change a track's name, level (dB), pan (-1 to 1), mute or solo.",
-            json!({"track": track, "name": {"type": "string"}, "gain_db": {"type": "number"}, "pan": {"type": "number"}, "mute": {"type": "boolean"}, "solo": {"type": "boolean"}}),
+            "Change a track's name, level (dB), pan (-1 to 1), mute or solo; for an audio track also its hardware `input` (from 1), `stereo` (that input and the next), `arm`, and `monitor`, when it hears its input: auto (while armed), input (always) or off. Hearing a microphone or a looped cable can howl.",
+            json!({"track": track, "name": {"type": "string"}, "gain_db": {"type": "number"}, "pan": {"type": "number"}, "mute": {"type": "boolean"}, "solo": {"type": "boolean"}, "input": {"type": "integer", "minimum": 1}, "stereo": {"type": "boolean"}, "arm": {"type": "boolean"}, "monitor": {"type": "string", "enum": ["auto", "input", "off"]}}),
             &["track"],
         ),
         tool(
@@ -83,6 +84,18 @@ pub fn tool_definitions(live: bool) -> Vec<Value> {
             "Change an insert's parameters or bypass it.",
             json!({"track": track, "insert": {"type": "integer"}, "params": {"type": "object"}, "bypass": {"type": "boolean"}}),
             &["track", "insert"],
+        ),
+        tool(
+            "load_insert_file",
+            "Load a file into an insert's slot (see `files` in list_effects): for amp_rig, `amp` or `pedal1`... take a Neural Amp Modeler capture (.nam, or a folder of captures of one amp), `ir` an impulse response; the rig is set to use it. No `path` removes the file.",
+            json!({"track": track, "insert": {"type": "integer"}, "slot": {"type": "string"}, "path": {"type": "string"}}),
+            &["track", "insert", "slot"],
+        ),
+        tool(
+            "list_captures",
+            "The amp captures and impulse responses of AudioStrada's library (TONE3000 downloads included), to load with load_insert_file.",
+            json!({"query": {"type": "string"}, "category": {"type": "string", "enum": ["amp", "full_rig", "effect", "cab", "other"]}}),
+            &[],
         ),
         tool(
             "remove_insert",
@@ -401,6 +414,9 @@ pub fn inspect(doc: &Document, full: bool) -> Value {
         list.iter()
             .map(|i| {
                 let mut v = json!({"id": i.id.0, "effect": i.effect, "bypass": i.bypass});
+                if !i.files.is_empty() {
+                    v["files"] = json!(i.files);
+                }
                 if full {
                     v["params"] = json!(i.params);
                 }
@@ -433,6 +449,16 @@ pub fn inspect(doc: &Document, full: bool) -> Value {
                 "inserts": inserts(&t.inserts),
                 "sends": t.sends.iter().map(|s| json!({"to": s.target.0, "gain_db": s.gain_db})).collect::<Vec<_>>(),
             });
+            if kind == "audio" {
+                v["input"] = json!(u32::from(t.input) + 1);
+                v["stereo"] = json!(t.stereo);
+                v["armed"] = json!(t.armed);
+                v["monitor"] = json!(match t.monitor {
+                    Monitoring::Auto => "auto",
+                    Monitoring::Input => "input",
+                    Monitoring::Off => "off",
+                });
+            }
             if let Some(p) = &t.prepared {
                 v["express_mix"] = json!(p.instrument);
             }
@@ -483,6 +509,7 @@ fn effects() -> Value {
     json!(audiostrada_dsp::EFFECTS
         .iter()
         .map(|e| json!({
+            "files": e.files.iter().map(|f| json!({"slot": f.id, "name": f.name, "extensions": f.extensions})).collect::<Vec<_>>(),
             "id": e.id,
             "name": e.name,
             "category": e.category,
@@ -519,6 +546,88 @@ fn format(name: Option<&str>) -> Result<FileFormat, String> {
         "opus" => FileFormat::Opus,
         other => return Err(format!("unknown format {other}")),
     })
+}
+
+fn category_id(category: crate::captures::Category) -> &'static str {
+    use crate::captures::Category;
+    match category {
+        Category::Amp => "amp",
+        Category::FullRig => "full_rig",
+        Category::Effect => "effect",
+        Category::Cab => "cab",
+        Category::Other => "other",
+    }
+}
+
+/// Whether a slot can take this file, or this folder of files.
+fn accepts(slot: &audiostrada_dsp::FileSlot, path: &Path) -> bool {
+    let known = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| slot.extensions.iter().any(|x| x.eq_ignore_ascii_case(e)))
+    };
+    if path.is_dir() {
+        return slot.kind == audiostrada_dsp::FileKind::Pack
+            && std::fs::read_dir(path)
+                .is_ok_and(|files| files.flatten().any(|f| known(&f.path())));
+    }
+    path.is_file() && known(path)
+}
+
+/// Gives an insert a file, and sets the rig to play through it as its window does.
+fn load_insert_file(doc: &mut Document, live: bool, args: &Value) -> Result<Value, String> {
+    let string = |k: &str| args.get(k).and_then(Value::as_str);
+    let channel = track_ref(doc, args.get("track"))?;
+    let insert = InsertId(
+        args.get("insert")
+            .and_then(Value::as_u64)
+            .ok_or("`insert` id is needed")?,
+    );
+    let effect = routing::find_insert(doc.project(), channel, insert)
+        .map(|i| i.effect.clone())
+        .ok_or_else(|| format!("no insert {} there", insert.0))?;
+    let slots = audiostrada_dsp::info(&effect).map_or(&[][..], |e| e.files);
+    let wanted = string("slot").ok_or("`slot` is needed")?;
+    let slot = slots.iter().find(|s| s.id == wanted).ok_or_else(|| {
+        let ids: Vec<&str> = slots.iter().map(|s| s.id).collect();
+        format!("{effect} has no slot {wanted} (it has: {})", ids.join(", "))
+    })?;
+    let Some(path) = string("path").map(PathBuf::from) else {
+        doc.set_effect_file(channel, insert, slot.id, None)?;
+        return Ok(json!("removed"));
+    };
+    if !path.exists() {
+        return Err(format!("no file {}", path.display()));
+    }
+    if !accepts(slot, &path) {
+        return Err(format!(
+            "slot {} takes {} files",
+            slot.id,
+            slot.extensions.join(", ")
+        ));
+    }
+    let mut params = Vec::new();
+    if effect == "amp_rig" {
+        params = audiostrada_dsp::rig::file_params(slot.id);
+        // A full rig already has its cabinet.
+        if slot.id == "amp" && crate::captures::has_cab(&path) {
+            params.push(("cab".into(), audiostrada_dsp::rig::DIRECT as f32));
+        }
+    }
+    doc.set_effect_file_with(channel, insert, slot.id, Some(&path), &params)?;
+    loaded(doc, live)?;
+    let state = match doc.player().effect_file(insert, slot.id) {
+        Some(Ok(text)) => Ok(text.to_string()),
+        Some(Err(e)) => Err(e.to_string()),
+        None => return Ok(json!({"loaded": null, "file": path})),
+    };
+    match state {
+        Ok(text) => Ok(json!({"loaded": text, "file": path})),
+        Err(e) => {
+            doc.history_mut().undo();
+            Err(format!("cannot load {}: {e}", path.display()))
+        }
+    }
 }
 
 /// Runs a tool on `doc`. `live` is a running AudioStrada: renders and imports go on in the
@@ -605,6 +714,31 @@ pub fn call_tool(
             let mute = arg("mute").and_then(Value::as_bool);
             let solo = arg("solo").and_then(Value::as_bool);
             let name = string("name").map(str::to_owned);
+            let input = match arg("input") {
+                Some(v) => Some(
+                    v.as_u64()
+                        .and_then(|n| u16::try_from(n.checked_sub(1)?).ok())
+                        .ok_or("`input` counts from 1")?,
+                ),
+                None => None,
+            };
+            let stereo = arg("stereo").and_then(Value::as_bool);
+            let arm = arg("arm").and_then(Value::as_bool);
+            let monitor = match string("monitor") {
+                Some("auto") => Some(Monitoring::Auto),
+                Some("input") => Some(Monitoring::Input),
+                Some("off") => Some(Monitoring::Off),
+                Some(_) => return Err("`monitor` is auto, input or off".into()),
+                None => None,
+            };
+            if input.is_some() || stereo.is_some() || arm.is_some() || monitor.is_some() {
+                let audio = matches!(channel, Channel::Track(id)
+                    if !doc.is_instrument_track(id)
+                        && doc.project().track(id).is_some_and(|t| t.kind == TrackKind::Audio));
+                if !audio {
+                    return Err("only an audio track has a hardware input".into());
+                }
+            }
             doc.history_mut()
                 .edit(tr("Change track"), |p| match channel {
                     Channel::Master => {
@@ -629,10 +763,30 @@ pub fn call_tool(
                             if let Some(n) = name {
                                 t.name = n;
                             }
+                            if let Some(n) = input {
+                                t.input = n;
+                            }
+                            if let Some(v) = stereo {
+                                t.stereo = v;
+                            }
+                            if let Some(v) = monitor {
+                                t.monitor = v;
+                            }
                         }
                     }
                     Channel::Clip(_) => {}
                 });
+            // Arming is not an edit of the song, as with the R buttons.
+            if let (Some(on), Channel::Track(id)) = (arm, channel) {
+                doc.history_mut().modify_unrecorded(|p| {
+                    audiostrada_core::groups::set_switch(
+                        p,
+                        id,
+                        audiostrada_core::groups::Link::Arm,
+                        on,
+                    );
+                });
+            }
             Ok(json!("ok"))
         }
         "delete_track" => {
@@ -689,6 +843,32 @@ pub fn call_tool(
                 }
             });
             Ok(json!("ok"))
+        }
+        "load_insert_file" => load_insert_file(doc, live, args),
+        "list_captures" => {
+            let query = string("query").unwrap_or("").to_lowercase();
+            let wanted = string("category");
+            Ok(json!(
+                crate::captures::library()
+                    .iter()
+                    .map(|p| (p, category_id(p.category)))
+                    .filter(|(p, c)| {
+                        wanted.is_none_or(|w| w == *c)
+                            && format!("{} {}", p.title, p.detail)
+                                .to_lowercase()
+                                .contains(&query)
+                    })
+                    .map(|(p, c)| json!({
+                        "title": p.title,
+                        "detail": p.detail,
+                        "category": c,
+                        "captures": p.count,
+                        "gain": p.gain,
+                        "favorite": p.favorite,
+                        "path": p.path,
+                    }))
+                    .collect::<Vec<_>>()
+            ))
         }
         "add_send" => {
             let from = track_id(doc, arg("from"))?;
@@ -1711,6 +1891,90 @@ pub(crate) mod tests {
             call(&mut b, "undo", json!({})).unwrap()["undone"],
             "Add marker"
         );
+    }
+
+    #[test]
+    fn a_rig_is_given_its_impulse_and_plays_through_it() {
+        use audiostrada_media::{AudioData, write_wav};
+        let dir = audiostrada_core::scratch::dir("rig-files");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ir, junk) = (dir.join("body.wav"), dir.join("junk.nam"));
+        let decay: Vec<f32> = (0..2_000).map(|n| (-(n as f32) / 200.0).exp()).collect();
+        write_wav(&ir, &AudioData::new(vec![decay], 48_000)).unwrap();
+        std::fs::write(&junk, "not a capture").unwrap();
+        let mut b = Headless::new();
+        call(&mut b, "add_track", json!({"name": "Cello"})).unwrap();
+        let rig = call(
+            &mut b,
+            "add_insert",
+            json!({"track": "Cello", "effect": "amp_rig"}),
+        )
+        .unwrap()["insert"]
+            .clone();
+        let load = |b: &mut Headless, slot: &str, path: &Path| {
+            call(
+                b,
+                "load_insert_file",
+                json!({"track": "Cello", "insert": rig, "slot": slot, "path": path}),
+            )
+        };
+        let before = b.0.project().tracks[0].inserts[0].clone();
+        assert!(load(&mut b, "nope", &ir).unwrap_err().contains("pedal1"));
+        assert!(load(&mut b, "amp", &ir).is_err());
+        assert!(load(&mut b, "ir", &dir.join("missing.wav")).is_err());
+        assert_eq!(b.0.project().tracks[0].inserts[0].files, before.files);
+
+        load(&mut b, "ir", &ir).unwrap();
+        let insert = &b.0.project().tracks[0].inserts[0];
+        assert!(insert.files.contains_key("ir"));
+        let cabs = audiostrada_dsp::rig::CABS;
+        assert_eq!(cabs[insert.params["cab"] as usize], "Impulse response");
+        // The file and the cabinet are one step to undo.
+        call(&mut b, "undo", json!({})).unwrap();
+        let insert = &b.0.project().tracks[0].inserts[0];
+        assert_eq!(
+            (&insert.files, &insert.params),
+            (&before.files, &before.params)
+        );
+
+        // A broken capture is refused, and leaves the rig as it was.
+        let _processor = b.0.processor(48_000, 256);
+        assert!(load(&mut b, "amp", &junk).is_err());
+        let insert = &b.0.project().tracks[0].inserts[0];
+        assert_eq!(
+            (&insert.files, &insert.params),
+            (&before.files, &before.params)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_track_is_given_its_input_and_armed() {
+        let mut b = Headless::new();
+        call(&mut b, "add_track", json!({"name": "Cello"})).unwrap();
+        call(&mut b, "add_track", json!({"name": "Echo", "kind": "bus"})).unwrap();
+        call(
+            &mut b,
+            "set_track",
+            json!({"track": "Cello", "input": 2, "arm": true, "monitor": "input"}),
+        )
+        .unwrap();
+        let project = call(&mut b, "inspect_project", json!({})).unwrap();
+        let cello = &project["tracks"][0];
+        assert_eq!(b.0.project().tracks[0].input, 1);
+        assert_eq!(
+            (&cello["input"], &cello["armed"]),
+            (&json!(2), &json!(true))
+        );
+        assert_eq!(cello["monitor"], "input");
+        for wrong in [
+            json!({"track": "Cello", "input": 0}),
+            json!({"track": "Cello", "monitor": "loud"}),
+            json!({"track": "Echo", "arm": true}),
+            json!({"track": "master", "input": 1}),
+        ] {
+            assert!(call(&mut b, "set_track", wrong).is_err());
+        }
     }
 
     #[test]

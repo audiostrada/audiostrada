@@ -614,6 +614,18 @@ impl Document {
         slot: &str,
         file: Option<&Path>,
     ) -> Result<(), String> {
+        self.set_effect_file_with(channel, insert, slot, file, &[])
+    }
+
+    /// The same, with the parameters that make the effect use the file, in one undo step.
+    pub fn set_effect_file_with(
+        &mut self,
+        channel: Channel,
+        insert: audiostrada_core::InsertId,
+        slot: &str,
+        file: Option<&Path>,
+        params: &[(String, f32)],
+    ) -> Result<(), String> {
         let stored = match (file, &self.paths) {
             (None, _) => None,
             (Some(file), Some(paths)) => {
@@ -628,6 +640,9 @@ impl Document {
         };
         self.history.edit(label, |p| {
             routing::set_insert_file(p, channel, insert, slot, stored);
+            for (name, value) in params {
+                routing::set_insert_param(p, channel, insert, name, *value);
+            }
         });
         Ok(())
     }
