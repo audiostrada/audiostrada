@@ -23,7 +23,7 @@ pub use metronome::{Metronome, MetronomeControls};
 pub use midi::{MidiClip, MidiControls, MidiLayer, MidiOut, MidiPlayer, MidiShare, Sequence};
 pub use monitor::Monitor;
 pub use player::{Clip, ClipPlayer, PlayerControls, RecordWindow};
-pub use plugin::{PluginControls, PluginNode};
+pub use plugin::{MAIN_CHANNELS as PLUGIN_MAIN_CHANNELS, PluginControls, PluginNode};
 pub use preview::{Preview, PreviewControls};
 pub use reference::{Reference, ReferenceControls};
 pub use strip::{SoloBus, Strip, StripControls};

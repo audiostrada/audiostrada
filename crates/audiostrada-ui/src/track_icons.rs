@@ -629,6 +629,12 @@ fn detect_at(project: &Project, track: &Track, depth: usize) -> TrackIcon {
             icon
         };
     }
+    if depth < 4
+        && let Some(source) = audiostrada_core::routing::output_source(project, track.id)
+        && let Some(source) = project.track(source)
+    {
+        return detect_at(project, source, depth + 1);
+    }
     match track.kind {
         TrackKind::Vca => return TrackIcon::Bus,
         TrackKind::Bus => return TrackIcon::Folder,

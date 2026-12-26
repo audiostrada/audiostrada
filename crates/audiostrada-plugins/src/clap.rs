@@ -272,6 +272,7 @@ pub struct ClapInstance {
     window: Option<HostWindow>,
     /// The sidechain port is activated (see `set_sidechain_active`).
     sidechain_active: bool,
+    outputs_active: bool,
 }
 
 impl ClapInstance {
@@ -301,6 +302,7 @@ impl ClapInstance {
             gui_open: false,
             window: None,
             sidechain_active: true,
+            outputs_active: false,
         })
     }
 
@@ -311,28 +313,24 @@ impl ClapInstance {
     fn ports(&mut self) -> (Ports, Ports) {
         let handle = self.instance.plugin_handle();
         let Some(ports) = handle.get_extension::<PluginAudioPorts>() else {
-            return (
-                Ports {
-                    channels: vec![2],
-                    main: 0,
-                },
-                Ports {
-                    channels: vec![2],
-                    main: 0,
-                },
-            );
+            return (Ports::stereo(), Ports::stereo());
         };
         let list = |input: bool| -> Ports {
             let mut infos = Vec::new();
             for i in 0..ports.count(&handle, input) {
                 let mut buffer = AudioPortInfoBuffer::new();
                 if let Some(p) = ports.get(&handle, i, input, &mut buffer) {
-                    infos.push((p.flags.contains(AudioPortFlags::IS_MAIN), p.channel_count));
+                    infos.push((
+                        p.flags.contains(AudioPortFlags::IS_MAIN),
+                        p.channel_count,
+                        String::from_utf8_lossy(p.name).into_owned(),
+                    ));
                 }
             }
             Ports {
-                main: infos.iter().position(|(main, _)| *main).unwrap_or(0),
-                channels: infos.iter().map(|(_, c)| *c as usize).collect(),
+                main: infos.iter().position(|(main, ..)| *main).unwrap_or(0),
+                channels: infos.iter().map(|(_, c, _)| *c as usize).collect(),
+                names: infos.into_iter().map(|(.., name)| name).collect(),
             }
         };
         (list(true), list(false))
@@ -481,6 +479,12 @@ impl crate::PluginInstance for ClapInstance {
             outputs: buffers(&out_ports),
             main_in: in_ports.main,
             main_out: out_ports.main,
+            others: if self.outputs_active {
+                out_ports.others()
+            } else {
+                Vec::new()
+            },
+            filled: false,
             key_in: (0..in_ports.channels.len()).find(|&i| i != in_ports.main),
             keyed: false,
             input_ports: AudioPorts::with_capacity(total(&in_ports), in_ports.channels.len()),
@@ -613,6 +617,16 @@ impl crate::PluginInstance for ClapInstance {
         self.sidechain_active = active;
     }
 
+    fn outputs(&mut self) -> Vec<crate::OutputDesc> {
+        let ports = self.ports().1;
+        let others = ports.names.into_iter().zip(ports.channels).enumerate();
+        crate::outputs::of_buses(others.filter(|(i, _)| *i != ports.main).map(|(_, p)| p))
+    }
+
+    fn set_outputs_active(&mut self, active: bool) {
+        self.outputs_active = active;
+    }
+
     fn has_gui(&mut self) -> bool {
         if self.gui.is_none() {
             self.gui = self.gui_configuration();
@@ -716,8 +730,28 @@ impl Drop for ClapInstance {
 
 /// The audio ports of one direction: channels per port, and the main one.
 struct Ports {
+    names: Vec<String>,
     channels: Vec<usize>,
     main: usize,
+}
+
+impl Ports {
+    fn stereo() -> Self {
+        Self {
+            names: vec![String::new()],
+            channels: vec![2],
+            main: 0,
+        }
+    }
+
+    /// Port and channel of each channel outside the main port, in order.
+    fn others(&self) -> Vec<(usize, usize)> {
+        (0..self.channels.len())
+            .filter(|&port| port != self.main)
+            .flat_map(|port| (0..self.channels[port]).map(move |channel| (port, channel)))
+            .take(crate::outputs::MAX_CHANNELS)
+            .collect()
+    }
 }
 
 /// Audio side of a CLAP plugin.
@@ -729,6 +763,10 @@ pub struct ClapProcessor {
     outputs: Vec<Vec<Vec<f32>>>,
     main_in: usize,
     main_out: usize,
+    /// Port and channel of the other outputs, when they are heard, and whether the last block
+    /// filled them.
+    others: Vec<(usize, usize)>,
+    filled: bool,
     /// The first other input: the sidechain, fed by a key track.
     key_in: Option<usize>,
     /// The sidechain holds the key of the last block.
@@ -765,6 +803,7 @@ impl ClapProcessor {
             .and_then(|p| p.first())
             .map_or(0, Vec::len);
         let n = left.len().min(right.len()).min(max);
+        self.filled = false;
         if n == 0 || self.processor.ensure_processing_started().is_err() {
             return;
         }
@@ -798,6 +837,10 @@ impl ClapProcessor {
         if let Some(port) = self.key_in.and_then(|i| self.inputs.get_mut(i)) {
             crate::fill_key(port, key, &mut self.keyed, n);
         }
+        // Some plugins leave alone the outputs they have nothing for.
+        for &(port, channel) in &self.others {
+            self.outputs[port][channel][..n].fill(0.0);
+        }
         let inputs = self
             .input_ports
             .with_input_buffers(self.inputs.iter_mut().map(|port| AudioPortBuffer {
@@ -829,6 +872,7 @@ impl ClapProcessor {
             && let Some(main) = self.outputs.get(self.main_out)
         {
             crate::take_outputs(main, left, right, n);
+            self.filled = true;
         }
         for event in self.events_out.iter() {
             if let Some(CoreEventSpace::ParamValue(e)) = event.as_core_event()
@@ -864,6 +908,12 @@ impl PluginProcessor for ClapProcessor {
     ) {
         self.run(left, right, Some(key), params_in, midi, params_out);
     }
+    fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+        let other = self.others.get(channel).filter(|_| self.filled);
+        let buffer = other.map(|&(port, channel)| &self.outputs[port][channel]);
+        crate::outputs::copy(buffer, to)
+    }
+
     fn reset(&mut self) {
         self.processor.reset();
     }

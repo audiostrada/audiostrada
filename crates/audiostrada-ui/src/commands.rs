@@ -234,9 +234,7 @@ impl AudioStradaApp {
                 let tracks = doc.selected_tracks().to_vec();
                 let mut copies = Vec::new();
                 doc.history_mut().edit(tr("Duplicate track"), |p| {
-                    for &t in &tracks {
-                        copies.extend(audiostrada_core::edit::duplicate_track(p, t));
-                    }
+                    copies = audiostrada_core::edit::duplicate_tracks(p, &tracks);
                 });
                 if !copies.is_empty() {
                     doc.set_track_selection(copies);

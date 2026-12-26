@@ -26,6 +26,9 @@ pub struct AutomationSlot {
     pub active: AtomicBool,
 }
 
+/// The outputs of the node: the main pair, then the plugin's other outputs, channel by channel.
+pub const MAIN_CHANNELS: usize = 2;
+
 /// UI side of a plugin slot.
 #[derive(Debug)]
 pub struct PluginControls {
@@ -160,7 +163,13 @@ impl Processor for PluginNode {
 
     fn process(&mut self, ctx: &mut ProcessContext<'_>) {
         let b = &mut ctx.buffers;
-        for ch in 0..b.input_channels().min(b.output_channels()) {
+        for ch in MAIN_CHANNELS..b.output_channels() {
+            b.output(ch).fill(0.0);
+        }
+        for ch in 0..b
+            .input_channels()
+            .min(MAIN_CHANNELS.min(b.output_channels()))
+        {
             let (src, dst) = b.io(ch, ch);
             dst.copy_from_slice(src);
         }
@@ -247,8 +256,19 @@ impl Processor for PluginNode {
             left.fill(0.0);
             right.fill(0.0);
         }
+        let from = self.fade.mix();
         self.fade.blend(left, right, bypass);
         self.levels.output(left, right);
+        for ch in MAIN_CHANNELS..b.output_channels() {
+            let out = b.output(ch);
+            if !self.processor.read_output(ch - MAIN_CHANNELS, out)
+                || out.iter().any(|s| !s.is_finite())
+            {
+                out.fill(0.0);
+            } else {
+                self.fade.fade(out, from, bypass);
+            }
+        }
     }
 
     fn reset(&mut self) {

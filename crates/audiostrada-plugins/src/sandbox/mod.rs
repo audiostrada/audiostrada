@@ -65,6 +65,8 @@ enum Request {
     HasGui,
     HasSidechain,
     SetSidechainActive(bool),
+    Outputs,
+    SetOutputsActive(bool),
     /// Title, the window to stay above and the keys to hand back (see `window`).
     OpenGui(String, u64, Vec<(u32, u16)>),
     CloseGui,
@@ -73,6 +75,8 @@ enum Request {
         shm: String,
         sample_rate: u32,
         max_frames: usize,
+        /// Channels of the other outputs the region has room for.
+        others: usize,
     },
     Deactivate,
 }
@@ -110,6 +114,8 @@ impl Request {
             Self::HasGui => "HasGui",
             Self::HasSidechain => "HasSidechain",
             Self::SetSidechainActive(_) => "SetSidechainActive",
+            Self::Outputs => "Outputs",
+            Self::SetOutputsActive(_) => "SetOutputsActive",
             Self::OpenGui(..) => "OpenGui",
             Self::CloseGui => "CloseGui",
             Self::RaiseGui => "RaiseGui",
@@ -129,6 +135,7 @@ enum Response {
     Latency(u32),
     State(Option<Blob>),
     Flag(bool),
+    Outputs(Vec<crate::OutputDesc>),
     Requests(Vec<PluginRequest>),
 }
 
@@ -171,11 +178,14 @@ struct Layout {
     midi: usize,
     params_out: usize,
     transport: usize,
+    /// The other outputs' channels, `others` of them, one after the other.
+    other: usize,
+    others: usize,
     len: usize,
 }
 
 impl Layout {
-    fn new(max_frames: usize) -> Self {
+    fn new(max_frames: usize, others: usize) -> Self {
         let align = |x: usize| x.next_multiple_of(64);
         let left = 64;
         let right = align(left + max_frames * 4);
@@ -185,7 +195,9 @@ impl Layout {
         let midi = align(params_in + MAX_CHANGES * size_of::<Change>());
         let params_out = align(midi + MAX_MIDI * size_of::<Midi>());
         let transport = align(params_out + MAX_CHANGES * size_of::<Change>());
-        let len = align(transport + size_of::<crate::Transport>());
+        let other = align(transport + size_of::<crate::Transport>());
+        let others = others.min(crate::outputs::MAX_CHANNELS);
+        let len = other + others * align(max_frames * 4);
         Self {
             max_frames,
             left,
@@ -196,8 +208,15 @@ impl Layout {
             midi,
             params_out,
             transport,
+            other,
+            others,
             len,
         }
+    }
+
+    /// Offset of a channel of the other outputs.
+    fn other(&self, channel: usize) -> usize {
+        self.other + channel * (self.max_frames * 4).next_multiple_of(64)
     }
 }
 
@@ -258,6 +277,7 @@ pub struct SandboxInstance {
     processor_alive: Arc<AtomicBool>,
     active: bool,
     gui_open: bool,
+    outputs_active: bool,
     last_state: Option<Vec<u8>>,
     /// Display texts already asked for, as the generic editor redraws them every frame.
     texts: HashMap<(u32, u64), Option<String>>,
@@ -325,6 +345,7 @@ impl SandboxInstance {
             processor_alive: Arc::new(AtomicBool::new(false)),
             active: false,
             gui_open: false,
+            outputs_active: false,
             last_state: None,
             texts: HashMap::new(),
         };
@@ -477,13 +498,19 @@ impl PluginInstance for SandboxInstance {
         sample_rate: u32,
         max_frames: usize,
     ) -> Result<Box<dyn PluginProcessor>, String> {
-        let layout = Layout::new(max_frames.max(1));
+        let others = if self.outputs_active {
+            crate::outputs::channels(&self.outputs())
+        } else {
+            0
+        };
+        let layout = Layout::new(max_frames.max(1), others);
         let shared = Shared::create(&shm::unique_name(), layout.len)?;
         let region = Region::new(shared, layout)?;
         let request = Request::Activate {
             shm: region.shared.name().to_owned(),
             sample_rate,
             max_frames: layout.max_frames,
+            others: layout.others,
         };
         match self.call(request, LOAD_TIMEOUT)? {
             Response::Done => {}
@@ -501,6 +528,7 @@ impl PluginInstance for SandboxInstance {
             alive: Arc::clone(&self.processor_alive),
             transport: crate::Transport::default(),
             late: Late::new(),
+            filled: 0,
         }))
     }
 
@@ -615,6 +643,18 @@ impl PluginInstance for SandboxInstance {
         let _ = self.call(Request::SetSidechainActive(active), CALL_TIMEOUT);
     }
 
+    fn outputs(&mut self) -> Vec<crate::OutputDesc> {
+        match self.call(Request::Outputs, CALL_TIMEOUT) {
+            Ok(Response::Outputs(outputs)) => outputs,
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_outputs_active(&mut self, active: bool) {
+        self.outputs_active = active;
+        let _ = self.call(Request::SetOutputsActive(active), CALL_TIMEOUT);
+    }
+
     fn open_gui(&mut self, title: &str) -> Result<(), String> {
         crate::window::allow_foreground(self.pid());
         let request = Request::OpenGui(
@@ -662,6 +702,8 @@ pub struct SandboxProcessor {
     /// Given with the next block.
     transport: crate::Transport,
     late: Late,
+    /// Frames of the other outputs the last block came back with.
+    filled: usize,
 }
 
 /// Values and notes the host was too busy to take, given first with the next block: a lost
@@ -712,6 +754,7 @@ impl SandboxProcessor {
         midi: &[MidiEvent],
         params_out: &mut dyn FnMut(u32, f64),
     ) {
+        self.filled = 0;
         if self.crashed.load(Ordering::Relaxed) {
             return;
         }
@@ -784,6 +827,7 @@ impl SandboxProcessor {
                 params_out(c.id, c.value);
             }
         }
+        self.filled = n;
     }
 
     fn timeout(&self, frames: usize) -> Duration {
@@ -822,6 +866,16 @@ impl PluginProcessor for SandboxProcessor {
     ) {
         self.send(left, right, Some(key), params_in, midi, params_out);
     }
+    fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+        let r = &self.region;
+        if channel >= r.layout.others || to.len() > self.filled {
+            return false;
+        }
+        // SAFETY: the host answered the last block and is idle until the next one.
+        to.copy_from_slice(unsafe { r.slice::<f32>(r.layout.other(channel), to.len()) });
+        true
+    }
+
     fn reset(&mut self) {}
 
     fn set_offline(&mut self, offline: bool) {
@@ -950,6 +1004,12 @@ fn serve(
             processor.process(left, right, changes, events, &mut report);
         }
         header.params_out.store(written as u32, Ordering::Relaxed);
+        for channel in 0..l.others {
+            let out = r.slice::<f32>(l.other(channel), n);
+            if !processor.read_output(channel, out) {
+                out.fill(0.0);
+            }
+        }
     }
 }
 
@@ -1492,6 +1552,11 @@ impl Host {
                 instance.set_sidechain_active(active);
                 Response::Done
             }
+            Request::Outputs => Response::Outputs(instance.outputs()),
+            Request::SetOutputsActive(active) => {
+                instance.set_outputs_active(active);
+                Response::Done
+            }
             Request::OpenGui(title, parent, keys) => {
                 crate::window::set_parent(parent);
                 crate::window::set_grabbed_keys(keys);
@@ -1512,8 +1577,9 @@ impl Host {
                 shm,
                 sample_rate,
                 max_frames,
+                others,
             } => {
-                let layout = Layout::new(max_frames);
+                let layout = Layout::new(max_frames, others);
                 let region =
                     match Shared::open(&shm, layout.len).and_then(|s| Region::new(s, layout)) {
                         Ok(r) => r,
@@ -1572,12 +1638,21 @@ mod tests {
 
     #[test]
     fn layout_is_aligned_and_ordered() {
-        let l = Layout::new(1000);
+        let l = Layout::new(1000, 3);
         assert!(size_of::<Header>() <= l.left);
-        for offset in [l.left, l.right, l.params_in, l.midi, l.params_out, l.len] {
+        for offset in [
+            l.left,
+            l.right,
+            l.params_in,
+            l.midi,
+            l.params_out,
+            l.other(2),
+            l.len,
+        ] {
             assert_eq!(offset % 64, 0);
         }
         assert!(l.right >= l.left + 4000 && l.params_out < l.len);
+        assert!(l.other(2) >= l.other(1) + 4000 && l.len >= l.other(2) + 4000);
     }
 
     /// Doubles the audio, answers each parameter on the next id and reports the MIDI count.
@@ -1600,6 +1675,11 @@ mod tests {
                 params_out(id + 1, value * 2.0);
             }
             params_out(99, midi.len() as f64);
+        }
+
+        fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+            to.fill(channel as f32 + 1.0);
+            channel < 2
         }
 
         fn reset(&mut self) {}
@@ -1670,7 +1750,7 @@ mod tests {
 
     /// The engine's side of a region created for `max_frames`, and its name.
     fn engine_side(max_frames: usize) -> (SandboxProcessor, String, Arc<AtomicBool>) {
-        let layout = Layout::new(max_frames);
+        let layout = Layout::new(max_frames, 3);
         let region = Region::new(
             Shared::create(&shm::unique_name(), layout.len).unwrap(),
             layout,
@@ -1687,6 +1767,7 @@ mod tests {
             alive: Arc::clone(&alive),
             transport: crate::Transport::default(),
             late: Late::new(),
+            filled: 0,
         };
         (processor, name, alive)
     }
@@ -1753,7 +1834,10 @@ mod tests {
             shm,
             sample_rate: 48_000,
             max_frames: 64,
+            others: 3,
         };
+        let mut other = [9.0f32; 32];
+        assert!(!processor.read_output(0, &mut other), "no block yet");
         assert!(matches!(host.handle(activate), Response::Done));
         for block in 0..3 {
             let (mut left, mut right) = (vec![0.25f32; 32], vec![0.5f32; 32]);
@@ -1768,6 +1852,12 @@ mod tests {
             );
             assert_eq!((left[31], right[0]), (0.5, 1.0), "block {block}");
             assert_eq!(out, vec![(5, 1.0), (99, block as f64)]);
+            // The other outputs come with the block; one the plugin leaves is silent.
+            for (channel, value) in [(0, 1.0), (1, 2.0), (2, 0.0)] {
+                assert!(processor.read_output(channel, &mut other));
+                assert_eq!(other, [value; 32], "channel {channel}");
+            }
+            assert!(!processor.read_output(3, &mut other));
         }
         assert!(matches!(host.handle(Request::Deactivate), Response::Done));
         drop(processor);
@@ -1787,6 +1877,7 @@ mod tests {
         let (mut left, mut right) = ([1.0f32; 8], [1.0f32; 8]);
         processor.process(&mut left, &mut right, &[], &[], &mut |_, _| unreachable!());
         assert_eq!(left, [1.0; 8]);
+        assert!(!processor.read_output(0, &mut left), "no block came back");
         assert!(Shared::open(&shm::unique_name(), 64).is_err());
         let error = SandboxInstance::new(
             Path::new("/nonexistent/audiostrada"),

@@ -152,3 +152,25 @@ fn a_library_that_is_no_plugin_has_none() {
     }
     std::fs::remove_dir_all(&dir).expect("removed");
 }
+
+#[test]
+fn its_other_outputs_are_listed_and_heard_once_activated() {
+    let mut p = instance();
+    let outputs = p.outputs();
+    let told: Vec<_> = outputs
+        .iter()
+        .map(|o| (o.name.as_str(), o.channel, o.stereo))
+        .collect();
+    assert_eq!(told, [("Aux", 0, true), ("Solo", 2, false)]);
+    let mut heard = [0.0f32; 64];
+    p.set_outputs_active(true);
+    let mut audio = p.activate(48_000, 256).expect("activated");
+    let (mut left, mut right) = (vec![0.5f32; 64], vec![-0.25f32; 64]);
+    audio.process(&mut left, &mut right, &[], &[], &mut |_, _| {});
+    assert!((left[10] - 0.5).abs() < 1e-5, "the main output as before");
+    for (channel, value) in [(0, -0.5), (1, 0.25), (2, -0.5)] {
+        assert!(audio.read_output(channel, &mut heard));
+        assert_eq!(heard, [value; 64], "channel {channel}");
+    }
+    assert!(!audio.read_output(3, &mut heard));
+}

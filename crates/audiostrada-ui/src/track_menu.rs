@@ -172,9 +172,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, id: TrackId) -> Vec<Request> {
     if ui.button(duplicate).clicked() {
         let mut copies = Vec::new();
         doc.history_mut().edit(tr("Duplicate track"), |p| {
-            for &t in &tracks {
-                copies.extend(edit::duplicate_track(p, t));
-            }
+            copies = edit::duplicate_tracks(p, &tracks);
         });
         doc.set_track_selection(copies);
         ui.close();

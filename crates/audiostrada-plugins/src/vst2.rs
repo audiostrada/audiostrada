@@ -68,6 +68,19 @@ mod abi {
         pub future: [u8; 56],
     }
 
+    /// What a plugin says of one of its outputs.
+    #[repr(C)]
+    pub struct PinProperties {
+        pub label: [u8; 64],
+        pub flags: i32,
+        pub arrangement: i32,
+        pub short_label: [u8; 8],
+        pub future: [u8; 48],
+    }
+
+    /// The first channel of a stereo pair.
+    pub const PIN_STEREO: i32 = 1 << 1;
+
     pub const FLAG_HAS_EDITOR: i32 = 1;
     pub const FLAG_CAN_REPLACING: i32 = 1 << 4;
     pub const FLAG_PROGRAM_CHUNKS: i32 = 1 << 5;
@@ -91,6 +104,7 @@ mod abi {
     pub const EFF_GET_CHUNK: i32 = 23;
     pub const EFF_SET_CHUNK: i32 = 24;
     pub const EFF_PROCESS_EVENTS: i32 = 25;
+    pub const EFF_GET_OUTPUT_PROPERTIES: i32 = 34;
     pub const EFF_GET_PLUG_CATEGORY: i32 = 35;
     pub const EFF_GET_EFFECT_NAME: i32 = 45;
     pub const EFF_GET_VENDOR_STRING: i32 = 47;
@@ -688,6 +702,27 @@ impl Vst2Instance {
         unsafe { dispatch(self.effect, opcode, index, value, ptr, opt) }
     }
 
+    /// The name of an output, and whether it is the left side of a pair, if the plugin says.
+    fn output_pin(&self, index: i32) -> Option<(String, bool)> {
+        let mut pin = abi::PinProperties {
+            label: [0; 64],
+            flags: 0,
+            arrangement: 0,
+            short_label: [0; 8],
+            future: [0; 48],
+        };
+        let known = self.dispatch(
+            abi::EFF_GET_OUTPUT_PROPERTIES,
+            index,
+            0,
+            &mut pin as *mut abi::PinProperties as *mut c_void,
+            0.0,
+        );
+        let end = pin.label.iter().position(|&b| b == 0).unwrap_or(64);
+        let name = String::from_utf8_lossy(&pin.label[..end]).trim().to_owned();
+        (known == 1).then_some((name, pin.flags & abi::PIN_STEREO != 0))
+    }
+
     /// Size of the plugin's editor, if it says.
     fn editor_size(&self) -> Option<(u32, u32)> {
         let mut rect: *mut abi::Rect = null_mut();
@@ -948,6 +983,24 @@ impl crate::PluginInstance for Vst2Instance {
         requests
     }
 
+    fn outputs(&mut self) -> Vec<crate::OutputDesc> {
+        // SAFETY: the plugin is alive.
+        let count = unsafe { (*self.effect).num_outputs }.clamp(0, 256);
+        let pins: Vec<Option<(String, bool)>> = (2..count).map(|i| self.output_pin(i)).collect();
+        let names: Vec<String> = pins
+            .iter()
+            .map(|p| {
+                p.as_ref()
+                    .map_or_else(String::new, |(name, _)| name.clone())
+            })
+            .collect();
+        // A plugin saying nothing of its outputs has pairs, as most do.
+        crate::outputs::of_channels(&names, |i| match &pins[i] {
+            Some((_, stereo)) => *stereo,
+            None => true,
+        })
+    }
+
     fn has_gui(&mut self) -> bool {
         self.flags() & abi::FLAG_HAS_EDITOR != 0
     }
@@ -1116,10 +1169,10 @@ impl PluginProcessor for Vst2Processor {
             }
         }
         crate::fill_inputs(&mut self.buffers_in, left, right, n);
-        if self.accumulating {
-            for buffer in &mut self.buffers_out {
-                buffer[..n].fill(0.0);
-            }
+        // An output left alone plays nothing, not the block before.
+        let kept = if self.accumulating { 0 } else { 2 };
+        for buffer in self.buffers_out.iter_mut().skip(kept) {
+            buffer[..n].fill(0.0);
         }
         // SAFETY: the pointers lead to buffers of at least `n` frames, alive for the call.
         unsafe {
@@ -1145,6 +1198,11 @@ impl PluginProcessor for Vst2Processor {
                 params_out(id, value);
             }
         }
+    }
+
+    fn read_output(&self, channel: usize, to: &mut [f32]) -> bool {
+        let buffer = self.buffers_out.get(channel + 2);
+        crate::outputs::copy(buffer, to)
     }
 
     fn reset(&mut self) {}

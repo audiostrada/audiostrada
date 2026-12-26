@@ -2134,3 +2134,23 @@ Suivre
 The view pages along with the playhead while playing
 La vue tourne la page avec la tête de lecture pendant la lecture
 
+Outputs
+Sorties
+
+Plugin outputs
+Sorties du plugin
+
+{name} (mono)
+{name} (mono)
+
+Tick an output to give it its own strip in the mixer, with its level, effects and sends. The main output stays on this track; the others are not heard until ticked
+Cochez une sortie pour lui donner sa propre tranche dans le mixer, avec son niveau, ses effets et ses sends. La sortie principale reste sur cette piste ; les autres ne s'entendent qu'une fois cochées
+
+An output of an instrument. Click to select, drag to reorder, right-click for options
+Une sortie d'un instrument. Cliquez pour la sélectionner, glissez pour la déplacer, clic droit pour les options
+
+Plays the output {name} of {track}. Click to select its track
+Joue la sortie {name} de {track}. Cliquez pour sélectionner sa piste
+
+the outputs of the instrument changed meanwhile: freeze it again
+les sorties de l'instrument ont changé entre-temps : gelez-le à nouveau

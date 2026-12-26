@@ -1,6 +1,7 @@
 //! The same gain as a VST2 plugin, for the VST2 host's tests: the library also exports
 //! `VSTPluginMain`. One parameter, 0 to 1 for -60 to +12 dB, saved in its chunk; it tells the
-//! host about a value it sets itself (as from its window) through `AUTOMATE`.
+//! host about a value it sets itself (as from its window) through `AUTOMATE`. Outputs 3 and 4
+//! (a pair) and 5 play its input inverted.
 //!
 //! The binary interface is written from what is publicly known of it, as in the host.
 
@@ -81,6 +82,7 @@ const EFF_GET_PARAM_DISPLAY: i32 = 7;
 const EFF_GET_PARAM_NAME: i32 = 8;
 const EFF_GET_CHUNK: i32 = 23;
 const EFF_SET_CHUNK: i32 = 24;
+const EFF_GET_OUTPUT_PROPERTIES: i32 = 34;
 const EFF_GET_PLUG_CATEGORY: i32 = 35;
 const EFF_GET_EFFECT_NAME: i32 = 45;
 const EFF_GET_VENDOR_STRING: i32 = 47;
@@ -138,6 +140,15 @@ unsafe extern "C" fn dispatcher(
             EFF_GET_PARAM_NAME if index == 0 => write(ptr, "Gain"),
             EFF_GET_PARAM_LABEL if index == 0 => write(ptr, "dB"),
             EFF_GET_PARAM_DISPLAY if index == 0 => write(ptr, &format!("{:.1}", plugin.db())),
+            EFF_GET_OUTPUT_PROPERTIES if (0..5).contains(&index) => {
+                write(
+                    ptr,
+                    ["Main L", "Main R", "Aux L", "Aux R", "Solo"][index as usize],
+                );
+                // Active, and the first of a pair.
+                *(ptr as *mut i32).add(16) = if index % 2 == 0 && index < 4 { 3 } else { 1 };
+                1
+            }
             EFF_GET_EFFECT_NAME => write(ptr, "Test Gain"),
             EFF_GET_VENDOR_STRING => write(ptr, "AudioStrada"),
             EFF_GET_VENDOR_VERSION => 1000,
@@ -190,6 +201,13 @@ unsafe extern "C" fn process_replacing(
                 *o = i * gain;
             }
         }
+        for ch in 2..5 {
+            let input = std::slice::from_raw_parts(*inputs.add(ch % 2), frames.max(0) as usize);
+            let output = std::slice::from_raw_parts_mut(*outputs.add(ch), frames.max(0) as usize);
+            for (o, i) in output.iter_mut().zip(input) {
+                *o = -i;
+            }
+        }
     }
 }
 
@@ -231,7 +249,7 @@ pub unsafe extern "C" fn VSTPluginMain(host: HostCallback) -> *mut c_void {
             num_programs: 2,
             num_params: 1,
             num_inputs: 2,
-            num_outputs: 2,
+            num_outputs: 5,
             // Replacing, state in chunks.
             flags: (1 << 4) | (1 << 5),
             reserved1: 0,
