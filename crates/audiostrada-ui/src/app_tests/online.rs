@@ -283,6 +283,8 @@ fn an_assistant_is_given_audiostrada_and_loses_it_from_its_window() {
     std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
     let served = || std::fs::read_to_string(&cursor).unwrap_or_default();
     h.act(Action::Assistants);
+    // It grows for some frames, more of them when the path of this executable is long.
+    h.wait("the window at its size", |h| h.find("Done").is_some());
     h.settle();
     let beside = |h: &Harness, text: &str| {
         let line = h.find("Cursor").expect("listed");
@@ -292,10 +294,7 @@ fn an_assistant_is_given_audiostrada_and_loses_it_from_its_window() {
     assert!(beside(&h, "● Not added").is_some());
     h.click_at(beside(&h, "Add").unwrap());
     h.settle();
-    assert!(
-        h.find("Added to Cursor: restart it to load AudioStrada.")
-            .is_some()
-    );
+    h.place("Added to Cursor: restart it to load AudioStrada.");
     assert!(served().contains("--connect"), "{}", served());
     // Files changed under the window are read again on demand.
     let other = served().replace("--connect", "--elsewhere");

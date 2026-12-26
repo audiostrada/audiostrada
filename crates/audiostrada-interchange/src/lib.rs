@@ -402,7 +402,7 @@ mod tests {
         );
         assert_eq!((keys.gain_db, keys.pan), (-3.0, -0.5));
         let effects: Vec<_> = keys.inserts.iter().map(|i| i.effect.as_str()).collect();
-        let vst3 = format!("vst3:{guid}");
+        let vst3 = format!("vst3:{}", audiostrada_core::vst3_id::from_canonical(guid));
         let ours = ["eq", "compressor", "gate", "limiter"];
         let theirs = [
             &vst3,

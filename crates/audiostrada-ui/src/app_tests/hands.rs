@@ -248,6 +248,12 @@ impl Harness {
     }
 
     pub fn settle(&mut self) {
+        // Files come in through threads, however fast the frames are.
+        if self.app.doc.borrow().importing() > 0 {
+            self.wait("the files imported", |h| {
+                h.app.doc.borrow().importing() == 0
+            });
+        }
         for _ in 0..4 {
             self.frame(Vec::new());
         }
