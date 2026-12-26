@@ -111,12 +111,17 @@ impl Graph {
             .unwrap_or("?")
     }
 
-    /// Non-monitor ports of `node` in one direction, ordered by channel.
+    /// Non-monitor ports of `node` in one direction, ordered by channel. A virtual source marks
+    /// what it captures as monitors: a source has no others.
     pub fn node_ports(&self, node: u32, output: bool) -> Vec<u32> {
+        let source = self
+            .nodes
+            .get(&node)
+            .is_some_and(|n| n.class.starts_with("Audio/Source"));
         let mut ports: Vec<(u32, u32)> = self
             .ports
             .iter()
-            .filter(|(_, p)| p.node == node && p.output == output && !p.monitor)
+            .filter(|(_, p)| p.node == node && p.output == output && (source || !p.monitor))
             .map(|(&id, p)| (p.index, id))
             .collect();
         ports.sort_unstable();
@@ -213,6 +218,19 @@ pub(super) mod tests {
         g.configured_source = Some("usb".into());
         assert_eq!(g.default_input(), Some(13));
         assert_eq!(g.default_output(), Some(10));
+    }
+
+    #[test]
+    fn a_virtual_source_captures_from_its_monitors() {
+        let mut g = graph();
+        if let Some(mic) = g.nodes.get_mut(&11) {
+            mic.class = "Audio/Source/Virtual".into();
+        }
+        if let Some(port) = g.ports.get_mut(&110) {
+            port.monitor = true;
+        }
+        assert_eq!(g.node_ports(11, true), [110]);
+        assert_eq!(g.default_input(), Some(11));
     }
 
     #[test]

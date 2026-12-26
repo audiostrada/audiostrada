@@ -1,9 +1,9 @@
-//! Broadcast ring for live MIDI input: one writer (the device thread), any number of readers
-//! (audio nodes, the recorder), each with its own read position. Wait-free; a reader that falls
-//! more than the ring behind skips ahead.
+//! Broadcast ring for live MIDI input: the devices' threads write in turn, any number of readers
+//! (audio nodes, the recorder) read, each with its own position. Reading is wait-free; a reader
+//! that falls more than the ring behind skips ahead.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const SIZE: usize = 1024;
 
@@ -26,6 +26,8 @@ fn unpack(value: u64) -> ([u8; 3], u64) {
 struct Ring {
     slots: Box<[AtomicU64]>,
     written: AtomicU64,
+    /// Held by the device writing: each has a thread of its own.
+    writing: Mutex<()>,
 }
 
 /// Writer side.
@@ -47,6 +49,7 @@ impl Default for LiveMidi {
             ring: Arc::new(Ring {
                 slots: (0..SIZE).map(|_| AtomicU64::new(0)).collect(),
                 written: AtomicU64::new(0),
+                writing: Mutex::new(()),
             }),
         }
     }
@@ -55,6 +58,7 @@ impl Default for LiveMidi {
 impl LiveMidi {
     /// Publishes a message that arrived at `position` (engine samples).
     pub fn push(&self, data: [u8; 3], position: u64) {
+        let _writing = (self.ring.writing.lock()).unwrap_or_else(PoisonError::into_inner);
         let n = self.ring.written.load(Ordering::Relaxed);
         self.ring.slots[(n % SIZE as u64) as usize].store(pack(data, position), Ordering::Relaxed);
         self.ring.written.store(n + 1, Ordering::Release);
@@ -116,5 +120,32 @@ mod tests {
         let mut count = 0;
         a.drain(|_, _| count += 1);
         assert_eq!(count, 1024, "a slow reader skips ahead");
+    }
+
+    #[test]
+    fn devices_playing_at_once_lose_nothing() {
+        for _ in 0..200 {
+            let live = LiveMidi::default();
+            let mut reader = live.reader();
+            let together = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                for channel in 0..4u8 {
+                    let (live, together) = (live.clone(), &together);
+                    s.spawn(move || {
+                        together.wait();
+                        for key in 0..250 {
+                            live.push([0x90 | channel, key, 1], 0);
+                        }
+                    });
+                }
+            });
+            let mut keys = [0u8; 4];
+            reader.drain(|d, _| {
+                let next = &mut keys[usize::from(d[0] & 15)];
+                assert_eq!(d[1], *next, "in the order played");
+                *next += 1;
+            });
+            assert_eq!(keys, [250; 4]);
+        }
     }
 }
