@@ -504,12 +504,16 @@ impl Import<'_> {
         let Some(time) = num(node, "time") else {
             return;
         };
-        let duration = num(node, "duration").unwrap_or(0.0);
         let mut start = self.clock.seconds(frame, time);
-        let mut end = self.clock.seconds(frame, time + duration);
         let play_start = num(node, "playStart").unwrap_or(0.0);
         let content_unit = unit_of(node, "contentTimeUnit").unwrap_or(frame.unit);
         let content = self.clock.frame_at(content_unit, start, play_start);
+        // Without a duration, the clip lasts as long as what it plays.
+        let mut end = match (num(node, "duration"), num(node, "playStop")) {
+            (Some(d), _) => self.clock.seconds(frame, time + d),
+            (None, Some(stop)) => self.clock.seconds(content, stop),
+            _ => return,
+        };
         if let Some((a, b)) = window {
             start = start.max(a);
             end = end.min(b);
@@ -1117,11 +1121,8 @@ pub fn export(
             let (start, length) = (secs(c.start), secs(c.length));
             let common = format!(
                 r#"time="{start}" duration="{length}" playStart="{}" fadeTimeUnit="seconds" fadeInTime="{}" fadeOutTime="{}" name="{}" enable="{}""#,
-                if c.is_midi() {
-                    0.0
-                } else {
-                    secs(c.offset) / c.stretch
-                },
+                // In the time of the warped audio, which the offset counts already.
+                if c.is_midi() { 0.0 } else { secs(c.offset) },
                 secs(c.fade_in),
                 secs(c.fade_out),
                 esc(&c.name),
@@ -1256,7 +1257,7 @@ pub fn export(
     }
     if tempo.tempos().len() > 1 {
         x.push_str(&format!(
-            r#"<TempoAutomation id="{}" unit="bpm"><Target/>"#,
+            r#"<TempoAutomation id="{}" timeUnit="beats" unit="bpm"><Target/>"#,
             id()
         ));
         for t in tempo.tempos() {
@@ -1266,6 +1267,21 @@ pub fn export(
             ));
         }
         x.push_str("</TempoAutomation>");
+    }
+    if tempo.signatures().len() > 1 {
+        x.push_str(&format!(
+            r#"<TimeSignatureAutomation id="{}" timeUnit="beats"><Target/>"#,
+            id()
+        ));
+        for s in tempo.signatures() {
+            x.push_str(&format!(
+                r#"<TimeSignaturePoint time="{}" numerator="{}" denominator="{}"/>"#,
+                tempo.bar_start(s.bar),
+                s.numerator,
+                s.denominator
+            ));
+        }
+        x.push_str("</TimeSignatureAutomation>");
     }
     x.push_str("</Arrangement><Scenes/></Project>");
 

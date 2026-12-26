@@ -220,4 +220,41 @@ mod tests {
         assert!(zip.get("missing").is_none());
         assert!(Archive::read(b"hello".to_vec()).is_err());
     }
+
+    #[test]
+    fn sizes_kept_apart_as_in_large_files_are_read_and_damage_is_refused() {
+        let mut w = Writer::new(Vec::new());
+        w.add("a", b"12345", false).unwrap();
+        let plain = w.finish().unwrap();
+        let at = plain
+            .windows(4)
+            .position(|w| w == [0x50, 0x4b, 1, 2])
+            .unwrap();
+        // The same file, its sizes and place moved to an extra field.
+        let mut large = plain[..at + 47].to_vec();
+        for field in [at + 20, at + 24, at + 42] {
+            large[field..field + 4].fill(0xFF);
+        }
+        let extra: Vec<u8> = [
+            &[9, 0, 2, 0, 7, 7, 1, 0, 24, 0][..],
+            &5u64.to_le_bytes(),
+            &5u64.to_le_bytes(),
+            &0u64.to_le_bytes(),
+        ]
+        .concat();
+        large[at + 30] = extra.len() as u8;
+        large.extend(&extra);
+        large.extend(&plain[at + 47..]);
+        assert_eq!(Archive::read(large).unwrap().get("a").unwrap(), b"12345");
+
+        let mut unknown = plain.clone();
+        unknown[at + 10] = 99;
+        assert!(Archive::read(unknown).unwrap().get("a").is_none());
+        let mut moved = plain.clone();
+        moved[at + 42] = 3;
+        assert!(Archive::read(moved).unwrap().get("a").is_none());
+        let mut broken = plain;
+        broken[at] = 0;
+        assert!(Archive::read(broken).is_err());
+    }
 }

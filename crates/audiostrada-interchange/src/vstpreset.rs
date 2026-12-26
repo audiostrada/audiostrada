@@ -82,5 +82,13 @@ mod tests {
         assert_eq!(&preset[8..40], class.to_ascii_uppercase().as_bytes());
         assert_eq!(from_preset(&preset).unwrap(), state);
         assert!(from_preset(b"nope").is_none());
+        // Damaged, cut short or not a VST3 state: nothing rather than a wrong sound.
+        assert!((0..preset.len()).all(|n| from_preset(&preset[..n]).is_none()));
+        let mut other = preset.clone();
+        let list = preset.len() - 48;
+        other[list] = b'X';
+        assert!(from_preset(&other).is_none());
+        assert!(to_preset("short", &state).is_none());
+        assert!(to_preset(class, b"SV3\0\xFF\0\0\0ab").is_none());
     }
 }
