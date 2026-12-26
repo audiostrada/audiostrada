@@ -697,10 +697,10 @@ impl AudioStradaApp {
         self.midi_engine = engine;
         let disabled = self.prefs.midi_disabled.clone();
         let names = audiostrada_midi::devices::input_names();
-        let surface = self.prefs.surface.input_among(&names).map(str::to_owned);
+        let surface = self.prefs.surface_inputs(&names);
         let (inputs, errors) = audiostrada_midi::devices::MidiInputs::open(
             kept,
-            move |name| surface.as_deref() != Some(name) && !disabled.iter().any(|d| d == name),
+            move |name| !surface.iter().any(|s| s == name) && !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
             self.prefs
@@ -720,8 +720,11 @@ impl AudioStradaApp {
     /// What the control surface and AudioStrada said to each other, for a bug report.
     fn surface_log(&self) -> String {
         let ports = &self.prefs.surface;
+        let extensions: String = (self.prefs.surface_extensions.iter())
+            .map(|e| format!("extension: {}, {}\n", e.input, e.output))
+            .collect();
         format!(
-            "AudioStrada {} on {}, Mackie Control\ninput: {}\noutput: {}\n{}",
+            "AudioStrada {} on {}, Mackie Control\ninput: {}\noutput: {}\n{extensions}{}",
             whats_new::CURRENT,
             std::env::consts::OS,
             ports.input,
@@ -736,18 +739,17 @@ impl AudioStradaApp {
             self.surface.let_go(&mut self.doc.borrow_mut());
             self.surface.close();
             let (_, inputs, outputs) = &self.midi_ports;
-            let error = self.prefs.surface.among(inputs, outputs).and_then(|ports| {
-                let ctx = ctx.clone();
-                // From the port's thread, the viewport is not the one of any window.
-                let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
-                let opened = self.surface.open(ports, wake);
-                opened.err()
-            });
+            let units = self.prefs.surface_units(inputs, outputs);
+            let ctx = ctx.clone();
+            // From the port's thread, the viewport is not the one of any window.
+            let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
+            let error = self.surface.open(&units, wake).err();
             if let Some(e) = &error {
                 tracing::warn!("control surface: {e}");
             }
             self.preferences.set_surface(self.surface.is_open(), error);
         }
+        self.surface.keys.clone_from(&self.prefs.surface_keys);
         let actions = self.surface.poll(&mut self.doc.borrow_mut());
         for action in actions {
             self.run(ctx, action);
@@ -821,9 +823,8 @@ impl AudioStradaApp {
         }
         let inputs_changed = inputs != *old_inputs;
         let outputs_changed = outputs != *old_outputs;
-        let ports = &self.prefs.surface;
-        self.surface_changed |=
-            ports.among(&inputs, &outputs) != ports.among(old_inputs, old_outputs);
+        self.surface_changed |= self.prefs.surface_units(&inputs, &outputs)
+            != self.prefs.surface_units(old_inputs, old_outputs);
         self.midi_ports = (Instant::now(), inputs, outputs);
         if !messages.is_empty() {
             let mut doc = self.doc.borrow_mut();

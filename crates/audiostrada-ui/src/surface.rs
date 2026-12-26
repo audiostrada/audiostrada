@@ -1,15 +1,17 @@
-//! A control surface on the mixer and the transport: eight strips over the tracks shown, a bank
-//! at a time, and the master's fader.
+//! A control surface on the mixer and the transport: strips over the tracks shown, a bank at a
+//! time, and the master's fader. Its encoders set the pans, the sends or an effect.
+
+mod aim;
 
 use std::time::{Duration, Instant};
 
-use audiostrada_core::automation::AutomationTarget;
+use audiostrada_core::automation::{AutomationMode, AutomationTarget};
 use audiostrada_core::groups;
 use audiostrada_core::routing::{self, Channel};
-use audiostrada_core::{Track, TrackId, TrackKind};
+use audiostrada_core::{Insert, InsertId, TrackId, TrackKind};
 use audiostrada_midi::devices::ControlPort;
 use audiostrada_midi::mackie::{
-    self, DIGITS, FADER_MAX, FADERS, Input, MASTER, METER_MAX, STRIPS, button,
+    self, DIGITS, FADER_MAX, FADERS, Input, LINES, MASTER, METER_MAX, STRIPS, button,
 };
 
 use crate::actions::Action;
@@ -17,13 +19,15 @@ use crate::document::{Document, SelectMode};
 use crate::i18n::tr;
 use crate::mixer;
 use crate::trf;
-use crate::widgets::{METER_FLOOR, fader_db, fader_position};
+use crate::widgets::METER_FLOOR;
+
+use aim::{Aim, Lights, Param};
 
 /// How long after its last move an encoder, or a fader that does not feel touches, is let go.
 const LET_GO: Duration = Duration::from_millis(500);
-/// Rewind and forward held: the wait before they repeat, then between two bars.
-const SEEK_WAIT: Duration = Duration::from_millis(400);
-const SEEK_REPEAT: Duration = Duration::from_millis(150);
+/// A button held (rewind, forward, the arrows): the wait before it repeats, then between two.
+const REPEAT_WAIT: Duration = Duration::from_millis(400);
+const REPEAT: Duration = Duration::from_millis(150);
 /// Meters are sent this often at most, and again after a while: some units let them fall alone.
 const METER_EVERY: Duration = Duration::from_millis(40);
 const METER_AGAIN: Duration = Duration::from_millis(250);
@@ -45,42 +49,116 @@ const METER_STEPS: [f32; METER_MAX as usize] = [
 /// A unit silent for this long is asked whether it is there, then given this long to answer.
 const ASK_EVERY: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(2);
-/// Steps of the jog wheel in a beat, with Shift.
+/// Steps of the jog wheel in a beat, with Shift or Scrub.
 const JOG_FINE: u32 = 4;
+/// What is heard after a step of the wheel in Scrub.
+const SCRUB: Duration = Duration::from_millis(150);
+/// How long the display says something.
+const SAID: Duration = Duration::from_millis(1500);
 /// Smallest move worth sending to a motor.
 const FADER_STEP: u16 = 8;
-const PAN_STEP: f32 = 0.02;
-/// All the surface's moves held together make one undo step.
-const GESTURE: &str = "surface";
 
+/// A fader or an encoder, its strip counted from the left of the first unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
     Fader(usize),
     Encoder(usize),
+    Master,
 }
 
-/// A control in hand, on the channel it was taken on even if the bank changes meanwhile.
+/// A control in hand, on what it was taken on even if the bank changes meanwhile.
 #[derive(Debug)]
 struct Hold {
     control: Control,
-    channel: Channel,
+    aim: Aim,
     /// When it is let go; `None` until the surface says so.
     until: Option<Instant>,
 }
 
-/// What the surface shows, to send only what changes.
+/// What the encoders set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Assign {
+    #[default]
+    Pan,
+    /// Each track's send to one of the buses.
+    Sends,
+    /// The effects of the selected track, then the parameters of the one opened.
+    Plugins,
+    Eq,
+    Instrument,
+}
+
+const ASSIGNS: [(u8, Assign); 5] = [
+    (button::PAN, Assign::Pan),
+    (button::SENDS, Assign::Sends),
+    (button::PLUGINS, Assign::Plugins),
+    (button::EQ, Assign::Eq),
+    (button::INSTRUMENT, Assign::Instrument),
+];
+
+/// The tracks shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    All,
+    Audio,
+    Instruments,
+    /// Buses that sends feed.
+    Aux,
+    Buses,
+    Armed,
+    Vcas,
+}
+
+/// The first of a view's buttons is the one named so; others light up with it.
+const VIEWS: [(u8, View); 8] = [
+    (button::VIEW_ALL, View::All),
+    (button::VIEW_AUDIO, View::Audio),
+    (button::VIEW_MIDI, View::Instruments),
+    (button::VIEW_INSTRUMENTS, View::Instruments),
+    (button::VIEW_AUX, View::Aux),
+    (button::VIEW_BUSES, View::Buses),
+    (button::VIEW_INPUTS, View::Armed),
+    (button::VIEW_USER, View::Vcas),
+];
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            View::All => tr("All tracks"),
+            View::Audio => tr("Audio tracks"),
+            View::Instruments => tr("Instrument tracks"),
+            View::Aux => tr("Buses fed by sends"),
+            View::Buses => tr("Buses"),
+            View::Armed => tr("Armed tracks"),
+            View::Vcas => tr("VCAs"),
+        }
+    }
+}
+
+const MODES: [(u8, AutomationMode); 5] = [
+    (button::READ, AutomationMode::Read),
+    (button::WRITE, AutomationMode::Write),
+    (button::TRIM, AutomationMode::Trim),
+    (button::TOUCH_MODE, AutomationMode::Touch),
+    (button::LATCH, AutomationMode::Latch),
+];
+
+/// What a unit shows, to send only what changes.
 #[derive(Debug)]
 struct Shown {
     faders: [Option<u16>; FADERS],
     lights: [Option<bool>; 128],
     rings: [Option<Vec<u8>>; STRIPS],
-    lines: [Option<[String; STRIPS]>; mackie::LINES],
+    lines: [Option<Vec<u8>>; LINES],
+    colors: Option<Vec<u8>>,
     /// The meters are asked for, then their steps and overload lights.
     metering: bool,
     meters: [Option<(u8, Instant)>; STRIPS],
     overloads: [bool; STRIPS],
     meters_sent: Option<Instant>,
     digits: [Option<u8>; DIGITS],
+    assignment: Option<[u8; 2]>,
 }
 
 impl Default for Shown {
@@ -90,166 +168,282 @@ impl Default for Shown {
             lights: [None; 128],
             rings: Default::default(),
             lines: Default::default(),
+            colors: None,
             metering: false,
             meters: [None; STRIPS],
             overloads: [false; STRIPS],
             meters_sent: None,
             digits: [None; DIGITS],
+            assignment: None,
         }
     }
 }
 
+/// One of the units side by side, with its own ports.
 #[derive(Debug)]
-pub struct Surface {
+struct Unit {
+    /// It has the master's fader, the transport and the other buttons.
+    main: bool,
     port: Option<ControlPort>,
-    /// Kept once the port is closed.
-    last_log: String,
     out: Vec<Vec<u8>>,
     device: u8,
-    /// First track of the bank, among those the mixer shows.
+    /// Its displays take a color.
+    colored: bool,
+    /// When it was last heard, once it has answered a query.
+    heard: Option<Instant>,
+    /// Asked whether it is still there, since when.
+    asked: Option<Instant>,
+    shown: Shown,
+}
+
+impl Unit {
+    fn new(main: bool) -> Self {
+        Self {
+            main,
+            port: None,
+            out: Vec::new(),
+            device: if main {
+                mackie::DEFAULT_DEVICE
+            } else {
+                mackie::EXTENDER
+            },
+            colored: false,
+            heard: None,
+            asked: None,
+            shown: Shown::default(),
+        }
+    }
+
+    fn light(&mut self, button: u8, on: bool) {
+        let shown = &mut self.shown.lights[usize::from(button)];
+        if *shown != Some(on) {
+            *shown = Some(on);
+            self.out.push(mackie::light(button, on));
+        }
+    }
+
+    fn ring(&mut self, strip: usize, lights: Option<Lights>) {
+        let ring = match lights {
+            Some(Lights::Left(share)) => mackie::ring_up_to(strip, share),
+            Some(Lights::Center(place)) => mackie::ring(strip, Some(place)),
+            None => mackie::ring(strip, None),
+        };
+        if self.shown.rings[strip].as_ref() != Some(&ring) {
+            self.out.push(ring.clone());
+            self.shown.rings[strip] = Some(ring);
+        }
+    }
+
+    fn line(&mut self, line: usize, message: Vec<u8>) {
+        if self.shown.lines[line].as_ref() != Some(&message) {
+            self.out.push(message.clone());
+            self.shown.lines[line] = Some(message);
+        }
+    }
+
+    /// Moves a fader to a share of its travel.
+    fn motor(&mut self, fader: usize, share: f32) {
+        let position = to_position(share);
+        let shown = &mut self.shown.faders[fader];
+        if shown.is_none_or(|p| p.abs_diff(position) >= FADER_STEP) {
+            *shown = Some(position);
+            self.out.push(mackie::fader(fader, position));
+        }
+    }
+
+    /// Asks a unit silent for a while whether it is there: plugged in again quickly under the
+    /// same name, nothing else tells that its ports are dead. Only one that answers queries.
+    fn ask(&mut self, now: Instant) {
+        // Heard meanwhile, it is there even without an answer.
+        if self
+            .asked
+            .is_some_and(|a| now >= a + ANSWER && self.heard.is_some_and(|h| h >= a))
+        {
+            self.asked = None;
+        }
+        if self.asked.is_none() && self.heard.is_some_and(|h| now >= h + ASK_EVERY) {
+            self.asked = Some(now);
+            self.out.push(mackie::query(self.device));
+        }
+    }
+
+    fn lost_at(&self, now: Instant) -> bool {
+        (self.asked.zip(self.heard)).is_some_and(|(a, h)| h < a && now >= a + ANSWER)
+    }
+
+    /// Leaves it dark; returns what was said both ways.
+    fn close(self) -> Option<String> {
+        let port = self.port?;
+        for (i, _) in self
+            .shown
+            .lights
+            .iter()
+            .enumerate()
+            .filter(|l| l.1 == &Some(true))
+        {
+            port.send(mackie::light(i as u8, false));
+        }
+        for strip in 0..STRIPS {
+            port.send(mackie::ring(strip, None));
+            port.send(mackie::meter(strip, 0));
+            port.send(mackie::overload(strip, false));
+        }
+        for line in 0..LINES {
+            port.send(mackie::message_line(self.device, line, ""));
+        }
+        if self.main {
+            for place in 0..DIGITS {
+                port.send(mackie::digit(place, b' '));
+            }
+            for message in mackie::assignment(*b"  ") {
+                port.send(message);
+            }
+        }
+        Some(port.log())
+    }
+}
+
+/// A unit to open: the names of its two ports, and whether it is the main one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitPorts<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub main: bool,
+}
+
+#[derive(Debug)]
+pub struct Surface {
+    /// From left to right.
+    units: Vec<Unit>,
+    /// The commands of the function buttons, from 0.
+    pub keys: Vec<(u8, Action)>,
+    /// Kept once the ports are closed.
+    last_log: String,
+    /// First track of the bank, among those shown.
     first: usize,
+    view: View,
     holds: Vec<Hold>,
+    assign: Assign,
+    flipped: bool,
+    /// The bus whose sends are set.
+    send: Option<TrackId>,
+    /// The effect opened among those of the selected track.
+    insert: Option<InsertId>,
+    page: usize,
+    /// The parameters of the effect set now, and whose they are.
+    params: Vec<Param>,
+    params_of: Option<(Channel, InsertId)>,
     shift: bool,
+    /// The arrows zoom.
+    zoom: bool,
+    /// The wheel lets the song be heard.
+    scrub: bool,
+    /// Heard now, until when, and where the wheel left the song.
+    scrubbing: Option<(Instant, u64)>,
     /// The position is shown in time instead of beats.
     in_time: bool,
-    /// Rewind (-1) or forward (1) held, and when it moves next.
-    seek: Option<(i32, Instant)>,
+    /// A button held that repeats, and when next.
+    repeat: Option<(u8, Instant)>,
     /// Steps of the jog wheel not followed yet.
     jog: i32,
     /// Where the transport was sent, and where it was then: it goes there at the next block.
     sent: Option<(u64, u64)>,
-    /// When the unit was last heard, once it has answered a query.
-    heard: Option<Instant>,
-    /// Asked whether it is still there, since when.
-    asked: Option<Instant>,
+    /// Said on the main display for a moment.
+    said: Option<(String, Instant)>,
     /// Playback was on at the last frame.
     playing: bool,
-    shown: Shown,
 }
 
 impl Default for Surface {
     fn default() -> Self {
         Self {
-            port: None,
+            units: vec![Unit::new(true)],
+            keys: Vec::new(),
             last_log: String::new(),
-            out: Vec::new(),
-            device: mackie::DEFAULT_DEVICE,
             first: 0,
+            view: View::All,
             holds: Vec::new(),
+            assign: Assign::Pan,
+            flipped: false,
+            send: None,
+            insert: None,
+            page: 0,
+            params: Vec::new(),
+            params_of: None,
             shift: false,
+            zoom: false,
+            scrub: false,
+            scrubbing: None,
             in_time: false,
-            seek: None,
+            repeat: None,
             jog: 0,
             sent: None,
-            heard: None,
-            asked: None,
+            said: None,
             playing: false,
-            shown: Shown::default(),
         }
     }
 }
 
-/// The tracks in the mixer's order.
-fn tracks(doc: &Document) -> Vec<TrackId> {
-    let project = doc.project();
-    routing::visible_tracks(project)
-        .into_iter()
-        .map(|(i, _)| project.tracks[i].id)
-        .collect()
-}
-
-/// A channel's level as the mixer shows it, and what its VCA adds to its own.
-fn level(doc: &Document, channel: Channel) -> Option<(f32, f32)> {
-    let project = doc.project();
-    let (own, offset) = match channel {
-        Channel::Master => (project.master.gain_db, 0.0),
-        Channel::Track(id) => {
-            let track = project.track(id)?;
-            (track.gain_db, mixer::vca_offset(doc, track))
-        }
-        Channel::Clip(_) => return None,
+/// The buses that sends feed, in the mixer's order.
+fn send_buses(doc: &Document) -> Vec<TrackId> {
+    let tracks = &doc.project().tracks;
+    let fed = |id| {
+        tracks
+            .iter()
+            .any(|t| t.sends.iter().any(|s| s.target == id))
     };
-    let own = doc
-        .automation_value(channel, &AutomationTarget::Gain)
-        .unwrap_or(own);
-    Some((own + offset, offset))
+    tracks.iter().map(|t| t.id).filter(|&id| fed(id)).collect()
 }
 
-fn pan(doc: &Document, track: &Track) -> Option<f32> {
-    track.kind.carries_audio().then(|| {
-        doc.automation_value(Channel::Track(track.id), &AutomationTarget::Pan)
-            .unwrap_or(track.pan)
-    })
-}
-
-/// Short enough for a strip's six characters, and in ASCII.
-fn level_label(db: f32) -> String {
-    if fader_position(db) <= 0.0 {
-        "-inf".to_owned()
-    } else {
-        format!("{db:+.1}")
+/// The channel whose effects and automation mode are set: the one selected last.
+fn focus(doc: &Document) -> Option<Channel> {
+    if doc.is_master_selected() {
+        return Some(Channel::Master);
     }
+    let id = doc.focused_track()?;
+    doc.project().track(id).map(|_| Channel::Track(id))
 }
 
-fn pan_label(pan: f32) -> String {
-    match (pan * 100.0).round() as i32 {
-        0 => "C".to_owned(),
-        p if p < 0 => format!("L{}", -p),
-        p => format!("R{p}"),
-    }
-}
-
-fn to_position(db: f32) -> u16 {
-    (fader_position(db) * f32::from(FADER_MAX)).round() as u16
-}
-
-fn set_level(doc: &mut Document, channel: Channel, db: f32) {
-    let Some((_, offset)) = level(doc, channel) else {
-        return;
-    };
-    let db = db - offset;
-    if doc.automation_gesture(channel, &AutomationTarget::Gain, Some(db)) {
-        return;
-    }
+fn channel_name(doc: &Document, channel: Channel) -> String {
     match channel {
-        Channel::Track(id) => {
-            let name = doc.project().track(id).map_or("", |t| &t.name);
-            let label = trf!("Gain {name}", name = name);
-            let key = doc.gesture_key(GESTURE);
-            doc.history_mut().edit_merged(&label, key, |p| {
-                groups::set_gain_with(p, id, db, &[]);
-            });
-        }
-        _ => {
-            let key = doc.gesture_key(GESTURE);
-            doc.history_mut()
-                .edit_merged(tr("Master gain"), key, |p| p.master.gain_db = db);
-        }
+        Channel::Track(id) => doc.project().track(id).map_or("", |t| &t.name).to_owned(),
+        _ => tr("Master").to_owned(),
     }
 }
 
-fn set_pan(doc: &mut Document, id: TrackId, pan: f32) {
-    if doc.automation_gesture(Channel::Track(id), &AutomationTarget::Pan, Some(pan)) {
-        return;
+/// The effects of a channel, those of its parallel chains after each chain.
+fn inserts(doc: &Document, channel: Channel) -> Vec<&Insert> {
+    routing::flatten(routing::inserts(doc.project(), channel))
+}
+
+fn is_eq(doc: &Document, insert: &Insert) -> bool {
+    match audiostrada_dsp::info(&insert.effect) {
+        Some(info) => info.id == "eq",
+        None => doc
+            .player()
+            .plugins()
+            .find(&insert.effect)
+            .is_some_and(|p| {
+                p.tags.iter().any(|t| {
+                    let t = t.to_ascii_lowercase();
+                    t.split(['|', '-', ' '])
+                        .any(|w| matches!(w, "eq" | "equalizer"))
+                })
+            }),
     }
-    let name = doc.project().track(id).map_or("", |t| &t.name);
-    let label = trf!("Pan {name}", name = name);
-    let key = doc.gesture_key(GESTURE);
-    doc.history_mut()
-        .edit_merged(&label, key, |p| groups::set_pan(p, id, pan));
+}
+
+fn to_position(share: f32) -> u16 {
+    (share.clamp(0.0, 1.0) * f32::from(FADER_MAX)).round() as u16
 }
 
 /// The start of the bar after `position`, or of this one, then of the one before.
-fn sought(doc: &Document, position: u64, direction: i32) -> u64 {
+fn sought(doc: &Document, playing: bool, position: u64, direction: i32) -> u64 {
     let project = doc.project();
     let (tempo, rate) = (&project.tempo, project.sample_rate);
     let beat = tempo.sample_to_beat(position, rate);
     // Playing, the start of the bar has already gone by when the button comes again.
-    let margin = if doc.player().engine().playing() {
-        1.0
-    } else {
-        0.01
-    };
+    let margin = if playing { 1.0 } else { 0.01 };
     let at = tempo.beat_to_bbt(if direction > 0 {
         beat + 0.001
     } else {
@@ -316,9 +510,9 @@ fn meter_step(db: f32) -> u8 {
 
 /// The position on ten digits: bars (3), beats (2), two blanks and ticks (3); or hours (3),
 /// minutes (2), seconds (2) and milliseconds (3).
-fn position_digits(doc: &Document, in_time: bool) -> String {
+fn position_digits(doc: &Document, position: u64, in_time: bool) -> String {
     let project = doc.project();
-    let (position, rate) = (doc.player().position(), project.sample_rate.max(1));
+    let rate = project.sample_rate.max(1);
     if in_time {
         let ms = position * 1000 / u64::from(rate);
         let seconds = ms / 1000;
@@ -337,88 +531,98 @@ fn position_digits(doc: &Document, in_time: bool) -> String {
 }
 
 impl Surface {
-    /// Opens the surface on these two ports, closing the one before.
+    /// Opens the units, from left to right, closing those before. What could not be opened is
+    /// told; the others work.
     pub fn open(
         &mut self,
-        (input, output): (&str, &str),
-        wake: impl Fn() + Send + 'static,
+        ports: &[UnitPorts<'_>],
+        wake: impl Fn() + Clone + Send + 'static,
     ) -> Result<(), String> {
         self.close();
-        self.port = Some(ControlPort::open(input, output, wake)?);
-        (self.heard, self.asked) = (None, None);
-        self.out.push(mackie::query(self.device));
-        Ok(())
+        let mut result = Ok(());
+        let mut units = Vec::new();
+        for p in ports {
+            let mut unit = Unit::new(p.main);
+            match ControlPort::open(p.input, p.output, wake.clone()) {
+                Ok(port) => unit.port = Some(port),
+                Err(e) => {
+                    result = result.and(Err(e));
+                    continue;
+                }
+            }
+            // The compact ones of the family have no such display.
+            let name = p.output.to_ascii_lowercase();
+            unit.colored =
+                name.contains("x-touch") && !name.contains("compact") && !name.contains("mini");
+            unit.out.push(mackie::query(unit.device));
+            units.push(unit);
+        }
+        if units.iter().any(|u| u.main) {
+            self.units = units;
+        }
+        result
     }
 
-    /// Leaves the surface dark and frees its ports.
+    /// Leaves the surface dark and frees its ports. What it was set to show stays.
     pub fn close(&mut self) {
-        if let Some(port) = self.port.take() {
-            for (i, _) in self
-                .shown
-                .lights
-                .iter()
-                .enumerate()
-                .filter(|l| l.1 == &Some(true))
-            {
-                port.send(mackie::light(i as u8, false));
-            }
-            for strip in 0..STRIPS {
-                port.send(mackie::ring(strip, None));
-                port.send(mackie::meter(strip, 0));
-                port.send(mackie::overload(strip, false));
-            }
-            for line in 0..mackie::LINES {
-                port.send(mackie::display(self.device, line, &Default::default()));
-            }
-            for place in 0..DIGITS {
-                port.send(mackie::digit(place, b' '));
-            }
-            self.last_log = port.log();
+        let units = std::mem::replace(&mut self.units, vec![Unit::new(true)]);
+        let logs: Vec<String> = units.into_iter().filter_map(Unit::close).collect();
+        if !logs.is_empty() {
+            self.last_log = logs.join("\n");
         }
-        self.out.clear();
-        self.shown = Shown::default();
         self.shift = false;
-        self.seek = None;
+        self.repeat = None;
         (self.jog, self.sent) = (0, None);
-        (self.heard, self.asked) = (None, None);
-        self.device = mackie::DEFAULT_DEVICE;
+        self.said = None;
     }
 
     pub fn is_open(&self) -> bool {
-        self.port.is_some()
+        self.units.iter().any(|u| u.main && u.port.is_some())
     }
 
-    /// What was said both ways, of the surface open or of the last one.
+    /// What was said both ways, of the units open or of the last ones.
     pub fn log(&self) -> String {
-        self.port
-            .as_ref()
-            .map_or_else(|| self.last_log.clone(), ControlPort::log)
+        if !self.is_open() {
+            return self.last_log.clone();
+        }
+        let ports = self.units.iter().filter_map(|u| u.port.as_ref());
+        ports.map(ControlPort::log).collect::<Vec<_>>().join("\n")
     }
 
     /// Reads the surface, then shows the project on it. The commands it asks for are returned.
     pub fn poll(&mut self, doc: &mut Document) -> Vec<Action> {
         let mut actions = Vec::new();
-        if self.port.is_none() {
+        if !self.is_open() {
             self.let_go(doc);
             return actions;
         }
         let now = Instant::now();
-        while let Some(message) = self.port.as_ref().and_then(ControlPort::receive) {
-            if self.heard.is_some() {
-                self.heard = Some(now);
-            }
-            if let Some(input) = mackie::decode(&message) {
-                actions.extend(self.handle(doc, input, now));
+        for unit in 0..self.units.len() {
+            while let Some(message) = self.units[unit]
+                .port
+                .as_ref()
+                .and_then(ControlPort::receive)
+            {
+                if self.units[unit].heard.is_some() {
+                    self.units[unit].heard = Some(now);
+                }
+                if let Some(input) = mackie::decode(&message) {
+                    actions.extend(self.handle(doc, unit, input, now));
+                }
             }
         }
-        self.advance(doc, now);
-        self.ask(now);
+        actions.extend(self.advance(doc, now));
+        for unit in &mut self.units {
+            unit.ask(now);
+        }
         self.show(doc);
         doc.update_levels();
         self.show_meters(doc, now);
-        if let Some(port) = &self.port {
-            for message in self.out.drain(..) {
-                port.send(message);
+        for unit in &mut self.units {
+            if let Some(port) = &unit.port {
+                for message in unit.out.drain(..) {
+                    port.send(message);
+                }
             }
         }
         actions
@@ -427,40 +631,69 @@ impl Surface {
     /// When the surface needs another frame without a message from it.
     pub fn next(&self) -> Option<Instant> {
         let holds = self.holds.iter().filter_map(|h| h.until);
-        let ask = match (self.asked, self.heard) {
+        let asks = self.units.iter().filter_map(|u| match (u.asked, u.heard) {
             (Some(asked), _) => Some(asked + ANSWER),
             (None, heard) => heard.map(|h| h + ASK_EVERY),
-        };
-        holds.chain(self.seek.map(|s| s.1)).chain(ask).min()
+        });
+        holds
+            .chain(asks)
+            .chain(self.repeat.map(|s| s.1))
+            .chain(self.scrubbing.map(|s| s.0))
+            .chain(self.said.as_ref().map(|s| s.1))
+            .min()
     }
 
-    /// Asks a unit silent for a while whether it is there: plugged in again quickly under the
-    /// same name, nothing else tells that its ports are dead. Only one that answers queries.
-    fn ask(&mut self, now: Instant) {
-        // Heard meanwhile, it is there even without an answer.
-        if self
-            .asked
-            .is_some_and(|a| now >= a + ANSWER && self.heard.is_some_and(|h| h >= a))
-        {
-            self.asked = None;
-        }
-        if self.asked.is_none() && self.heard.is_some_and(|h| now >= h + ASK_EVERY) {
-            self.asked = Some(now);
-            self.out.push(mackie::query(self.device));
-        }
-    }
-
-    /// The unit stopped answering: its ports are to be opened again.
+    /// A unit stopped answering: the ports are to be opened again.
     pub fn lost(&self) -> bool {
-        self.lost_at(Instant::now())
+        let now = Instant::now();
+        self.units.iter().any(|u| u.lost_at(now))
     }
 
-    fn lost_at(&self, now: Instant) -> bool {
-        (self.asked.zip(self.heard)).is_some_and(|(a, h)| h < a && now >= a + ANSWER)
+    /// Strips of all the units.
+    fn strips(&self) -> usize {
+        self.units.len() * STRIPS
     }
+
+    fn main(&mut self) -> Option<&mut Unit> {
+        self.units.iter_mut().find(|u| u.main)
+    }
+
+    fn say(&mut self, text: String, now: Instant) {
+        self.said = Some((text, now + SAID));
+    }
+
+    /// The tracks shown, in the mixer's order.
+    fn tracks(&self, doc: &Document) -> Vec<TrackId> {
+        let project = doc.project();
+        let fed = send_buses(doc);
+        routing::visible_tracks(project)
+            .into_iter()
+            .map(|(i, _)| &project.tracks[i])
+            .filter(|t| match self.view {
+                View::All => true,
+                View::Audio => t.kind == TrackKind::Audio && !doc.is_instrument_track(t.id),
+                View::Instruments => doc.is_instrument_track(t.id),
+                View::Aux => fed.contains(&t.id),
+                View::Buses => t.kind == TrackKind::Bus,
+                View::Armed => t.armed,
+                View::Vcas => t.kind == TrackKind::Vca,
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Playback, not what the wheel lets be heard.
+    fn is_playing(&self, doc: &Document) -> bool {
+        doc.player().engine().playing() && self.scrubbing.is_none()
+    }
+
+    // ------------------------------------------------------------------ The transport
 
     /// Where the transport is, or was sent and is about to be.
     fn position(&self, doc: &Document) -> u64 {
+        if let Some((_, at)) = self.scrubbing {
+            return at;
+        }
         let now = doc.player().position();
         match self.sent {
             Some((from, to)) if from == now => to,
@@ -476,29 +709,160 @@ impl Surface {
 
     fn seek(&mut self, doc: &mut Document, direction: i32) {
         if doc.recording().is_none() {
-            let to = sought(doc, self.position(doc), direction);
+            let to = sought(doc, self.is_playing(doc), self.position(doc), direction);
             self.locate(doc, to);
         }
     }
 
     /// Follows the wheel, the steps received together at once.
-    fn turn(&mut self, doc: &mut Document) {
+    fn turn(&mut self, doc: &mut Document, now: Instant) {
         let steps = std::mem::take(&mut self.jog);
-        if steps != 0 && doc.recording().is_none() {
-            let to = jogged(doc, self.position(doc), steps, self.shift);
-            self.locate(doc, to);
+        if steps == 0 || doc.recording().is_some() {
+            return;
+        }
+        let to = jogged(doc, self.position(doc), steps, self.shift || self.scrub);
+        self.locate(doc, to);
+        // Write mode would write what is only listened to.
+        let project = doc.project();
+        let modes = project.tracks.iter().map(|t| t.automation_mode);
+        let writing = modes
+            .chain([project.master.automation_mode])
+            .any(|m| m == AutomationMode::Write);
+        if self.scrub && !writing && !self.is_playing(doc) {
+            if self.scrubbing.is_none() {
+                doc.player_mut().engine_mut().audition();
+            }
+            self.scrubbing = Some((now + SCRUB, to));
         }
     }
 
-    /// Another bank: an encoder, never felt let go, is on its new track at once.
-    fn bank(&mut self, doc: &mut Document, first: usize) {
-        self.release(doc, |h| matches!(h.control, Control::Encoder(_)));
-        self.first = first;
+    /// Silence again, the song where the wheel left it.
+    fn end_scrub(&mut self, doc: &mut Document) {
+        if let Some((_, at)) = self.scrubbing.take() {
+            doc.player_mut().engine_mut().stop();
+            self.locate(doc, at);
+        }
     }
+
+    // ------------------------------------------------------- What the controls are on
+
+    /// The effect whose parameters the encoders set.
+    fn opened(&self, doc: &Document) -> Option<(Channel, InsertId)> {
+        let channel = focus(doc)?;
+        let inserts = inserts(doc, channel);
+        let found = match self.assign {
+            Assign::Pan | Assign::Sends => None,
+            Assign::Plugins => inserts.iter().find(|i| Some(i.id) == self.insert),
+            Assign::Eq => inserts.iter().find(|i| is_eq(doc, i)),
+            Assign::Instrument => inserts.first().filter(|_| {
+                let Channel::Track(id) = channel else {
+                    return false;
+                };
+                doc.is_instrument_track(id)
+            }),
+        };
+        found.map(|i| (channel, i.id))
+    }
+
+    /// Reads again what the encoders set: the selection, the effects or the sends may have
+    /// changed.
+    fn follow(&mut self, doc: &mut Document) {
+        if self.assign == Assign::Sends {
+            let buses = send_buses(doc);
+            if !self.send.is_some_and(|b| buses.contains(&b)) {
+                self.send = buses.first().copied();
+            }
+        }
+        let opened = self.opened(doc);
+        let builtin = opened.is_some_and(|(channel, id)| {
+            routing::find_insert(doc.project(), channel, id)
+                .is_some_and(|i| audiostrada_dsp::info(&i.effect).is_some())
+        });
+        if opened != self.params_of {
+            self.params_of = opened;
+            self.page = 0;
+            self.params.clear();
+        }
+        // A plugin tells its own once it is loaded; an equalizer's come with its bands.
+        if let Some((channel, id)) = opened
+            && (builtin || self.params.is_empty())
+        {
+            self.params = aim::params(doc, channel, id);
+        }
+        self.page = self.page.min(self.pages(doc).saturating_sub(1));
+    }
+
+    /// The effects of the selected track are listed, to open one.
+    fn listing(&self) -> bool {
+        self.assign == Assign::Plugins && self.params_of.is_none()
+    }
+
+    fn pages(&self, doc: &Document) -> usize {
+        let count = match (self.listing(), focus(doc)) {
+            (true, Some(channel)) => inserts(doc, channel).len(),
+            (true, None) => 0,
+            _ => self.params.len(),
+        };
+        count.div_ceil(self.strips()).max(1)
+    }
+
+    /// The effect listed on a strip.
+    fn listed(&self, doc: &Document, strip: usize) -> Option<(Channel, Insert)> {
+        let channel = focus(doc).filter(|_| self.listing())?;
+        let at = self.page * self.strips() + strip;
+        let insert = inserts(doc, channel).get(at).copied()?.clone();
+        Some((channel, insert))
+    }
+
+    /// What the assignment buttons gave a strip.
+    fn assigned(&self, doc: &Document, tracks: &[TrackId], strip: usize) -> Option<Aim> {
+        if let Some((channel, insert)) = self.params_of {
+            let param = self.params.get(self.page * self.strips() + strip)?;
+            let param = param.id.clone();
+            let target = AutomationTarget::Param { insert, param };
+            return Some(Aim { channel, target });
+        }
+        let track = doc.project().track(*tracks.get(self.first + strip)?)?;
+        match self.assign {
+            Assign::Pan if track.kind.carries_audio() => {
+                Some(Aim::track(track.id, AutomationTarget::Pan))
+            }
+            Assign::Sends => {
+                let bus = self.send?;
+                let has = track.sends.iter().any(|s| s.target == bus);
+                has.then(|| Aim::track(track.id, AutomationTarget::Send(bus)))
+            }
+            _ => None,
+        }
+    }
+
+    fn aim(&self, doc: &Document, tracks: &[TrackId], control: Control) -> Option<Aim> {
+        let level = |strip| {
+            let id = *tracks.get(self.first + strip)?;
+            Some(Aim::track(id, AutomationTarget::Gain))
+        };
+        // Without anything on the encoders, the faders keep the levels.
+        let flipped = self.flipped && (self.params_of.is_some() || !self.effects());
+        match control {
+            Control::Master => Some(Aim::gain(Channel::Master)),
+            Control::Fader(strip) if flipped => self.assigned(doc, tracks, strip),
+            Control::Encoder(strip) if flipped => level(strip),
+            Control::Fader(strip) => level(strip),
+            Control::Encoder(strip) => self.assigned(doc, tracks, strip),
+        }
+    }
+
+    /// The encoders are for the effects, not for the tracks of the bank.
+    fn effects(&self) -> bool {
+        !matches!(self.assign, Assign::Pan | Assign::Sends)
+    }
+
+    // ---------------------------------------------------------------- Controls in hand
 
     /// Lets go of every control, before the project changes.
     pub fn let_go(&mut self, doc: &mut Document) {
-        self.seek = None;
+        self.repeat = None;
+        self.end_scrub(doc);
         self.release(doc, |_| true);
     }
 
@@ -508,11 +872,7 @@ impl Surface {
             if !which(hold) {
                 return true;
             }
-            let target = match hold.control {
-                Control::Fader(_) => AutomationTarget::Gain,
-                Control::Encoder(_) => AutomationTarget::Pan,
-            };
-            doc.automation_gesture(hold.channel, &target, None);
+            doc.automation_gesture(hold.aim.channel, &hold.aim.target, None);
             false
         });
         if self.holds.is_empty() && before > 0 {
@@ -520,88 +880,104 @@ impl Surface {
         }
     }
 
-    /// The channel `control` acts on: the one it was taken on, else the one of its strip, taken
-    /// for a moment.
-    fn hold(&mut self, doc: &Document, control: Control, now: Instant) -> Option<Channel> {
+    /// The strips get something else: the controls not held by a hand are on it at once.
+    fn change(&mut self, doc: &mut Document) {
+        self.release(doc, |h| h.until.is_some());
+    }
+
+    /// What `control` acts on: what it was taken on, else what is on its strip, taken for a
+    /// moment.
+    fn hold(&mut self, doc: &Document, control: Control, now: Instant) -> Option<Aim> {
         if let Some(hold) = self.holds.iter_mut().find(|h| h.control == control) {
             if let Some(until) = &mut hold.until {
                 *until = now + LET_GO;
             }
-            return Some(hold.channel);
+            return Some(hold.aim.clone());
         }
-        let channel = match control {
-            Control::Fader(MASTER) => Channel::Master,
-            Control::Fader(strip) | Control::Encoder(strip) => {
-                Channel::Track(*tracks(doc).get(self.first + strip)?)
-            }
-        };
+        let aim = self.aim(doc, &self.tracks(doc), control)?;
         self.holds.push(Hold {
             control,
-            channel,
+            aim: aim.clone(),
             until: Some(now + LET_GO),
         });
-        Some(channel)
+        Some(aim)
     }
 
-    fn handle(&mut self, doc: &mut Document, input: Input, now: Instant) -> Option<Action> {
+    fn held(&self, control: Control) -> Option<&Aim> {
+        let mut holds = self.holds.iter();
+        holds.find(|h| h.control == control).map(|h| &h.aim)
+    }
+
+    fn handle(
+        &mut self,
+        doc: &mut Document,
+        unit: usize,
+        input: Input,
+        now: Instant,
+    ) -> Option<Action> {
+        self.follow(doc);
+        let main = self.units[unit].main;
+        let fader_at = |fader: usize| match fader {
+            MASTER => main.then_some(Control::Master),
+            strip => Some(Control::Fader(unit * STRIPS + strip)),
+        };
         match input {
             Input::Fader { fader, position } => {
                 // Motors go back to the last position they were sent: each move is sent back.
-                self.shown.faders[fader] = Some(position);
-                self.out.push(mackie::fader(fader, position));
-                let channel = self.hold(doc, Control::Fader(fader), now)?;
-                let db = fader_db(f32::from(position) / f32::from(FADER_MAX));
-                set_level(doc, channel, db);
+                self.units[unit].shown.faders[fader] = Some(position);
+                self.units[unit].out.push(mackie::fader(fader, position));
+                let aim = self.hold(doc, fader_at(fader)?, now)?;
+                let share = f32::from(position) / f32::from(FADER_MAX);
+                let value = aim.at_share(&self.params, share)?;
+                aim.set(doc, &self.params, value);
             }
             Input::Touch { fader, down } => {
-                let control = Control::Fader(fader);
+                let control = fader_at(fader)?;
                 self.release(doc, |h| h.control == control);
                 if down {
-                    let channel = self.hold(doc, control, now)?;
+                    let aim = self.hold(doc, control, now)?;
                     if let Some(hold) = self.holds.last_mut() {
                         hold.until = None;
                     }
-                    // Touched without a move, the level is held: automation stops moving it.
-                    let (shown, offset) = level(doc, channel)?;
-                    let target = AutomationTarget::Gain;
-                    doc.automation_gesture(channel, &target, Some(shown - offset));
+                    aim.grip(doc, &self.params);
                 }
             }
             Input::Encoder { strip, steps } => {
-                let id = *tracks(doc).get(self.first + strip)?;
-                pan(doc, doc.project().track(id)?)?;
-                let Channel::Track(id) = self.hold(doc, Control::Encoder(strip), now)? else {
-                    return None;
-                };
-                let now = pan(doc, doc.project().track(id)?)?;
-                let turned = now + steps as f32 * PAN_STEP;
-                set_pan(doc, id, turned.clamp(-1.0, 1.0));
+                let control = Control::Encoder(unit * STRIPS + strip);
+                let aim = self.hold(doc, control, now)?;
+                let value = aim.value(doc, &self.params)?;
+                let value = aim.turned(&self.params, value, steps, self.shift)?;
+                aim.set(doc, &self.params, value);
+                self.said = None;
             }
             Input::Jog { steps } => self.jog += steps,
             Input::Button { button, down } => {
-                self.turn(doc);
-                return self.press(doc, button, down, now);
+                self.turn(doc, now);
+                return self.press(doc, (unit, button), down, now);
             }
             Input::Ready { device } => {
-                self.heard = Some(now);
+                let u = &mut self.units[unit];
+                u.heard = Some(now);
                 // The answer to `ask`: nothing changed.
-                if self.asked.take().is_some() && self.device == device {
+                if u.asked.take().is_some() && u.device == device {
                     return None;
                 }
+                u.device = device;
+                u.shown = Shown::default();
                 // Switched on: whatever was in hand is not any more.
                 self.let_go(doc);
                 self.shift = false;
-                self.device = device;
-                self.shown = Shown::default();
             }
         }
         None
     }
 
+    // ------------------------------------------------------------------- The buttons
+
     fn press(
         &mut self,
         doc: &mut Document,
-        button: u8,
+        (unit, button): (usize, u8),
         down: bool,
         now: Instant,
     ) -> Option<Action> {
@@ -610,13 +986,18 @@ impl Surface {
                 self.shift = down;
                 return None;
             }
-            button::REWIND | button::FORWARD => {
-                self.seek = down.then(|| {
-                    let direction = if button == button::REWIND { -1 } else { 1 };
-                    self.seek(doc, direction);
-                    (direction, now + SEEK_WAIT)
-                });
-                return None;
+            button::REWIND
+            | button::FORWARD
+            | button::UP
+            | button::DOWN
+            | button::LEFT
+            | button::RIGHT => {
+                self.repeat = down.then_some((button, now + REPEAT_WAIT));
+                return if down {
+                    self.step(doc, button, now)
+                } else {
+                    None
+                };
             }
             _ if !down => return None,
             _ => {}
@@ -631,49 +1012,58 @@ impl Surface {
         .into_iter()
         .find(|row| (*row..row + STRIPS as u8).contains(&button))
         {
-            let strip = usize::from(button - row);
-            let id = *tracks(doc).get(self.first + strip)?;
-            let track = doc.project().track(id)?.clone();
-            match row {
-                button::ARM if track.kind == TrackKind::Audio => {
-                    mixer::flip_arm(doc, &track, false);
-                }
-                button::SOLO => mixer::flip_solo(doc, &track, false),
-                button::MUTE => mixer::flip_mute(doc, &track, false),
-                button::SELECT => doc.select_track(
-                    id,
-                    if self.shift {
-                        SelectMode::Toggle
-                    } else {
-                        SelectMode::Only
-                    },
-                ),
-                button::ENCODER if pan(doc, &track).is_some() => {
-                    if let Channel::Track(id) = self.hold(doc, Control::Encoder(strip), now)? {
-                        set_pan(doc, id, 0.0);
-                    }
-                }
-                _ => {}
-            }
+            self.press_strip(doc, row, unit * STRIPS + usize::from(button - row), now);
             return None;
         }
-        let playing = doc.player().engine().playing();
+        if let Some((_, assign)) = ASSIGNS.iter().find(|a| a.0 == button) {
+            self.press_assign(doc, *assign, now);
+            return None;
+        }
+        if let Some((_, view)) = VIEWS.iter().find(|v| v.0 == button) {
+            // Pressed again, every track comes back.
+            let view = if self.view == *view { View::All } else { *view };
+            self.change(doc);
+            (self.view, self.first) = (view, 0);
+            self.say(view.name().to_owned(), now);
+            return None;
+        }
+        if let Some((_, mode)) = MODES.iter().find(|m| m.0 == button) {
+            self.press_mode(doc, *mode, now);
+            return None;
+        }
+        if (button::F1..button::F1 + 8).contains(&button) {
+            let key = button - button::F1;
+            return self.keys.iter().find(|k| k.0 == key).map(|k| k.1);
+        }
+        let playing = self.is_playing(doc);
+        let (first, strips, count) = (self.first, self.strips(), self.tracks(doc).len());
         match button {
-            button::BANK_LEFT => self.bank(doc, self.first.saturating_sub(STRIPS)),
-            button::BANK_RIGHT if self.first + STRIPS < tracks(doc).len() => {
-                self.bank(doc, self.first + STRIPS);
+            button::BANK_LEFT => self.bank(doc, first.saturating_sub(strips)),
+            button::BANK_RIGHT if first + strips < count => self.bank(doc, first + strips),
+            button::CHANNEL_LEFT => self.bank(doc, first.saturating_sub(1)),
+            button::CHANNEL_RIGHT if first + strips < count => self.bank(doc, first + 1),
+            button::FLIP => {
+                self.change(doc);
+                self.flipped = !self.flipped;
             }
-            button::CHANNEL_LEFT => self.bank(doc, self.first.saturating_sub(1)),
-            button::CHANNEL_RIGHT if self.first + STRIPS < tracks(doc).len() => {
-                self.bank(doc, self.first + 1);
+            button::ZOOM => self.zoom = !self.zoom,
+            button::SCRUB => {
+                self.end_scrub(doc);
+                self.scrub = !self.scrub;
             }
             button::TIME_BEATS => self.in_time = !self.in_time,
-            // Pressed again while playing, Play does not stop as the space bar does.
-            button::PLAY if !playing => return Some(Action::PlayPause),
-            // Stopped already, Stop goes back to the start.
-            button::STOP if playing => return Some(Action::PlayPause),
-            button::STOP => return Some(Action::Stop),
-            button::RECORD => return Some(Action::Record),
+            button::PLAY | button::STOP | button::RECORD => {
+                self.end_scrub(doc);
+                return match button {
+                    // Pressed again while playing, Play does not stop as the space bar does.
+                    button::PLAY if playing => None,
+                    button::PLAY => Some(Action::PlayPause),
+                    // Stopped already, Stop goes back to the start.
+                    button::STOP if playing => Some(Action::PlayPause),
+                    button::STOP => Some(Action::Stop),
+                    _ => Some(Action::Record),
+                };
+            }
             button::CYCLE => return Some(Action::ToggleLoop),
             button::CLICK => return Some(Action::ToggleMetronome),
             button::MARKER => return Some(Action::AddMarker),
@@ -685,148 +1075,431 @@ impl Surface {
         None
     }
 
+    fn bank(&mut self, doc: &mut Document, first: usize) {
+        self.change(doc);
+        self.first = first;
+    }
+
+    fn press_strip(&mut self, doc: &mut Document, row: u8, strip: usize, now: Instant) {
+        if row == button::ENCODER {
+            self.push(doc, strip, now);
+            return;
+        }
+        let tracks = self.tracks(doc);
+        let track = tracks.get(self.first + strip);
+        let Some(track) = track.and_then(|id| doc.project().track(*id)).cloned() else {
+            return;
+        };
+        match row {
+            button::ARM if track.kind == TrackKind::Audio => mixer::flip_arm(doc, &track, false),
+            button::SOLO => mixer::flip_solo(doc, &track, false),
+            button::MUTE => mixer::flip_mute(doc, &track, false),
+            button::SELECT => {
+                let mode = if self.shift {
+                    SelectMode::Toggle
+                } else {
+                    SelectMode::Only
+                };
+                self.change(doc);
+                doc.select_track(track.id, mode);
+            }
+            _ => {}
+        }
+    }
+
+    /// An encoder pushed: it opens the effect of the list, or acts on what it sets.
+    fn push(&mut self, doc: &mut Document, strip: usize, now: Instant) {
+        if let Some((channel, insert)) = self.listed(doc, strip) {
+            if self.shift {
+                let label = tr("Bypass insert");
+                doc.history_mut().edit(label, |p| {
+                    routing::set_bypass(p, channel, insert.id, !insert.bypass);
+                });
+            } else {
+                self.open_insert(doc, &insert, now);
+            }
+            return;
+        }
+        let Some(aim) = self.hold(doc, Control::Encoder(strip), now) else {
+            return;
+        };
+        if let (AutomationTarget::Send(to), Channel::Track(id)) = (&aim.target, aim.channel) {
+            doc.history_mut().edit(tr("Mute send"), |p| {
+                let sends = p.track_mut(id).map(|t| &mut t.sends);
+                if let Some(s) = sends.and_then(|s| s.iter_mut().find(|s| s.target == *to)) {
+                    s.mute = !s.mute;
+                }
+            });
+            return;
+        }
+        let value = aim.value(doc, &self.params);
+        if let Some(value) = value.and_then(|v| aim.pushed(&self.params, v)) {
+            aim.set(doc, &self.params, value);
+        }
+    }
+
+    fn open_insert(&mut self, doc: &mut Document, insert: &Insert, now: Instant) {
+        self.change(doc);
+        self.insert = Some(insert.id);
+        self.follow(doc);
+        self.say_page(doc, now);
+    }
+
+    /// The effect opened, and the page of its parameters.
+    fn say_page(&mut self, doc: &Document, now: Instant) {
+        let Some((channel, id)) = self.params_of else {
+            return;
+        };
+        let name = routing::find_insert(doc.project(), channel, id)
+            .map_or_else(String::new, |i| mixer::effect_name(doc, &i.effect));
+        let track = channel_name(doc, channel);
+        let (page, pages) = (self.page + 1, self.pages(doc));
+        self.say(format!("{track}: {name} {page}/{pages}"), now);
+    }
+
+    fn press_assign(&mut self, doc: &mut Document, assign: Assign, now: Instant) {
+        let again = self.assign == assign;
+        self.change(doc);
+        self.assign = assign;
+        match assign {
+            Assign::Pan => {}
+            Assign::Sends => {
+                let buses = send_buses(doc);
+                // Pressed again: the next bus.
+                let at = buses.iter().position(|b| Some(*b) == self.send);
+                let next = at.map_or(0, |i| (i + usize::from(again)) % buses.len());
+                self.send = buses.get(next).copied();
+                let text = match self.send {
+                    Some(bus) => trf!(
+                        "Sends to {name}",
+                        name = channel_name(doc, Channel::Track(bus))
+                    ),
+                    None => tr("No send in this project").to_owned(),
+                };
+                self.say(text, now);
+            }
+            // Pressed again: back to the list.
+            Assign::Plugins => self.insert = self.insert.filter(|_| !again),
+            Assign::Eq | Assign::Instrument => {}
+        }
+        self.follow(doc);
+        if !self.effects() {
+            return;
+        }
+        let Some(channel) = focus(doc) else {
+            self.say(tr("Select a track to set its effects").to_owned(), now);
+            return;
+        };
+        let name = channel_name(doc, channel);
+        if self.params_of.is_some() {
+            self.say_page(doc, now);
+            return;
+        }
+        let text = match assign {
+            Assign::Eq => trf!("No equalizer on {name}", name = name),
+            Assign::Instrument => trf!("No instrument on {name}", name = name),
+            _ if inserts(doc, channel).is_empty() => trf!("No effect on {name}", name = name),
+            _ => trf!("Effects of {name}", name = name),
+        };
+        self.say(text, now);
+    }
+
+    /// The automation mode of the tracks selected; Read again turns it off.
+    fn press_mode(&mut self, doc: &mut Document, mode: AutomationMode, now: Instant) {
+        let Some(channel) = focus(doc) else {
+            self.say(tr("Select a track to set its automation").to_owned(), now);
+            return;
+        };
+        let mode = match (mode, doc.automation_mode(channel)) {
+            (AutomationMode::Read, AutomationMode::Read) => AutomationMode::Off,
+            _ => mode,
+        };
+        let tracks = doc.selected_tracks().to_vec();
+        doc.history_mut().edit(tr("Automation mode"), |p| {
+            if channel == Channel::Master {
+                p.master.automation_mode = mode;
+            }
+            for id in tracks {
+                groups::set_automation_mode(p, id, mode);
+            }
+        });
+        let name = channel_name(doc, channel);
+        self.say(format!("{name}: {}", tr(mode.name())), now);
+    }
+
+    /// One step of a button that repeats.
+    fn step(&mut self, doc: &mut Document, button: u8, now: Instant) -> Option<Action> {
+        match button {
+            button::REWIND => self.seek(doc, -1),
+            button::FORWARD => self.seek(doc, 1),
+            button::UP if self.zoom => return Some(Action::TallerTracks),
+            button::DOWN if self.zoom => return Some(Action::ShorterTracks),
+            button::LEFT if self.zoom => return Some(Action::ZoomOut),
+            button::RIGHT if self.zoom => return Some(Action::ZoomIn),
+            button::LEFT | button::RIGHT if self.effects() => {
+                let page = if button == button::LEFT {
+                    self.page.saturating_sub(1)
+                } else {
+                    (self.page + 1).min(self.pages(doc) - 1)
+                };
+                if page != self.page {
+                    self.change(doc);
+                    self.page = page;
+                    self.say_page(doc, now);
+                }
+            }
+            button::UP | button::DOWN if self.assign == Assign::Plugins && !self.listing() => {
+                self.next_insert(doc, button == button::DOWN, now);
+            }
+            button::UP => {
+                self.change(doc);
+                return Some(Action::SelectPreviousTrack);
+            }
+            button::DOWN => {
+                self.change(doc);
+                return Some(Action::SelectNextTrack);
+            }
+            button::LEFT => return Some(Action::PreviousMarker),
+            button::RIGHT => return Some(Action::NextMarker),
+            _ => {}
+        }
+        None
+    }
+
+    fn next_insert(&mut self, doc: &mut Document, forward: bool, now: Instant) {
+        let Some((channel, id)) = self.params_of else {
+            return;
+        };
+        let all = inserts(doc, channel);
+        let at = all.iter().position(|i| i.id == id).unwrap_or(0);
+        let next = if forward {
+            all.get(at + 1)
+        } else {
+            at.checked_sub(1).and_then(|i| all.get(i))
+        };
+        if let Some(next) = next.map(|i| (*i).clone()) {
+            self.open_insert(doc, &next, now);
+        }
+    }
+
     /// Lets go of what stopped moving, repeats the buttons held.
-    fn advance(&mut self, doc: &mut Document, now: Instant) {
-        self.turn(doc);
+    fn advance(&mut self, doc: &mut Document, now: Instant) -> Option<Action> {
+        self.follow(doc);
+        self.turn(doc, now);
+        if self.scrubbing.is_some_and(|(until, _)| until <= now) {
+            self.end_scrub(doc);
+        }
         if self
             .sent
             .is_some_and(|(from, _)| from != doc.player().position())
         {
             self.sent = None;
         }
+        if self.said.as_ref().is_some_and(|s| s.1 <= now) {
+            self.said = None;
+        }
         // Playback started with a fader in hand: it is written from there.
-        let playing = doc.player().engine().playing();
-        if playing && !std::mem::replace(&mut self.playing, playing) {
-            let touched = self.holds.iter().filter(|h| h.until.is_none());
-            for channel in touched.map(|h| h.channel).collect::<Vec<_>>() {
-                if let Some((shown, offset)) = level(doc, channel) {
-                    let target = AutomationTarget::Gain;
-                    doc.automation_gesture(channel, &target, Some(shown - offset));
-                }
+        let playing = self.is_playing(doc);
+        if playing && !self.playing {
+            for hold in self.holds.iter().filter(|h| h.until.is_none()) {
+                hold.aim.grip(doc, &self.params);
             }
         }
         self.playing = playing;
         self.release(doc, |h| h.until.is_some_and(|t| t <= now));
-        if let Some((direction, at)) = self.seek
-            && at <= now
-        {
-            self.seek(doc, direction);
-            self.seek = Some((direction, now + SEEK_REPEAT));
-        }
+        let (button, _) = self.repeat.filter(|r| r.1 <= now)?;
+        self.repeat = Some((button, now + REPEAT));
+        self.step(doc, button, now)
     }
 
-    fn holds(&self, control: Control) -> bool {
-        self.holds.iter().any(|h| h.control == control)
-    }
-
-    fn light(&mut self, button: u8, on: bool) {
-        let shown = &mut self.shown.lights[usize::from(button)];
-        if *shown != Some(on) {
-            *shown = Some(on);
-            self.out.push(mackie::light(button, on));
-        }
-    }
+    // ------------------------------------------------------------- What the units show
 
     /// Sends what changed since the last time.
-    fn show(&mut self, doc: &Document) {
-        let ids = tracks(doc);
+    fn show(&mut self, doc: &mut Document) {
+        self.follow(doc);
+        let tracks = self.tracks(doc);
         // Fewer tracks than before: the bank goes back to the last ones.
-        if self.first >= ids.len() {
-            self.first = ids.len().saturating_sub(1) / STRIPS * STRIPS;
+        if self.first >= tracks.len() {
+            self.first = tracks.len().saturating_sub(1) / self.strips() * self.strips();
         }
-        let mut lines: [[String; STRIPS]; mackie::LINES] = Default::default();
-        for strip in 0..STRIPS {
-            let track = ids
-                .get(self.first + strip)
-                .and_then(|id| doc.project().track(*id));
-            let pan = track.and_then(|t| pan(doc, t));
-            if let Some(track) = track {
-                lines[0][strip] = track.name.clone();
-                lines[1][strip] = match level(doc, Channel::Track(track.id)) {
-                    Some((db, _)) if self.holds(Control::Fader(strip)) => level_label(db),
-                    _ => pan.map(pan_label).unwrap_or_default(),
-                };
-            }
-            self.motor(strip, track.and_then(|t| level(doc, Channel::Track(t.id))));
-            let ring = mackie::ring(strip, pan);
-            if self.shown.rings[strip].as_ref() != Some(&ring) {
-                self.out.push(ring.clone());
-                self.shown.rings[strip] = Some(ring);
-            }
-            let at = strip as u8;
-            self.light(button::ARM + at, track.is_some_and(|t| t.armed));
-            self.light(button::SOLO + at, track.is_some_and(|t| t.solo));
-            let muted = track.is_some_and(|t| mixer::shown_mute(doc, t));
-            self.light(button::MUTE + at, muted);
-            let selected = track.is_some_and(|t| doc.is_track_selected(t.id));
-            self.light(button::SELECT + at, selected);
+        for unit in 0..self.units.len() {
+            self.show_strips(doc, &tracks, unit);
         }
-        self.motor(MASTER, level(doc, Channel::Master));
-        for (line, cells) in lines.into_iter().enumerate() {
-            if self.shown.lines[line].as_ref() != Some(&cells) {
-                self.out.push(mackie::display(self.device, line, &cells));
-                self.shown.lines[line] = Some(cells);
+        self.show_main(doc);
+    }
+
+    fn show_strips(&mut self, doc: &mut Document, tracks: &[TrackId], unit: usize) {
+        let mut lines: [[String; STRIPS]; LINES] = Default::default();
+        let mut colors = [None; STRIPS];
+        for at in 0..STRIPS {
+            let strip = unit * STRIPS + at;
+            let id = tracks.get(self.first + strip).copied();
+            let track = id.and_then(|id| doc.project().track(id)).cloned();
+            let (fader, encoder) = (Control::Fader(strip), Control::Encoder(strip));
+            // Shown under the name: what is in hand, else what the encoders are for.
+            let assigned = self.assigned(doc, tracks, strip);
+            let in_hand = self.held(fader).or(self.held(encoder)).cloned();
+            let shown = in_hand.or_else(|| assigned.clone());
+            if let Some(aim) = &shown
+                && let Some(value) = aim.value(doc, &self.params)
+            {
+                lines[1][at] = aim.text(doc, &self.params, value);
+            }
+            lines[0][at] = match (&self.params_of, self.listed(doc, strip)) {
+                (Some(_), _) => {
+                    let param = self.params.get(self.page * self.strips() + strip);
+                    param.map(|p| p.name.clone()).unwrap_or_default()
+                }
+                (None, Some((_, insert))) => {
+                    let state = if insert.bypass { tr("Off") } else { tr("On") };
+                    lines[1][at] = state.to_owned();
+                    mixer::effect_name(doc, &insert.effect)
+                }
+                _ if self.effects() => String::new(),
+                _ => track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
+            };
+            lines[0][at] = aim::short_name(&lines[0][at]);
+            // An effect's parameters are of its track's color.
+            let colored = match self.effects().then(|| focus(doc)).flatten() {
+                Some(Channel::Track(id)) => doc.project().track(id).map(|t| t.color),
+                Some(_) => None,
+                None => track.as_ref().map(|t| t.color),
+            };
+            colors[at] = colored.filter(|_| !lines[0][at].is_empty());
+
+            // A fader in a hand is not moved under it.
+            if self.held(fader).is_none() {
+                let aim = self.aim(doc, tracks, fader);
+                let value = aim.as_ref().and_then(|a| a.value(doc, &self.params));
+                let share = aim.zip(value).map(|(a, v)| a.share(&self.params, v));
+                self.units[unit].motor(at, share.unwrap_or(0.0));
+            }
+            let aim = self.held(encoder).cloned();
+            let aim = aim.or_else(|| self.aim(doc, tracks, encoder));
+            let value = aim.as_ref().and_then(|a| a.value(doc, &self.params));
+            let lights = aim.zip(value).map(|(a, v)| a.lights(&self.params, v));
+            let track = track.as_ref();
+            let states = [
+                (button::ARM, track.is_some_and(|t| t.armed)),
+                (button::SOLO, track.is_some_and(|t| t.solo)),
+                (
+                    button::MUTE,
+                    track.is_some_and(|t| mixer::shown_mute(doc, t)),
+                ),
+                (
+                    button::SELECT,
+                    track.is_some_and(|t| doc.is_track_selected(t.id)),
+                ),
+            ];
+            let unit = &mut self.units[unit];
+            unit.ring(at, lights);
+            for (row, on) in states {
+                unit.light(row + at as u8, on);
             }
         }
-        let playing = doc.player().engine().playing();
-        self.light(button::PLAY, playing);
-        self.light(button::STOP, !playing);
-        self.light(button::RECORD, doc.recording().is_some());
-        self.light(button::CYCLE, doc.project().looping().is_some());
-        self.light(button::CLICK, doc.project().metronome.enabled);
-        self.light(button::TIME_LIGHT, self.in_time);
-        self.light(button::BEATS_LIGHT, !self.in_time);
-        let digits = position_digits(doc, self.in_time);
+        let unit = &mut self.units[unit];
+        let said = self.said.as_ref().filter(|_| unit.main);
+        for (line, cells) in lines.iter().enumerate() {
+            let message = match said {
+                Some((text, _)) if line == 1 => mackie::message_line(unit.device, line, text),
+                _ => mackie::display(unit.device, line, cells),
+            };
+            unit.line(line, message);
+        }
+        if unit.colored {
+            let message = mackie::colors(unit.device, &colors);
+            if unit.shown.colors.as_ref() != Some(&message) {
+                unit.out.push(message.clone());
+                unit.shown.colors = Some(message);
+            }
+        }
+    }
+
+    /// The master's fader, the buttons and the counter.
+    fn show_main(&mut self, doc: &mut Document) {
+        let playing = self.is_playing(doc);
+        let mode = focus(doc).map(|channel| doc.automation_mode(channel));
+        let mut lights = vec![
+            (button::PLAY, playing),
+            (button::STOP, !playing),
+            (button::RECORD, doc.recording().is_some()),
+            (button::CYCLE, doc.project().looping().is_some()),
+            (button::CLICK, doc.project().metronome.enabled),
+            (button::TIME_LIGHT, self.in_time),
+            (button::BEATS_LIGHT, !self.in_time),
+            (button::FLIP, self.flipped),
+            (button::ZOOM, self.zoom),
+            (button::SCRUB, self.scrub),
+        ];
+        lights.extend(ASSIGNS.map(|(b, assign)| (b, self.assign == assign)));
+        lights.extend(VIEWS.map(|(b, view)| (b, self.view == view)));
+        lights.extend(MODES.map(|(b, m)| (b, mode == Some(m))));
+        let digits = position_digits(doc, self.position(doc), self.in_time);
+        let assignment = match self.assign {
+            Assign::Pan => *b"PN",
+            Assign::Sends => {
+                let buses = send_buses(doc);
+                let at = buses.iter().position(|b| Some(*b) == self.send);
+                [b'S', at.map_or(b'-', |i| b'0' + (i as u8 + 1).min(9))]
+            }
+            Assign::Plugins => *b"PL",
+            Assign::Eq => *b"EQ",
+            Assign::Instrument => *b"IN",
+        };
+        let held = self.held(Control::Master).is_some();
+        let level = aim::level(doc, Channel::Master).map_or(0.0, |l| l.0);
+        let Some(unit) = self.main() else {
+            return;
+        };
+        if !held {
+            unit.motor(MASTER, crate::widgets::fader_position(level));
+        }
+        for (button, on) in lights {
+            unit.light(button, on);
+        }
         for (place, figure) in digits.bytes().enumerate().take(DIGITS) {
-            if self.shown.digits[place] != Some(figure) {
-                self.shown.digits[place] = Some(figure);
-                self.out.push(mackie::digit(place, figure));
+            if unit.shown.digits[place] != Some(figure) {
+                unit.shown.digits[place] = Some(figure);
+                unit.out.push(mackie::digit(place, figure));
             }
+        }
+        if unit.shown.assignment != Some(assignment) {
+            unit.shown.assignment = Some(assignment);
+            unit.out.extend(mackie::assignment(assignment));
         }
     }
 
     fn show_meters(&mut self, doc: &Document, now: Instant) {
-        let sent = self.shown.meters_sent;
-        if sent.is_some_and(|t| now.duration_since(t) < METER_EVERY) {
-            return;
-        }
-        self.shown.meters_sent = Some(now);
-        if !self.shown.metering {
-            self.shown.metering = true;
-            let device = self.device;
-            self.out.push(mackie::upright_meters(device));
-            self.out
-                .extend((0..STRIPS).map(|strip| mackie::meter_on(device, strip)));
-        }
-        let ids = tracks(doc);
-        for strip in 0..STRIPS {
-            let track = ids.get(self.first + strip);
-            let level = track.map(|id| doc.track_level(*id)).unwrap_or_default();
-            let step = meter_step(level.level[0].max(level.level[1]));
-            let again = |(before, at): (u8, Instant)| {
-                before != step || (step > 0 && now.duration_since(at) >= METER_AGAIN)
-            };
-            if self.shown.meters[strip].is_none_or(again) {
-                self.shown.meters[strip] = Some((step, now));
-                self.out.push(mackie::meter(strip, step));
+        let tracks = self.tracks(doc);
+        for (u, unit) in self.units.iter_mut().enumerate() {
+            let sent = unit.shown.meters_sent;
+            if sent.is_some_and(|t| now.duration_since(t) < METER_EVERY) {
+                continue;
             }
-            if self.shown.overloads[strip] != level.clipped {
-                self.shown.overloads[strip] = level.clipped;
-                self.out.push(mackie::overload(strip, level.clipped));
+            unit.shown.meters_sent = Some(now);
+            if !unit.shown.metering {
+                unit.shown.metering = true;
+                let device = unit.device;
+                unit.out.push(mackie::upright_meters(device));
+                unit.out
+                    .extend((0..STRIPS).map(|strip| mackie::meter_on(device, strip)));
             }
-        }
-    }
-
-    /// Moves a fader where its channel is, unless a hand is on it.
-    fn motor(&mut self, fader: usize, level: Option<(f32, f32)>) {
-        if self.holds(Control::Fader(fader)) {
-            return;
-        }
-        let position = level.map_or(0, |(db, _)| to_position(db));
-        let shown = &mut self.shown.faders[fader];
-        if shown.is_none_or(|p| p.abs_diff(position) >= FADER_STEP) {
-            *shown = Some(position);
-            self.out.push(mackie::fader(fader, position));
+            for strip in 0..STRIPS {
+                let track = tracks.get(self.first + u * STRIPS + strip);
+                let level = track.map(|id| doc.track_level(*id)).unwrap_or_default();
+                let step = meter_step(level.level[0].max(level.level[1]));
+                let again = |(before, at): (u8, Instant)| {
+                    before != step || (step > 0 && now.duration_since(at) >= METER_AGAIN)
+                };
+                if unit.shown.meters[strip].is_none_or(again) {
+                    unit.shown.meters[strip] = Some((step, now));
+                    unit.out.push(mackie::meter(strip, step));
+                }
+                if unit.shown.overloads[strip] != level.clipped {
+                    unit.shown.overloads[strip] = level.clipped;
+                    unit.out.push(mackie::overload(strip, level.clipped));
+                }
+            }
         }
     }
 }
@@ -838,455 +1511,4 @@ impl Drop for Surface {
 }
 
 #[cfg(test)]
-mod tests {
-    use audiostrada_core::automation::AutomationMode;
-
-    use super::*;
-    use crate::document::AppDirs;
-
-    /// A surface without a port, and the project it plays with.
-    struct Unit {
-        surface: Surface,
-        doc: Document,
-        now: Instant,
-    }
-
-    impl Unit {
-        /// A project of `count` tracks named T1, T2...
-        fn new(count: usize) -> Self {
-            let mut doc = Document::new(AppDirs::default());
-            doc.history_mut().edit("Setup", |p| {
-                for i in 1..=count {
-                    p.add_track(&format!("T{i}"));
-                }
-            });
-            let mut unit = Self {
-                surface: Surface::default(),
-                doc,
-                now: Instant::now(),
-            };
-            unit.shown();
-            unit
-        }
-
-        fn send(&mut self, input: Input) -> Option<Action> {
-            let action = self.surface.handle(&mut self.doc, input, self.now);
-            self.surface.turn(&mut self.doc);
-            action
-        }
-
-        fn press(&mut self, button: u8) -> Option<Action> {
-            let action = self.send(Input::Button { button, down: true });
-            self.send(Input::Button {
-                button,
-                down: false,
-            });
-            action
-        }
-
-        fn touch(&mut self, fader: usize, down: bool) {
-            self.send(Input::Touch { fader, down });
-        }
-
-        fn fader(&mut self, fader: usize, db: f32) {
-            let position = to_position(db);
-            self.send(Input::Fader { fader, position });
-        }
-
-        fn wait(&mut self, time: Duration) {
-            self.now += time;
-            self.surface.advance(&mut self.doc, self.now);
-        }
-
-        fn shown(&mut self) -> Vec<Vec<u8>> {
-            self.surface.show(&self.doc);
-            std::mem::take(&mut self.surface.out)
-        }
-
-        fn line(&self, line: usize) -> &[String; STRIPS] {
-            self.surface.shown.lines[line].as_ref().unwrap()
-        }
-
-        fn gain(&self, track: usize) -> f32 {
-            self.doc.project().tracks[track].gain_db
-        }
-    }
-
-    #[test]
-    fn nothing_is_sent_twice() {
-        let mut unit = Unit::new(3);
-        assert!(unit.shown().is_empty());
-        let id = unit.doc.project().tracks[1].id;
-        unit.doc
-            .history_mut()
-            .edit("Gain", |p| p.track_mut(id).unwrap().gain_db = -10.0);
-        assert_eq!(unit.shown(), [mackie::fader(1, to_position(-10.0))]);
-        unit.send(Input::Ready { device: 0x15 });
-        let all = unit.shown();
-        assert!(all.len() > 40, "a unit switched on is sent everything");
-        assert!(
-            all.iter()
-                .any(|m| m.starts_with(&[0xF0, 0, 0, 0x66, 0x15, 0x12]))
-        );
-    }
-
-    #[test]
-    fn a_fader_moves_its_track_in_one_undo_step_and_is_sent_back() {
-        let mut unit = Unit::new(2);
-        unit.touch(1, true);
-        for db in [-1.0, -3.0, -6.0] {
-            unit.fader(1, db);
-        }
-        assert_eq!(unit.surface.out.len(), 3, "each move is sent back");
-        assert_eq!(
-            unit.shown().last().unwrap()[5],
-            0x12,
-            "only the display changes"
-        );
-        assert_eq!(unit.line(1)[1], "-6.0");
-        unit.touch(1, false);
-        assert!((unit.gain(1) + 6.0).abs() < 0.01);
-        assert_eq!(unit.gain(0), 0.0);
-        unit.shown();
-        assert_eq!(unit.line(1)[1], "C");
-        unit.doc.history_mut().undo();
-        assert_eq!(unit.gain(1), 0.0);
-        assert_eq!(unit.shown(), [mackie::fader(1, to_position(0.0))]);
-    }
-
-    #[test]
-    fn two_faders_moved_together_make_one_undo_step() {
-        let mut unit = Unit::new(2);
-        unit.touch(0, true);
-        unit.touch(1, true);
-        for db in [-1.0, -3.0, -6.0] {
-            unit.fader(0, db);
-            unit.fader(1, db);
-        }
-        unit.touch(0, false);
-        unit.fader(1, -12.0);
-        unit.touch(1, false);
-        unit.doc.history_mut().undo();
-        assert_eq!((unit.gain(0), unit.gain(1)), (0.0, 0.0));
-    }
-
-    #[test]
-    fn a_fader_that_feels_no_touch_is_let_go_after_a_while() {
-        let mut unit = Unit::new(1);
-        unit.fader(0, -6.0);
-        assert!(unit.surface.next().is_some());
-        unit.wait(LET_GO);
-        assert!(unit.surface.holds.is_empty());
-        unit.fader(0, -9.0);
-        unit.wait(LET_GO);
-        unit.doc.history_mut().undo();
-        assert!((unit.gain(0) + 6.0).abs() < 0.01, "two moves, two steps");
-    }
-
-    #[test]
-    fn a_fader_moves_its_group_and_stands_where_its_vca_puts_it() {
-        let mut unit = Unit::new(2);
-        let id = |unit: &Unit, i: usize| unit.doc.project().tracks[i].id;
-        let (a, b) = (id(&unit, 0), id(&unit, 1));
-        unit.doc.history_mut().edit("VCA", |p| {
-            let vca = routing::add_vca(p, "VCA");
-            p.track_mut(vca).unwrap().gain_db = -6.0;
-            let _ = routing::set_vca(p, a, Some(vca));
-            let mut group = groups::TrackGroup::new("Group", [0; 3]);
-            group.tracks = vec![a, b];
-            p.groups = vec![group];
-        });
-        unit.shown();
-        assert_eq!(unit.surface.shown.faders[0], Some(to_position(-6.0)));
-        unit.fader(0, -10.0);
-        assert!((unit.gain(0) + 4.0).abs() < 0.01);
-        assert!((unit.gain(1) + 4.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_touched_fader_writes_automation_until_it_is_released() {
-        let mut unit = Unit::new(1);
-        let id = unit.doc.project().tracks[0].id;
-        unit.doc.history_mut().edit("Mode", |p| {
-            p.track_mut(id).unwrap().automation_mode = AutomationMode::Touch;
-        });
-        let mut processor = unit.doc.processor(48_000, 64);
-        let mut storage = audiostrada_io::ChannelBuffers::new(0, 2, 64);
-        let mut run = |doc: &mut Document| {
-            for _ in 0..10 {
-                processor.render(&mut storage.buffers(64));
-                doc.update();
-            }
-        };
-        unit.doc.player_mut().engine_mut().play();
-        run(&mut unit.doc);
-        unit.touch(0, true);
-        unit.fader(0, -12.0);
-        run(&mut unit.doc);
-        unit.touch(0, false);
-        let lane = &unit.doc.project().tracks[0].automation[0];
-        assert_eq!(lane.target, AutomationTarget::Gain);
-        assert!(lane.points.iter().any(|p| (p.value + 12.0).abs() < 0.01));
-        assert_eq!(unit.gain(0), 0.0, "the track's own level stays");
-    }
-
-    #[test]
-    fn playback_started_with_a_fader_in_hand_writes_it_in_one_undo_step() {
-        let mut unit = Unit::new(2);
-        let id = unit.doc.project().tracks[0].id;
-        unit.doc.history_mut().edit("Mode", |p| {
-            let t = p.track_mut(id).unwrap();
-            t.automation_mode = AutomationMode::Touch;
-            t.gain_db = -3.0;
-        });
-        let mut processor = unit.doc.processor(48_000, 64);
-        let mut storage = audiostrada_io::ChannelBuffers::new(0, 2, 64);
-        let mut run = |unit: &mut Unit| {
-            for _ in 0..10 {
-                processor.render(&mut storage.buffers(64));
-                unit.doc.update();
-                unit.surface.advance(&mut unit.doc, unit.now);
-            }
-        };
-        unit.touch(0, true);
-        unit.touch(1, true);
-        unit.doc.player_mut().engine_mut().play();
-        run(&mut unit);
-        // The other track's level is its own, moved while the first is written.
-        for db in [-1.0, -2.0, -4.0, -6.0] {
-            unit.fader(1, db);
-            run(&mut unit);
-        }
-        assert!(!unit.doc.project().tracks[0].automation.is_empty());
-        unit.touch(0, false);
-        unit.touch(1, false);
-        run(&mut unit);
-        assert!(
-            unit.doc
-                .automation_value(Channel::Track(id), &AutomationTarget::Gain)
-                .is_none_or(|v| (v + 3.0).abs() < 0.1),
-            "nothing is held once let go"
-        );
-        let mut steps = 0;
-        while unit.doc.history().undo_label() != Some("Mode") {
-            unit.doc.history_mut().undo();
-            steps += 1;
-        }
-        assert!(steps <= 3, "{steps} undo steps");
-    }
-
-    #[test]
-    fn a_unit_switched_on_again_holds_nothing_and_one_gone_silent_is_lost() {
-        let mut unit = Unit::new(1);
-        unit.touch(0, true);
-        unit.send(Input::Ready { device: 0x14 });
-        assert!(unit.surface.holds.is_empty());
-        unit.shown();
-        let start = unit.now;
-        unit.surface.ask(start + ASK_EVERY);
-        assert_eq!(unit.surface.out, [mackie::query(0x14)]);
-        assert!(!unit.surface.lost_at(start + ASK_EVERY));
-        assert!(unit.surface.lost_at(start + ASK_EVERY + ANSWER));
-        // It answers: nothing is sent again.
-        unit.now = start + ASK_EVERY;
-        unit.surface.out.clear();
-        unit.touch(0, true);
-        unit.send(Input::Ready { device: 0x14 });
-        assert!(!unit.surface.lost_at(unit.now + ANSWER));
-        assert_eq!(unit.surface.holds.len(), 1);
-        unit.touch(0, false);
-        assert!(unit.shown().is_empty());
-        // One that never answered is never asked.
-        let mut quiet = Unit::new(1);
-        quiet.surface.ask(quiet.now + 10 * ASK_EVERY);
-        assert!(quiet.surface.out.is_empty());
-    }
-
-    #[test]
-    fn steps_received_before_the_next_block_add_up() {
-        let mut unit = Unit::new(1);
-        let _processor = unit.doc.processor(48_000, 64);
-        let beat = crate::transport::step_length(unit.doc.project(), 0, Some(1.0));
-        for _ in 0..3 {
-            unit.send(Input::Jog { steps: 1 });
-        }
-        assert_eq!(unit.surface.position(&unit.doc), 3 * beat);
-        unit.press(button::FORWARD);
-        unit.press(button::FORWARD);
-        assert_eq!(unit.surface.position(&unit.doc), 8 * beat);
-    }
-
-    #[test]
-    fn the_wheel_follows_the_beats_of_the_bars() {
-        let mut unit = Unit::new(1);
-        unit.doc.history_mut().edit("Signature", |p| {
-            p.tempo = audiostrada_core::tempo::TempoMap::constant(120.0, 7, 8);
-        });
-        let eighth = u64::from(unit.doc.project().sample_rate) / 4;
-        unit.send(Input::Jog { steps: 1 });
-        assert_eq!(unit.doc.player().position(), eighth);
-        unit.send(Input::Jog { steps: 7 });
-        assert_eq!(unit.doc.player().position(), 8 * eighth);
-        unit.doc.player_mut().locate(7 * eighth + 1000);
-        unit.send(Input::Jog { steps: -1 });
-        assert_eq!(unit.doc.player().position(), 7 * eighth);
-        unit.send(Input::Jog { steps: -1 });
-        assert_eq!(unit.doc.player().position(), 6 * eighth);
-    }
-
-    #[test]
-    fn banks_go_through_the_tracks_and_a_fader_held_keeps_its_own() {
-        let mut unit = Unit::new(10);
-        assert_eq!(unit.line(0)[7], "T8");
-        unit.touch(0, true);
-        unit.press(button::BANK_RIGHT);
-        unit.shown();
-        assert_eq!(unit.line(0)[..3], ["T9", "T10", ""]);
-        unit.fader(0, -6.0);
-        assert!((unit.gain(0) + 6.0).abs() < 0.01, "T1 is still in hand");
-        assert_eq!(unit.gain(8), 0.0);
-        unit.touch(0, false);
-        unit.press(button::BANK_RIGHT);
-        unit.press(button::CHANNEL_RIGHT);
-        unit.press(button::CHANNEL_LEFT);
-        unit.shown();
-        assert_eq!(unit.line(0)[0], "T8");
-        unit.press(button::BANK_LEFT);
-        unit.shown();
-        assert_eq!(unit.line(0)[0], "T1");
-    }
-
-    #[test]
-    fn an_encoder_pans_and_centers_when_pressed() {
-        let mut unit = Unit::new(1);
-        unit.send(Input::Encoder {
-            strip: 0,
-            steps: -5,
-        });
-        assert!((unit.doc.project().tracks[0].pan + 0.1).abs() < 1e-4);
-        unit.shown();
-        assert_eq!(unit.line(1)[0], "L10");
-        unit.press(button::ENCODER);
-        assert_eq!(unit.doc.project().tracks[0].pan, 0.0);
-        // Pushed right after a change of bank, it is on the track now shown.
-        let mut unit = Unit::new(10);
-        unit.doc.history_mut().edit("Pan", |p| {
-            let id = p.tracks[8].id;
-            p.track_mut(id).unwrap().pan = 0.5;
-        });
-        unit.send(Input::Encoder { strip: 0, steps: 5 });
-        unit.press(button::BANK_RIGHT);
-        unit.press(button::ENCODER);
-        let pans = [0, 8].map(|i| unit.doc.project().tracks[i].pan);
-        assert!((pans[0] - 0.1).abs() < 1e-4 && pans[1] == 0.0, "{pans:?}");
-        unit.send(Input::Encoder { strip: 5, steps: 1 });
-    }
-
-    #[test]
-    fn the_switches_of_a_strip_light_up() {
-        let mut unit = Unit::new(2);
-        for row in [button::ARM, button::SOLO, button::MUTE, button::SELECT] {
-            unit.press(row + 1);
-            unit.shown();
-            assert_eq!(unit.surface.shown.lights[usize::from(row) + 1], Some(true));
-            assert_eq!(unit.surface.shown.lights[usize::from(row)], Some(false));
-        }
-        let track = &unit.doc.project().tracks[1];
-        assert!(track.armed && track.solo && track.mute);
-        for row in [button::ARM, button::SOLO, button::MUTE, button::SELECT] {
-            unit.press(row + 7);
-        }
-    }
-
-    #[test]
-    fn the_transport_goes_through_the_commands() {
-        let mut unit = Unit::new(1);
-        assert_eq!(unit.press(button::PLAY), Some(Action::PlayPause));
-        assert_eq!(unit.press(button::STOP), Some(Action::Stop));
-        assert_eq!(unit.press(button::RECORD), Some(Action::Record));
-        assert_eq!(unit.press(button::UNDO), Some(Action::Undo));
-        let shift = |down| Input::Button {
-            button: button::SHIFT,
-            down,
-        };
-        unit.send(shift(true));
-        assert_eq!(unit.press(button::UNDO), Some(Action::Redo));
-        unit.send(shift(false));
-        assert_eq!(unit.press(0x7F), None);
-    }
-
-    #[test]
-    fn the_wheel_goes_beat_by_beat_and_finer_with_shift() {
-        let mut unit = Unit::new(1);
-        let beat = crate::transport::step_length(unit.doc.project(), 0, Some(1.0));
-        unit.send(Input::Jog { steps: 3 });
-        assert_eq!(unit.doc.player().position(), 3 * beat);
-        unit.send(Input::Button {
-            button: button::SHIFT,
-            down: true,
-        });
-        unit.send(Input::Jog { steps: -1 });
-        assert_eq!(unit.doc.player().position(), 3 * beat - beat / 4);
-        unit.send(Input::Button {
-            button: button::SHIFT,
-            down: false,
-        });
-        unit.send(Input::Jog { steps: -1 });
-        assert_eq!(unit.doc.player().position(), 2 * beat);
-        unit.send(Input::Jog { steps: -9 });
-        assert_eq!(unit.doc.player().position(), 0);
-    }
-
-    #[test]
-    fn the_position_shows_in_beats_or_in_time() {
-        let mut unit = Unit::new(1);
-        let beat = crate::transport::step_length(unit.doc.project(), 0, Some(1.0));
-        unit.doc.player_mut().locate(5 * beat);
-        assert_eq!(position_digits(&unit.doc, false), "  2 2  000");
-        let sent = unit.shown();
-        assert_eq!(sent, [mackie::digit(2, b'2'), mackie::digit(4, b'2')]);
-        unit.press(button::TIME_BEATS);
-        unit.shown();
-        let light = |b: u8| unit.surface.shown.lights[usize::from(b)];
-        assert_eq!(light(button::TIME_LIGHT), Some(true));
-        assert_eq!(light(button::BEATS_LIGHT), Some(false));
-        let rate = u64::from(unit.doc.project().sample_rate);
-        unit.doc.player_mut().locate(rate * 3725 + rate / 2);
-        assert_eq!(position_digits(&unit.doc, true), "  10205500");
-    }
-
-    #[test]
-    fn meters_follow_the_levels_without_a_flood() {
-        let steps = [-90.0, METER_FLOOR, -55.0, -20.0, -1.0, 0.0, 6.0].map(meter_step);
-        assert_eq!(steps, [0, 0, 1, 5, 11, 12, 12]);
-        let mut unit = Unit::new(1);
-        let now = unit.now;
-        unit.surface.show_meters(&unit.doc, now);
-        let first = std::mem::take(&mut unit.surface.out);
-        assert_eq!(first.len(), 2 * STRIPS + 1, "asked for, then all down");
-        unit.surface.show_meters(&unit.doc, now + 10 * METER_AGAIN);
-        assert!(unit.surface.out.is_empty(), "silence is said once");
-        unit.surface.shown.meters[0] = Some((3, now));
-        unit.surface.show_meters(&unit.doc, now + 11 * METER_AGAIN);
-        assert_eq!(unit.surface.out, [mackie::meter(0, 0)]);
-    }
-
-    #[test]
-    fn forward_goes_bar_by_bar_while_held_and_rewind_comes_back() {
-        let mut unit = Unit::new(1);
-        let bar = crate::transport::step_length(unit.doc.project(), 0, None);
-        let hold = |button, down| Input::Button { button, down };
-        unit.send(hold(button::FORWARD, true));
-        assert_eq!(unit.doc.player().position(), bar);
-        unit.wait(SEEK_WAIT);
-        assert_eq!(unit.doc.player().position(), 2 * bar);
-        unit.send(hold(button::FORWARD, false));
-        unit.wait(SEEK_WAIT);
-        assert_eq!(unit.doc.player().position(), 2 * bar);
-        unit.press(button::REWIND);
-        assert_eq!(unit.doc.player().position(), bar);
-        unit.press(button::REWIND);
-        unit.press(button::REWIND);
-        assert_eq!(unit.doc.player().position(), 0);
-    }
-}
+mod tests;

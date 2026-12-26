@@ -117,6 +117,7 @@ fn midi_devices_are_chosen_and_remembered() {
     h.click("Synth");
     assert_eq!(h.app.prefs.surface.output, "Synth");
 
+    h.scroll(h.place("Receives from"), -400.0);
     h.click_on_line("Synth", "Clock");
     assert!(
         h.app.prefs.sync.outputs[0].clock,
@@ -135,6 +136,50 @@ fn midi_devices_are_chosen_and_remembered() {
         h.app.prefs.sync.outputs.is_empty(),
         "nothing left to remember"
     );
+}
+
+#[test]
+fn a_surface_gets_an_extension_unit_and_commands_on_its_buttons() {
+    let mut h = preferences("preferences-surface");
+    let inputs = ["Keyboard", "Surface In"];
+    h.app.preferences.plug(&inputs, &["Surface In"]);
+    h.click("MIDI");
+    h.settle();
+    h.click_on_line("Receives from", "None");
+    h.click("Surface In");
+    h.settle();
+    h.scroll(h.place("Receives from"), -300.0);
+    h.click("Add an extension unit");
+    h.settle();
+    h.click_on_line("Extension 1 receives from", "None");
+    h.click("Keyboard");
+    h.settle();
+    h.click("At the left");
+    let unit = h.app.prefs.surface_extensions[0].clone();
+    assert_eq!((unit.input.as_str(), unit.left), ("Keyboard", true));
+    let names = inputs.map(str::to_owned);
+    assert_eq!(
+        h.app.prefs.surface_inputs(&names),
+        ["Surface In", "Keyboard"],
+        "they are no keyboards to play"
+    );
+    h.click("Remove");
+    h.settle();
+    assert!(h.app.prefs.surface_extensions.is_empty());
+
+    h.scroll(h.place("Add an extension unit"), -120.0);
+    h.click_on_line("F2", Action::ShowMixer.label());
+    h.settle();
+    h.click("None");
+    h.settle();
+    assert!(h.app.prefs.surface_keys.iter().all(|k| k.0 != 1));
+    h.click_on_line("F2", "None");
+    h.settle();
+    h.click("Markers");
+    h.settle();
+    h.click(Action::AddMarker.label());
+    h.settle();
+    assert_eq!(h.app.prefs.surface_keys[1], (1, Action::AddMarker));
 }
 
 #[test]

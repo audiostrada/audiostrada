@@ -53,7 +53,8 @@ branché après le démarrage. *Synchroniser d'autres appareils* et *Suivre un a
 règlent l'horloge et le timecode MIDI : voir *Calé avec d'autres appareils* au chapitre MIDI.
 
 La surface de contrôle : les deux ports d'un contrôleur à faders motorisés, dans son mode Mackie
-Control (voir *MIDI et piano roll*), et le journal de ce qu'il a échangé avec AudioStrada.
+Control (voir *MIDI et piano roll*), ses unités d'extension, les commandes de ses boutons F1 à F8,
+et le journal de ce qu'il a échangé avec AudioStrada.
 
 ## Enregistrement
 

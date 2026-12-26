@@ -52,7 +52,8 @@ after the start. *Synchronize other devices* and *Follow an external device* set
 and timecode: see *In time with other devices* in the MIDI chapter.
 
 The control surface: the two ports of a controller with motorized faders, in its Mackie Control
-mode (see *MIDI and the piano roll*), and the log of what it exchanged with AudioStrada.
+mode (see *MIDI and the piano roll*), its extension units, the commands of its F1 to F8 buttons,
+and the log of what it exchanged with AudioStrada.
 
 ## Recording
 

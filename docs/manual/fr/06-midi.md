@@ -205,21 +205,48 @@ transport. Mettez-le dans son mode Mackie Control, pas HUI, puis choisissez ses 
 
 | Sur la surface | Dans AudioStrada |
 |---|---|
-| Faders | le niveau de huit pistes, et du master ; ils suivent le mixeur et son automation |
+| Faders | le niveau des pistes, huit par unité, et du master ; ils suivent le mixeur et son automation |
 | Fader touché | en mode Touch, Latch ou Write, écrit l'automation jusqu'à ce qu'il soit relâché |
-| Encodeurs | le panoramique ; enfoncés, le centre |
+| Encodeurs | le panoramique ; enfoncés, le centre. [[Shift]] tourne finement |
 | Rec, Solo, Mute, Select | ceux de la piste ; [[Shift]] et Select ajoute à la sélection |
-| Bank, Channel | huit pistes plus loin, ou une |
+| Bank, Channel | autant de pistes plus loin qu'il y a de tranches, ou une |
 | Play, Stop, Record | le transport ; Stop à l'arrêt revient au début |
 | Rewind, Forward | mesure par mesure, tant qu'ils sont tenus |
 | Molette | temps par temps ; avec [[Shift]], par quart de temps |
+| Scrub | la molette avance par quarts de temps et fait entendre le morceau en tournant (sauf si une piste est en mode Write) |
+| Flèches | haut et bas, la piste sélectionnée ; gauche et droite, les marqueurs |
+| Zoom | les flèches zooment la timeline et la hauteur des pistes |
+| Read, Write, Touch, Latch, Trim | le mode d'automation des pistes sélectionnées ; Read à nouveau le désactive |
+| F1 à F8 | les commandes choisies dans les préférences |
 | SMPTE/Beats | la position en minutes et secondes, ou en mesures et temps |
 | Cycle, Click, Marker, Save, Undo | boucle, métronome, nouveau marqueur, enregistrer, annuler ([[Shift]] : rétablir) |
 
-L'afficheur montre le nom des pistes et leur panoramique, ou le niveau du fader touché ; les
-vumètres montrent le niveau des pistes, et le compteur la position. Les pistes sont celles que le mixeur montre : celles d'un bus replié sont sautées.
+L'afficheur montre le nom des pistes et ce que règlent les encodeurs, ou la valeur du contrôle
+tenu en main ; les vumètres montrent le niveau des pistes, et le compteur la position. Sur une
+X-Touch, les noms prennent la couleur des pistes.
 
-Plusieurs surfaces côte à côte, ainsi que les sends et les effets sur les encodeurs, ne sont pas
-encore pris en charge. Si une surface se comporte mal, *Copier le journal* dans les mêmes
+**Ce que règlent les encodeurs** se choisit avec les boutons d'assignation :
+
+| Bouton | Encodeurs |
+|---|---|
+| Pan | le panoramique de chaque piste |
+| Send | le send de chaque piste vers un bus ; à nouveau, vers le bus suivant. Enfoncer un encodeur coupe le send |
+| Plug-in | les effets de la piste sélectionnée : enfoncez un encodeur pour en ouvrir un, avec [[Shift]] pour le contourner. Puis ses paramètres, page par page : gauche et droite changent de page, haut et bas d'effet ; Plug-in à nouveau revient à la liste |
+| EQ, Instrument | les paramètres de l'égaliseur (sa sortie et les bandes utilisées), ou de l'instrument, de la piste sélectionnée |
+| Flip | les faders règlent ce que réglaient les encodeurs, et les encodeurs les niveaux |
+
+Enfoncer l'encodeur d'un paramètre lui rend sa valeur par défaut, ou passe au choix suivant. Les
+paramètres tournés pendant la lecture s'écrivent comme les faders, selon le mode d'automation de
+la piste.
+
+**Les pistes montrées** sont celles que le mixeur montre : celles d'un bus replié sont sautées.
+Les boutons de vue n'en gardent qu'une sorte : Audio tracks, MIDI tracks et Instruments (pistes
+d'instrument), Aux (bus alimentés par des sends), Buses, Inputs (pistes armées) et User (VCA). Le
+même bouton à nouveau, ou Global view, les montre toutes.
+
+**Les unités d'extension** ajoutent huit tranches chacune, à gauche ou à droite de l'unité
+principale : *Ajouter une unité d'extension* dans les mêmes préférences, puis choisissez ses ports.
+
+Le protocole HUI n'est pas pris en charge. Si une surface se comporte mal, *Copier le journal* dans les mêmes
 préférences et collez-le dans un rapport de bug, avec le modèle : il contient les messages MIDI
 échangés, et le nom des pistes affichées.
