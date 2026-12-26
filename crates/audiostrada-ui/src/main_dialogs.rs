@@ -8,6 +8,7 @@ impl AudioStradaApp {
             mixer::save_chain_dialog(ctx, &mut doc);
             add_tracks::dialog(ctx, &mut doc);
         }
+        self.template_window(ctx);
         if let Some(pending) = self.pending.clone() {
             let title = self.doc.borrow().title();
             let mut choice = None;
@@ -117,8 +118,12 @@ impl AudioStradaApp {
                         });
                     }
                 });
+            let untitled = offer.project.is_none();
             if !open && choice.is_none() {
                 self.recovery = None;
+                if untitled {
+                    self.start_from_default();
+                }
             }
             if let Some(recover) = choice {
                 self.recovery = None;
@@ -135,6 +140,8 @@ impl AudioStradaApp {
                     autosave::discard(&offer.autosave);
                     if let Some(file) = offer.project {
                         self.perform(ctx, Pending::Open(file, self.recovery_tab));
+                    } else {
+                        self.start_from_default();
                     }
                 }
             }

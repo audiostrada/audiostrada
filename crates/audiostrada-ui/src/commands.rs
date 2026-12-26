@@ -1,6 +1,7 @@
 //! The application's commands: what each `Action` does, and showing the panel it needs.
 
 use super::*;
+use crate::templates::Kind;
 
 impl AudioStradaApp {
     /// Runs a user command, whatever triggered it (menu, shortcut, palette, button).
@@ -12,7 +13,14 @@ impl AudioStradaApp {
         match action {
             Action::NewProject => self.request(ctx, Pending::New),
             Action::OpenProject => dialogs::start(ctx, "open-project", dialogs::pick_project),
-            Action::NewProjectTab => self.add_tab(Document::new(self.dirs.clone())),
+            Action::NewProjectTab => {
+                let doc = self.fresh();
+                self.add_tab(doc);
+            }
+            Action::NewFromTemplate => template_window::choose(ctx, Kind::Project),
+            Action::SaveAsTemplate => {
+                template_window::save(ctx, Kind::Project, &mut self.doc.borrow_mut());
+            }
             Action::OpenProjectInTab => {
                 dialogs::start(ctx, "open-project-tab", dialogs::pick_project);
             }
@@ -373,6 +381,10 @@ impl AudioStradaApp {
             Action::AddTracks => {
                 let at = add_tracks::below_selection(&self.doc.borrow());
                 add_tracks::open(ctx, at);
+            }
+            Action::AddFromTemplate => template_window::choose(ctx, Kind::Tracks),
+            Action::SaveTracksAsTemplate => {
+                template_window::save(ctx, Kind::Tracks, &mut self.doc.borrow_mut());
             }
             Action::ModeSlip => self.edit.mode = EditMode::Slip,
             Action::ModeShuffle => self.edit.mode = EditMode::Shuffle,

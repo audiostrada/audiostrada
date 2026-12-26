@@ -15,6 +15,23 @@ crash, it offers to recover the unsaved work at the next start, saying how long 
 saved: *Recover* opens it, *Discard* deletes it, and closing the window keeps it for the next
 time.
 
+## Templates
+
+A template is a project ready to work in: its tracks, effects, routing, inputs, colours, tempo and
+settings, with nothing recorded.
+
+- File › *New project from a template…* lists AudioStrada's (band recording, vocals over a backing
+  track, mastering) and yours. *Start every new project from it* makes the chosen one the start of
+  every new project, tab and session; choose *Empty project* or untick it to go back.
+- File › *Save as a template…* keeps the open project under a name. Recordings, MIDI, automation,
+  markers and mix snapshots stay out of it. Saving under a name that exists replaces it. The files
+  of the effects (amp captures, impulses) are copied with it.
+- Select tracks, then Track › *Save the selected tracks as a template…* to keep only these: their
+  effects, sends, routing, inputs and colours. A bus is saved with the tracks it holds.
+- Track › Add › *Add tracks from a template…* adds them to any project, below the selected track.
+  The buses they use are those of the project with the same names; the missing ones are added,
+  with their effects.
+
 ## Undo and versions
 
 Everything can be undone ([[Ctrl+Z]]) and redone ([[Ctrl+Shift+Z]] or [[Ctrl+Y]]), as many steps

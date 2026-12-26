@@ -39,7 +39,7 @@ impl AudioStradaApp {
     }
 
     /// Reads the project of tab `i`.
-    fn with_tab<R>(&self, i: usize, read: impl FnOnce(&Document) -> R) -> Option<R> {
+    pub(crate) fn with_tab<R>(&self, i: usize, read: impl FnOnce(&Document) -> R) -> Option<R> {
         match self.tabs.get(i)? {
             Some(parked) => Some(read(&parked.doc)),
             None => Some(read(&self.doc.borrow())),
@@ -143,7 +143,8 @@ impl AudioStradaApp {
     pub(crate) fn close_current_tab(&mut self) {
         self.doc.borrow_mut().discard_autosave();
         if self.tabs.len() == 1 {
-            self.replace(Document::new(self.dirs.clone()));
+            let doc = self.fresh();
+            self.replace(doc);
             return;
         }
         let to = if self.current + 1 < self.tabs.len() {
@@ -187,7 +188,7 @@ impl AudioStradaApp {
     }
 
     pub(crate) fn any_unsaved(&self) -> bool {
-        (0..self.tabs.len()).any(|i| self.with_tab(i, |d| d.history().is_dirty()) == Some(true))
+        (0..self.tabs.len()).any(|i| self.with_tab(i, Document::is_unsaved) == Some(true))
     }
 
     /// While quitting, the current project being dealt with: closes the background projects
@@ -313,7 +314,10 @@ impl AudioStradaApp {
         match clicked {
             Some(TabClick::Show(i)) => self.switch_tab(i),
             Some(TabClick::Close(i)) => self.close_tab(ui.ctx(), i),
-            Some(TabClick::New) => self.add_tab(Document::new(self.dirs.clone())),
+            Some(TabClick::New) => {
+                let doc = self.fresh();
+                self.add_tab(doc);
+            }
             None => {}
         }
     }
@@ -395,6 +399,14 @@ mod tests {
         assert_eq!(app.views.borrow().timeline.selection, [ClipId(7)]);
         app.cycle_tab(1);
         assert_eq!(app.current, 0, "around the ends");
+    }
+
+    #[test]
+    fn the_last_tab_closed_leaves_the_template_of_the_new_projects() {
+        let mut app = app();
+        app.prefs.new_project = Some("builtin:band".into());
+        app.close_current_tab();
+        assert_eq!((app.tabs.len(), first_track(&app)), (1, tr("Drums").into()));
     }
 
     #[test]

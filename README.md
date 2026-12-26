@@ -85,9 +85,9 @@ AudioStrada is in active development: features land quickly, and some rough edge
   queue.
 - **Other DAWs**: DAWproject import and export (Bitwig Studio, Studio One, Cubase…), Reaper
   project import.
-- **Workflow**: autosave, crash recovery and project versions, a dockable workspace with
-  detachable panels, full screen on every window, themes, a command palette, and editable
-  shortcuts with AudioStrada, Pro Tools, Logic and Reaper presets.
+- **Workflow**: project and track templates, autosave, crash recovery and project versions, a
+  dockable workspace with detachable panels, full screen on every window, themes, a command
+  palette, and editable shortcuts with AudioStrada, Pro Tools, Logic and Reaper presets.
 - **AI assistants**: Claude, Cursor or Gemini can drive AudioStrada through the Model Context
   Protocol, from the robot button.
 

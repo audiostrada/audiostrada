@@ -101,6 +101,11 @@ fn recording_adds_takes_with_the_latency_offset() {
         doc.update();
     }
     assert!(doc.recording().is_some());
+    doc.history_mut().mark_saved();
+    assert!(
+        doc.is_unsaved() && !doc.is_blank(),
+        "the take is not to be lost"
+    );
     doc.stop_recording();
     processor.render(&mut storage.buffers(64));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

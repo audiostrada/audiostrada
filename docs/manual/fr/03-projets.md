@@ -16,6 +16,26 @@ enregistré au démarrage suivant, en disant il y a combien de temps il a été 
 *Récupérer* l'ouvre, *Abandonner* le supprime, et fermer la fenêtre le garde pour la fois
 suivante.
 
+## Modèles
+
+Un modèle est un projet prêt à servir : ses pistes, effets, routage, entrées, couleurs, tempo et
+réglages, sans rien d'enregistré.
+
+- Fichier › *Nouveau projet à partir d'un modèle…* liste ceux d'AudioStrada (enregistrement d'un
+  groupe, voix sur un instrumental, mastering) et les vôtres. *L'utiliser pour chaque nouveau
+  projet* fait du modèle choisi le départ de chaque nouveau projet, onglet et session ; choisissez
+  *Projet vide* ou décochez la case pour revenir en arrière.
+- Fichier › *Enregistrer comme modèle…* garde le projet ouvert sous un nom. Les enregistrements,
+  le MIDI, l'automation, les repères et les instantanés de mixage n'en font pas partie.
+  Enregistrer sous un nom existant remplace le modèle. Les fichiers des effets (captures d'amplis,
+  réponses impulsionnelles) sont copiés avec lui.
+- Sélectionnez des pistes, puis Piste › *Enregistrer les pistes sélectionnées comme modèle…* pour
+  ne garder qu'elles : effets, envois, routage, entrées et couleurs. Un bus est enregistré avec
+  les pistes qu'il contient.
+- Piste › Ajouter › *Ajouter des pistes à partir d'un modèle…* les ajoute à n'importe quel projet,
+  sous la piste sélectionnée. Les bus qu'elles utilisent sont ceux du projet qui portent les mêmes
+  noms ; ceux qui manquent sont ajoutés, avec leurs effets.
+
 ## Annulation et versions
 
 Tout s'annule ([[Ctrl+Z]]) et se rétablit ([[Ctrl+Shift+Z]] ou [[Ctrl+Y]]), autant d'étapes

@@ -54,6 +54,7 @@ const FRENCH_FILES: &[&str] = &[
     include_str!("../../audiostrada-ui/assets/i18n/fr/dialogs.txt"),
     include_str!("../../audiostrada-ui/assets/i18n/fr/dialogs-a.txt"),
     include_str!("../../audiostrada-ui/assets/i18n/fr/dialogs-b.txt"),
+    include_str!("../../audiostrada-ui/assets/i18n/fr/templates.txt"),
     include_str!("../../audiostrada-ui/assets/i18n/fr/dialogs-c.txt"),
     include_str!("../../audiostrada-ui/assets/i18n/fr/audio-editor.txt"),
 ];

@@ -47,7 +47,8 @@ shape, mute, name, stretch, pitch) and `set_crossfade`. Each call is one undo st
 files themselves are never moved, changed or deleted.
 
 It mixes with the whole console: presets and saved chains (`list_presets`, `load_preset`,
-`save_preset`, `list_chains`, `add_chain`), automation (`read_automation`, `write_automation`:
+`save_preset`, `list_chains`, `add_chain`), templates (`list_templates`,
+`add_from_template`, `save_template`), automation (`read_automation`, `write_automation`:
 volume rides, filter sweeps, sends), sends, buses, VCAs, groups and sidechains (`set_send`,
 `set_routing`, `set_sidechain`, `plugin_outputs`), the console colour (`set_console`), mix snapshots, and
 third-party plugins (`list_plugins`, `add_insert` with a plugin's key, `plugin_params`).
