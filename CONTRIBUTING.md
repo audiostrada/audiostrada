@@ -20,6 +20,9 @@ get their area labels from the files they change. `sh .github/labels.sh` recreat
 
 - `cargo fmt --all`, `cargo clippy --workspace` (no warnings) and `scripts/test.sh` (the tests
   at a low priority, within half the processor: a bare `cargo test` can freeze a desktop).
+- `scripts/coverage.py` tells what the tests leave out (it needs `cargo-llvm-cov`; name the
+  crates you touched, the whole takes a while), `scripts/coverage.py --show mixer/strip` which
+  lines.
 - Interface texts are English keys with a French translation in
   `crates/audiostrada-ui/assets/i18n/fr/` (checked by `every_text_has_its_french`).
 - When users see the change, the manual says so: `docs/manual/en` and `docs/manual/fr`.

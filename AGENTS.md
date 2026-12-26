@@ -40,6 +40,10 @@ The toolchain is pinned in `rust-toolchain.toml`. Edition 2024, `rustfmt` at 100
   stay throttled: `scripts/build.sh` (a release build of `audiostrada` by default), never
   while the tests run. CI keeps a plain `cargo test`: its machines have no one to disturb, and
   the code itself keeps renders and tests off real time.
+- `scripts/coverage.py -p audiostrada-core` measures what the tests run (through
+  `scripts/test.sh`, in `target/cov`, some 15 GB to delete afterwards); `--show <part of a path>`
+  prints the lines missed. Windows' tests are skipped without `AUDIOSTRADA_TEST_X11_KEYS` and a
+  display.
 - **Light sweeps by default.** The interface tests that click everywhere (`test_sweep::script`)
   click three times sparser, and the level tests check every fourth factory sound, unless
   `AUDIOSTRADA_SWEEP=full` is set, as in CI. Set it after changing an editor's layout or a
