@@ -541,19 +541,10 @@ mod tests {
         let found = |saved| find_port(saved, &names);
         assert_eq!(found("Box:Box MIDI 1 16:0"), Some("Box:Box MIDI 1 24:0"));
         assert_eq!(found("Box:Box MIDI 3 16:0"), None);
+        assert_eq!(found(""), None);
         // Two of a kind are told apart by their numbers.
         assert_eq!(found("Box:Box MIDI 1 28:0"), Some("Box:Box MIDI 1 28:0"));
         assert_eq!(lasting("Synth 12"), "Synth 12");
-    }
-
-    #[test]
-    fn a_port_is_found_again_at_another_address() {
-        let names = ["Keys:Keys MIDI 1 20:0", "X-Touch:X-Touch MIDI 1 28:0"].map(str::to_owned);
-        let find = |wanted| find_port(wanted, &names);
-        assert_eq!(find("X-Touch:X-Touch MIDI 1 24:0"), Some(&*names[1]));
-        assert_eq!(find("Keys:Keys MIDI 1 20:0"), Some(&*names[0]));
-        assert_eq!(find("X-Touch:X-Touch MIDI 2 24:0"), None);
-        assert_eq!(find(""), None);
     }
 
     #[test]
