@@ -187,6 +187,6 @@ impl Document {
             return None;
         }
         let first = tempo.signatures()[0];
-        Some(tempo.with_start(bpm, first.numerator, first.denominator))
+        Some(tempo.with_playing(0.0, bpm, first.numerator, first.denominator))
     }
 }

@@ -132,6 +132,7 @@ impl Tab {
                 "Compact mixer",
                 "Timeline",
                 "Master track in the timeline",
+                "Tempo lane in the timeline",
                 "Transport",
             ],
             Tab::General => {
@@ -589,7 +590,8 @@ impl PreferencesWindow {
                 ui,
                 tr("Timeline"),
                 Some(tr(
-                    "The master at the top of the timeline, to draw its automation.",
+                    "The master at the top of the timeline, to draw its automation, and the tempo \
+                     lane, to change the tempo and the time signature along the song.",
                 )),
                 |ui| {
                     changed |= ui
@@ -597,6 +599,9 @@ impl PreferencesWindow {
                             &mut prefs.timeline_master,
                             tr("Master track in the timeline"),
                         )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut prefs.timeline_tempo, tr("Tempo lane in the timeline"))
                         .changed();
                 },
             );

@@ -326,7 +326,7 @@ fn insert_tempo(project: &mut Project, at: u64, length: u64) {
 }
 
 /// Moves the loop and punch ranges; one left empty goes.
-fn map_ranges(project: &mut Project, map: impl Fn(u64) -> u64) {
+pub(crate) fn map_ranges(project: &mut Project, map: impl Fn(u64) -> u64) {
     for range in [&mut project.loop_range, &mut project.punch_range] {
         *range = range.map(|(a, b)| (map(a), map(b))).filter(|(a, b)| b > a);
     }

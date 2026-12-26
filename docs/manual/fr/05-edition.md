@@ -239,7 +239,7 @@ playlist, automation.
   hauteur par défaut), ou [[Alt]]+molette et [[Ctrl+Shift+Up]] / [[Ctrl+Shift+Down]] pour toutes
   les pistes. **Compact**, au-dessus des en-têtes de pistes, ramène toutes les pistes à leur
   hauteur minimale ; un second clic leur rend leur hauteur. **Piste master** à côté affiche ou
-  masque la piste du master.
+  masque la piste du master, **Tempo** la piste de tempo.
 - **Vue d'ensemble** : la bande sous les pistes montre toute la chanson en miniature, la partie
   visible encadrée. Glissez le cadre pour défiler, ses bords pour zoomer, double-cliquez pour tout
   voir.
@@ -251,6 +251,32 @@ playlist, automation.
   marqueur ici*. Cliquez sur un marqueur, son drapeau ou son nom, pour y placer la tête de
   lecture ; glissez-le pour le déplacer ; double-cliquez dessus pour le renommer (Entrée garde le
   nom, Échap annule).
+
+## Changements de tempo
+
+*Affichage > Piste de tempo dans la timeline*, ou **Tempo** au-dessus des en-têtes de pistes,
+montre sous la règle le tempo en paliers, avec les métriques au-dessus.
+
+- **Double-cliquez** sur la ligne pour ajouter un changement de tempo sur le temps le plus proche,
+  ou sur la bande du haut pour ajouter une métrique au début de la mesure la plus proche, puis
+  tapez sa valeur (*92,5*, *7/8*). Double-cliquez sur un changement pour taper une autre valeur. Le
+  menu du clic droit sur la règle les ajoute aussi.
+- **Glissez** un changement de côté pour le déplacer : il se cale sur la grille quand l'aimant est
+  actif, sur les temps sinon, n'importe où avec [[Ctrl]]. Glissez-le, ou la ligne qui le suit, vers
+  le haut ou le bas pour régler son tempo ; [[Shift]] règle les dixièmes.
+- **Clic droit** sur un changement pour taper sa valeur ou le supprimer. Les premiers, au début du
+  morceau, restent.
+
+Un changement déplace les mesures qui le suivent. Les clips MIDI les suivent. Avec **L'audio suit
+les mesures**, les clips audio commencent eux aussi sur le même temps, comme les marqueurs, la
+boucle et l'automation ; leur son n'est pas étiré (*Caler sur le tempo du projet*, dans le menu
+des clips, s'en charge), et les clips qui se touchent sur une piste, ou enregistrés ensemble
+sur plusieurs, se déplacent ensemble, sans ouvrir de coupe ni décaler les prises entre elles.
+Décochez-le pour les laisser à leur place dans le temps. Une piste gelée dont les
+clips se déplacent est dégelée.
+
+Avec un seul tempo pour tout le morceau, l'audio garde toujours sa place dans le temps : réglez le
+tempo d'un enregistrement dans la barre de transport.
 
 ## Formes d'onde
 

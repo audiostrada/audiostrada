@@ -33,7 +33,8 @@ AudioStrada is in active development: features land quickly, and some rough edge
 - **Recording**: punch-in, loop recording with every pass on its own take lane, comping,
   playlists, metronome with a count-in that clicks even from the first bar, pre-roll, input latency compensation, a monitoring mode per track and a low-latency mode to play through the effects.
 - **Editing**: Smart Tool, fades and crossfades, clip gain, Slip, Shuffle and Grid modes, time
-  ranges, markers, time-stretch and transpose, clips matched to the project tempo. An audio
+  ranges, markers, tempo and time signature changes on their own lane, time-stretch and
+  transpose, clips matched to the project tempo. An audio
   editor finds silences, breaths, sibilants, clicks and clipping and lets you retouch them
   with the mouse, right on the waveform, every retouch dosable and undoable, another track
   drawn under the clip to line them up.

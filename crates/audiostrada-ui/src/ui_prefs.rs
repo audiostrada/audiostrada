@@ -254,6 +254,8 @@ pub struct UiPrefs {
     pub master_left: bool,
     /// The master's band at the top of the timeline, with its automation.
     pub timeline_master: bool,
+    /// The tempo lane under the timeline's ruler.
+    pub timeline_tempo: bool,
     /// The timeline's tool.
     #[serde(default)]
     pub timeline_tool: crate::timeline::Tool,
@@ -310,6 +312,7 @@ impl Default for UiPrefs {
             mixer_compact: false,
             master_left: false,
             timeline_master: false,
+            timeline_tempo: false,
             timeline_tool: crate::timeline::Tool::Smart,
             counter: crate::transport::Counter::default(),
             transport_bottom: false,

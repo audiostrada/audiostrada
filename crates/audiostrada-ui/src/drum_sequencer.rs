@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use audiostrada_core::routing::Channel;
+use audiostrada_core::tempo::TempoMap;
 use audiostrada_core::{ClipId, Note, TrackId};
 use audiostrada_dsp::drums::{LAYOUT, VOICES, voice_of};
 use eframe::egui::{
@@ -789,8 +790,134 @@ pub(crate) fn selected_clips_id() -> egui::Id {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DraggedRhythm(pub usize);
 
-/// What each bar of a drum pattern plays, when it has variations.
-pub(crate) fn clip_chain(
+/// A pattern laid on even steps, as if its first tempo played throughout: the sequencer works
+/// there, whatever the tempo changes met on the way.
+struct Even<'a> {
+    tempo: &'a TempoMap,
+    rate: u32,
+    /// Where the pattern starts in the project, and in its content.
+    start: u64,
+    offset: u64,
+    beat: f64,
+    /// Samples of a beat at its start.
+    length: f64,
+    /// A single tempo from its start on: nothing to convert.
+    plain: bool,
+}
+
+impl<'a> Even<'a> {
+    fn new(project: &'a audiostrada_core::Project, start: u64, offset: u64) -> Self {
+        let (tempo, rate) = (&project.tempo, project.sample_rate);
+        let beat = tempo.beat_playing(start, rate);
+        Self {
+            tempo,
+            rate,
+            start,
+            offset,
+            beat,
+            length: 60.0 / tempo.bpm_at_beat(beat) * f64::from(rate),
+            plain: tempo.tempos().iter().all(|t| t.beat <= beat),
+        }
+    }
+
+    fn of(project: &'a audiostrada_core::Project, clip: &audiostrada_core::Clip) -> Self {
+        Self::new(project, clip.start, clip.offset)
+    }
+
+    /// Content time laid even, never before the first step: what is cut off plays nowhere.
+    fn lay(&self, time: u64) -> u64 {
+        if self.plain || time < self.offset {
+            return time;
+        }
+        let at = self.start + (time - self.offset);
+        let beats = self.tempo.sample_to_beat(at, self.rate) - self.beat;
+        self.offset + (beats.max(0.0) * self.length).round() as u64
+    }
+
+    fn back(&self, time: u64) -> u64 {
+        if self.plain || time < self.offset {
+            return time;
+        }
+        let beat = self.beat + (time - self.offset) as f64 / self.length;
+        self.offset
+            + self
+                .tempo
+                .beat_to_sample(beat, self.rate)
+                .saturating_sub(self.start)
+    }
+
+    fn clip(&self, clip: &audiostrada_core::Clip) -> audiostrada_core::Clip {
+        let mut laid = clip.clone();
+        if self.plain {
+            return laid;
+        }
+        laid.length = self
+            .lay(clip.offset + clip.length)
+            .saturating_sub(clip.offset)
+            .max(1);
+        if let Some(notes) = laid.notes.as_mut() {
+            for n in Arc::make_mut(notes) {
+                let end = self.lay(n.start + n.length);
+                n.start = self.lay(n.start);
+                n.length = end.saturating_sub(n.start).max(1);
+            }
+        }
+        laid
+    }
+
+    /// Notes laid even back to their time; those `before` had stay where they were exactly.
+    fn notes_back(&self, mut notes: Vec<Note>, before: &[Note]) -> Vec<Note> {
+        if self.plain {
+            return notes;
+        }
+        let span = |n: &Note| {
+            let start = self.lay(n.start);
+            (
+                n.key,
+                start,
+                self.lay(n.start + n.length).saturating_sub(start).max(1),
+            )
+        };
+        let known: std::collections::HashMap<_, _> = before
+            .iter()
+            .map(|n| (span(n), (n.start, n.length)))
+            .collect();
+        for n in &mut notes {
+            (n.start, n.length) = known
+                .get(&(n.key, n.start, n.length))
+                .copied()
+                .unwrap_or_else(|| {
+                    let start = self.back(n.start);
+                    let end = self.back(n.start + n.length);
+                    (start, end.saturating_sub(start).max(1))
+                });
+        }
+        notes
+    }
+
+    fn length_back(&self, length: u64) -> u64 {
+        self.back(self.offset + length) - self.offset
+    }
+}
+
+/// Where the bars of a pattern start in the project, up to its end, and what each plays.
+pub(crate) fn clip_bars(
+    project: &audiostrada_core::Project,
+    clip: &audiostrada_core::Clip,
+) -> Option<(Vec<u64>, Vec<u8>)> {
+    if clip.variations.is_empty() {
+        return None;
+    }
+    let even = Even::of(project, clip);
+    let (grid, chain) = clip_chain(project, &even.clip(clip))?;
+    let starts = (0..=chain.len())
+        .map(|b| clip.start + even.length_back((b as f64 * 16.0 * grid.step).round() as u64))
+        .collect();
+    Some((starts, chain))
+}
+
+/// What each bar of a drum pattern laid even plays, when it has variations.
+fn clip_chain(
     project: &audiostrada_core::Project,
     clip: &audiostrada_core::Clip,
 ) -> Option<(Grid, Vec<u8>)> {
@@ -810,9 +937,10 @@ pub(crate) fn set_bar(
     bar: usize,
     variation: u8,
 ) {
-    let Some(clip) = audiostrada_core::edit::clip(project, id).cloned() else {
+    let Some(real) = audiostrada_core::edit::clip(project, id).cloned() else {
         return;
     };
+    let clip = Even::of(project, &real).clip(&real);
     let Some((grid, mut chain)) = clip_chain(project, &clip) else {
         return;
     };
@@ -826,6 +954,8 @@ pub(crate) fn set_bar(
     if fresh {
         notes = build_up(&notes, &grid, bar, swing);
     }
+    let before = real.notes.clone().unwrap_or_default();
+    let notes = Even::of(project, &real).notes_back(notes, &before);
     audiostrada_core::edit::set_notes(project, id, notes);
     if let Some(c) = audiostrada_core::edit::clip_mut(project, id) {
         c.variations = chain;
@@ -841,7 +971,8 @@ pub(crate) fn follow_chains(project: &mut audiostrada_core::Project) {
         .filter(|c| c.is_midi() && !c.variations.is_empty())
         .cloned()
         .collect();
-    for clip in clips {
+    for real in clips {
+        let clip = Even::of(project, &real).clip(&real);
         let Some((grid, chain)) = clip_chain(project, &clip) else {
             continue;
         };
@@ -853,6 +984,8 @@ pub(crate) fn follow_chains(project: &mut audiostrada_core::Project) {
         let notes = clip.notes.clone().unwrap_or_default();
         let swing = swing_of(&notes, &grid, 50.0).unwrap_or(50.0);
         let (notes, chain) = resize(&notes, &grid, &chain[..stored], bars, swing);
+        let before = real.notes.clone().unwrap_or_default();
+        let notes = Even::of(project, &real).notes_back(notes, &before);
         audiostrada_core::edit::set_notes(project, clip.id, notes);
         if let Some(c) = audiostrada_core::edit::clip_mut(project, clip.id) {
             c.variations = chain;
@@ -870,13 +1003,11 @@ pub(crate) fn insert_rhythm(
     bars: usize,
 ) -> Option<ClipId> {
     let rhythm = RHYTHMS.get(k)?;
-    let (rate, tempo) = (project.sample_rate, project.tempo.clone());
-    let beat = tempo.sample_to_beat(start, rate);
-    let step = (tempo.beat_to_sample(beat + 1.0, rate) as f64
-        - tempo.beat_to_sample(beat, rate) as f64)
-        / 4.0;
-    let length = (step * 16.0 * bars as f64).round() as u64;
+    let even = Even::new(project, start, 0);
+    let step = even.length / 4.0;
+    let length = even.length_back((step * 16.0 * bars as f64).round() as u64);
     let (notes, chain) = rhythm_notes(rhythm, bars, step.max(1.0));
+    let notes = even.notes_back(notes, &[]);
     let id = project.add_midi_clip(track, start, length, notes)?;
     if let Some(c) = audiostrada_core::edit::clip_mut(project, id) {
         c.variations = chain;
@@ -926,13 +1057,9 @@ fn grid_of(params: &Params, clip: &audiostrada_core::Clip) -> Grid {
     grid_in(params.doc.project(), clip)
 }
 
-/// The steps of `clip` in `project`, from the tempo at its start.
-pub(crate) fn grid_in(project: &audiostrada_core::Project, clip: &audiostrada_core::Clip) -> Grid {
-    let (rate, tempo) = (project.sample_rate, &project.tempo);
-    let beat = tempo.sample_to_beat(clip.start, rate);
-    let beat_length =
-        tempo.beat_to_sample(beat + 1.0, rate) as f64 - tempo.beat_to_sample(beat, rate) as f64;
-    let step = (beat_length / 4.0).max(1.0);
+/// The steps of `clip`, laid even, in `project`.
+fn grid_in(project: &audiostrada_core::Project, clip: &audiostrada_core::Clip) -> Grid {
+    let step = (Even::of(project, clip).length / 4.0).max(1.0);
     Grid {
         origin: clip.offset as f64,
         step,
@@ -940,15 +1067,35 @@ pub(crate) fn grid_in(project: &audiostrada_core::Project, clip: &audiostrada_co
     }
 }
 
+/// The clip laid even, as the sequencer shows and edits it.
 fn find_clip(params: &Params, id: ClipId) -> Option<audiostrada_core::Clip> {
-    params
-        .doc
-        .project()
+    let project = params.doc.project();
+    project
         .tracks
         .iter()
         .flat_map(|t| &t.clips)
         .find(|c| c.id == id)
-        .cloned()
+        .map(|c| Even::of(project, c).clip(c))
+}
+
+/// Notes and length laid even, back in the time of clip `id`.
+fn real_time(
+    p: &audiostrada_core::Project,
+    id: ClipId,
+    start: u64,
+    notes: Vec<Note>,
+    length: Option<u64>,
+) -> (Vec<Note>, Option<u64>) {
+    let Some(real) = audiostrada_core::edit::clip(p, id) else {
+        return (notes, length);
+    };
+    let even = Even::new(p, start, real.offset);
+    let before = real.notes.as_deref().map_or(&[][..], Vec::as_slice);
+    let before = if start == real.start { before } else { &[] };
+    (
+        even.notes_back(notes, before),
+        length.map(|l| even.length_back(l)),
+    )
 }
 
 /// What the sequencer writes to the clip.
@@ -974,8 +1121,10 @@ fn store(
     let length = write
         .bars
         .map(|b| (b as f64 * 16.0 * grid.step).round() as u64);
+    let start = clip.start;
     let edit = move |p: &mut audiostrada_core::Project| {
-        audiostrada_core::edit::set_notes(p, id, write.notes);
+        let (notes, length) = real_time(p, id, start, write.notes, length);
+        audiostrada_core::edit::set_notes(p, id, notes);
         if let Some(c) = audiostrada_core::edit::clip_mut(p, id) {
             c.variations = chain;
             if let Some(length) = length {
@@ -1174,8 +1323,12 @@ pub fn show(
     let bars = bars_of(&chain, state.variation);
     // The step playing, when the playhead is in the clip.
     let at = params.doc.player().position();
-    let playing = (at >= clip.start && at < clip.start + clip.length)
-        .then(|| ((at - clip.start + clip.offset) as f64 - grid.origin) / grid.step)
+    let end = clip.start + Even::of(params.doc.project(), &clip).length_back(clip.length);
+    let playing = (at >= clip.start && at < end)
+        .then(|| {
+            let at = Even::of(params.doc.project(), &clip).lay(at - clip.start + clip.offset);
+            (at as f64 - grid.origin) / grid.step
+        })
         .filter(|s| *s >= 0.0)
         .map(|s| s.floor() as usize);
 
@@ -1281,17 +1434,45 @@ pub fn show(
             && let Some((notes, chain, v, early)) =
                 add_section(&notes, &grid, &chain, state.variation, section, swing)
         {
-            let bar = (16.0 * grid.step).round() as u64;
             let length = (chain.len() as f64 * 16.0 * grid.step).round() as u64;
             // The intro comes in a bar before, so that the groove stays where it was.
-            let start = (early && clip.start >= bar).then(|| clip.start - bar);
+            let project = params.doc.project();
+            let beat = project.tempo.beat_playing(clip.start, project.sample_rate) - 4.0;
+            let start = (early && beat > -1e-6 && clip.start > 0).then(|| {
+                project
+                    .tempo
+                    .beat_to_sample(beat.max(0.0), project.sample_rate)
+            });
+            // Its notes laid even at the tempo of its new start.
+            let from = start.unwrap_or(clip.start);
+            let to = Even::new(project, from, clip.offset).length / 4.0;
+            let ratio = to / grid.step;
+            let scaled = |t: u64| {
+                let origin = clip.offset;
+                origin + (t.saturating_sub(origin) as f64 * ratio).round() as u64
+            };
+            let notes: Vec<Note> = if (ratio - 1.0).abs() < 1e-9 {
+                notes
+            } else {
+                notes
+                    .into_iter()
+                    .map(|mut n| {
+                        let end = scaled(n.start + n.length);
+                        n.start = scaled(n.start);
+                        n.length = end.saturating_sub(n.start).max(1);
+                        n
+                    })
+                    .collect()
+            };
+            let length = (length as f64 * ratio).round() as u64;
             let (id, name) = (clip.id, section.name().to_owned());
             let label = crate::trf!("Add {name}", name = name.as_str());
             params.doc.history_mut().edit(&label, |p| {
+                let (notes, length) = real_time(p, id, from, notes, Some(length));
                 audiostrada_core::edit::set_notes(p, id, notes);
                 if let Some(c) = audiostrada_core::edit::clip_mut(p, id) {
                     c.variations = chain;
-                    c.length = length;
+                    c.length = length.unwrap_or(c.length);
                     if let Some(start) = start {
                         c.start = start;
                     }
@@ -1442,7 +1623,8 @@ pub fn show(
             if response.clicked() {
                 // Shows its variation, the playhead at the bar's start.
                 state.variation = v;
-                let at = clip.start + (b as f64 * 16.0 * grid.step).round() as u64;
+                let bar = (b as f64 * 16.0 * grid.step).round() as u64;
+                let at = clip.start + Even::of(params.doc.project(), &clip).length_back(bar);
                 params.doc.player_mut().locate(at);
             }
             response.context_menu(|ui| {
@@ -1893,6 +2075,43 @@ mod tests {
         clip.variation_names.insert(4, "Intro 2".into());
         assert_eq!(unique_name(&clip, "Intro", 5), "Intro 3");
         assert_eq!(menu_label(&clip, 4), "Intro 2  (D)");
+    }
+
+    #[test]
+    fn a_pattern_over_a_tempo_change_keeps_its_steps_on_the_beats() {
+        let mut p = audiostrada_core::Project::new("t", 48_000);
+        // Half the tempo from the second bar on.
+        p.tempo = TempoMap::constant(120.0, 4, 4).with_tempo(4.0, 60.0);
+        let t = p.add_track("Drums");
+        let id = insert_rhythm(&mut p, t, 0, 0, 2).unwrap();
+        let clip = audiostrada_core::edit::clip(&p, id).unwrap().clone();
+        assert_eq!(clip.length, 96_000 + 192_000);
+        let (starts, chain) = clip_bars(&p, &clip).unwrap();
+        assert_eq!(starts, [0, 96_000, 288_000]);
+        assert_eq!(chain.len(), 2);
+        // The second bar plays the first one's: the same steps, twice as slow.
+        set_bar(&mut p, id, 1, FREE);
+        set_bar(&mut p, id, 1, A);
+        let after = audiostrada_core::edit::clip(&p, id).unwrap().clone();
+        let notes = after.notes.as_deref().unwrap();
+        let bar = |from: u64, to: u64, beat: u64| -> Vec<(u8, u64)> {
+            let mut steps: Vec<(u8, u64)> = notes
+                .iter()
+                .filter(|n| n.start + 200 >= from && n.start + 200 < to)
+                .map(|n| (n.key, ((n.start + 200 - from) * 4 / beat)))
+                .collect();
+            steps.sort_unstable();
+            steps
+        };
+        let first = bar(0, 96_000, 24_000);
+        assert!(!first.is_empty());
+        assert_eq!(first, bar(96_000, 288_000, 48_000));
+        // What was not touched did not move by a sample.
+        let kept = |c: &audiostrada_core::Clip| -> Vec<Note> {
+            let notes = c.notes.as_deref().unwrap().iter();
+            notes.filter(|n| n.start < 90_000).copied().collect()
+        };
+        assert_eq!(kept(&clip), kept(&after));
     }
 
     #[test]

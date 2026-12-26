@@ -137,36 +137,35 @@ impl PianoRoll {
         }
         // Bars, beats and grid lines, the finer ones only when far enough apart.
         let (tempo, rate) = (&scene.project.tempo, scene.project.sample_rate);
-        let first = tempo
-            .sample_to_beat(frame.t(area.left()), rate)
-            .floor()
-            .max(0.0);
-        let last = tempo.sample_to_beat(frame.t(area.right()), rate).ceil();
-        let px_per_beat = (tempo.beat_to_sample(first + 1.0, rate)
-            - tempo.beat_to_sample(first, rate)) as f32
-            / self.view.zoom as f32;
-        let mut step = self.grid.beats().unwrap_or(1.0).min(1.0);
-        while px_per_beat * step as f32 * 1.0 < 7.0 && step < 4.0 {
-            step *= 2.0;
-        }
-        let mut beat = first;
-        let mut guard = 0;
-        while beat <= last && guard < 6000 {
-            guard += 1;
+        let first = tempo.sample_to_beat(frame.t(area.left()), rate);
+        let last = tempo.sample_to_beat(frame.t(area.right()), rate);
+        let line_at = |beat: f64, alpha: f32| {
             let x = frame.x(tempo.beat_to_sample(beat, rate));
-            let bbt = tempo.beat_to_bbt(beat);
-            let alpha = if bbt.beat == 1 && bbt.tick == 0 && (beat.fract()).abs() < 1e-9 {
-                0.30
-            } else if (beat.fract()).abs() < 1e-9 {
-                0.13
-            } else {
-                0.05
-            };
             painter.line_segment(
                 [pos2(x, area.top()), pos2(x, area.bottom())],
                 Stroke::new(1.0, p.text.gamma_multiply(alpha)),
             );
-            beat += step;
+        };
+        let px = |beat: f64, length: f64| {
+            frame.x(tempo.beat_to_sample(beat + length, rate))
+                - frame.x(tempo.beat_to_sample(beat, rate))
+        };
+        let fine = self.grid.beats().unwrap_or(1.0);
+        let beats = px(first, 1.0) > 7.0;
+        for line in tempo.grid(first, last, beats).take(4000) {
+            if line.count == 1 {
+                line_at(line.beat, 0.30);
+            } else if px(line.beat, line.unit) >= 7.0 {
+                line_at(line.beat, 0.13);
+            }
+            let mut step = fine;
+            while px(line.beat, step) < 7.0 && step < line.unit {
+                step *= 2.0;
+            }
+            let steps = (line.unit / step - 1e-6).max(0.0) as u32;
+            for k in 1..=steps {
+                line_at(line.beat + f64::from(k) * step, 0.05);
+            }
         }
         // Outside the clips, and each clip faintly in its color when there are several.
         let shade = Color32::from_black_alpha(if p.dark { 80 } else { 30 });
@@ -376,49 +375,41 @@ impl PianoRoll {
             pos2(frame.x(scene.clip.end()), ruler.top() + 3.0),
         );
         painter.rect_filled(clip, 1.0, scene.color);
-        let first = tempo
-            .sample_to_beat(frame.t(ruler.left()), rate)
-            .floor()
-            .max(0.0);
-        let last = tempo.sample_to_beat(frame.t(ruler.right()), rate).ceil();
-        let px_per_beat = (tempo.beat_to_sample(first + 1.0, rate)
-            - tempo.beat_to_sample(first, rate)) as f32
-            / self.view.zoom as f32;
-        let mut beat = first;
-        let mut guard = 0;
-        while beat <= last && guard < 4000 {
-            guard += 1;
-            let x = frame.x(tempo.beat_to_sample(beat, rate));
-            let bbt = tempo.beat_to_bbt(beat);
-            let bar = bbt.beat == 1;
-            let tick = if bar { 9.0 } else { 4.0 };
+        let first = tempo.sample_to_beat(frame.t(ruler.left()), rate);
+        let last = tempo.sample_to_beat(frame.t(ruler.right()), rate);
+        let px = |beat: f64, length: f64| {
+            frame.x(tempo.beat_to_sample(beat + length, rate))
+                - frame.x(tempo.beat_to_sample(beat, rate))
+        };
+        for line in tempo.grid(first, last, px(first, 1.0) > 3.0).take(4000) {
+            let x = frame.x(tempo.beat_to_sample(line.beat, rate));
+            let on_bar = line.count == 1;
+            let tick = if on_bar { 9.0 } else { 4.0 };
             painter.line_segment(
                 [pos2(x, ruler.bottom() - tick), pos2(x, ruler.bottom())],
-                Stroke::new(1.0, p.weak.gamma_multiply(if bar { 0.9 } else { 0.5 })),
+                Stroke::new(1.0, p.weak.gamma_multiply(if on_bar { 0.9 } else { 0.5 })),
             );
-            let every = if px_per_beat * 4.0 > 60.0 {
-                1
-            } else {
-                ((60.0 / (px_per_beat * 4.0)).ceil() as u32).next_power_of_two()
-            };
-            if bar && (bbt.bar.saturating_sub(1)) % every == 0 {
+            let length = tempo.signature_at_bar(line.bar - 1).beats_per_bar();
+            let every = ((60.0 / px(line.beat, length).max(0.01)).ceil() as u32)
+                .max(1)
+                .next_power_of_two();
+            if on_bar && (line.bar - 1) % every == 0 {
                 painter.text(
                     pos2(x + 3.0, ruler.top() + 4.0),
                     Align2::LEFT_TOP,
-                    bbt.bar.to_string(),
+                    line.bar.to_string(),
                     FontId::proportional(10.5),
                     p.text,
                 );
-            } else if px_per_beat > 70.0 {
+            } else if px(line.beat, line.unit) > 70.0 {
                 painter.text(
                     pos2(x + 2.0, ruler.top() + 6.0),
                     Align2::LEFT_TOP,
-                    format!("{}.{}", bbt.bar, bbt.beat),
+                    format!("{}.{}", line.bar, line.count),
                     FontId::proportional(9.0),
                     p.weak,
                 );
             }
-            beat += 1.0;
         }
         // A click or drag in the ruler moves the playhead.
         let response = ui.interact(

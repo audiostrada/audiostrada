@@ -203,6 +203,10 @@ pub struct Clip {
     /// follows the clip when moved, and its audio when trimmed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<AutomationLane>,
+    /// Where a tempo change brought it onto the clip before it: while there, the next change
+    /// still moves it by its own beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<u64>,
     /// The audio editor's retouches, played over its source without changing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<Arc<crate::audio_edit::AudioEdits>>,
@@ -375,6 +379,7 @@ impl Clip {
             variations: Vec::new(),
             variation_names: BTreeMap::new(),
             take: None,
+            pushed: None,
             edits: None,
             inserts: Vec::new(),
             automation: Vec::new(),
@@ -864,6 +869,10 @@ pub struct Project {
     /// The loop range is kept, but playback does not loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loop_off: bool,
+    /// Tempo changes along the song move the MIDI clips only: the audio clips, the markers, the
+    /// loop and the automation keep their time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_keeps_time: bool,
     /// Read from older projects only: the loop is the time selection now, always.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loop_fixed: bool,
@@ -1075,6 +1084,7 @@ impl Project {
             all_fx_off: false,
             all_fx_matched: false,
             loop_off: false,
+            audio_keeps_time: false,
             loop_fixed: false,
             console: Default::default(),
             console_noise: false,

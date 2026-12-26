@@ -393,7 +393,13 @@ impl Document {
         if parts.is_empty() {
             return Err(tr("there are no MIDI notes to export").into());
         }
-        let bytes = audiostrada_midi::file::export(&parts, tempo.bpm_at_beat(0.0))?;
+        let tempos: Vec<(f64, f64)> = tempo.tempos().iter().map(|t| (t.beat, t.bpm)).collect();
+        let signatures: Vec<(f64, u32, u32)> = tempo
+            .signatures()
+            .iter()
+            .map(|s| (tempo.bar_start(s.bar), s.numerator, s.denominator))
+            .collect();
+        let bytes = audiostrada_midi::file::export(&parts, &tempos, &signatures)?;
         std::fs::write(path, bytes).map_err(|e| e.to_string())
     }
 }

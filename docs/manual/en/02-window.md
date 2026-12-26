@@ -11,9 +11,11 @@ From left to right:
 - **Loop**, **punch**, **metronome**, **REF** (listen to a reference track) and the stopwatch of
   the **low latency mode** (see *Recording*).
 - **The counter**: bars.beats.ticks, with the clock time below.
-- **Tempo and signature**: drag or type the tempo, choose the time signature. **TAP** sets the
-  tempo from your clicks: click on the beat at least twice; after a two-second pause, it starts
-  over. MIDI clips keep their bars and beats when the tempo changes, audio clips their time.
+- **Tempo and signature**, those at the playhead: drag or type the tempo, choose the time
+  signature. **TAP** sets the tempo from your clicks: click on the beat at least twice; after a
+  two-second pause, it starts over. MIDI clips keep their bars and beats when the tempo changes,
+  audio clips their time. For a tempo that changes along the song, see *Tempo changes* in
+  *Editing*.
 - **DSP** shows the processing load and any dropout; the **meter** on the right shows the master's
   level and short-term loudness.
 

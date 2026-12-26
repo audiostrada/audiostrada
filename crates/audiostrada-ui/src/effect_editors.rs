@@ -299,7 +299,10 @@ impl EditorParams for Params<'_> {
     }
 
     fn tempo(&self) -> f64 {
-        self.doc.project().tempo.bpm_at_beat(0.0)
+        let project = self.doc.project();
+        let position = self.doc.player().position();
+        let beat = project.tempo.sample_to_beat(position, project.sample_rate);
+        project.tempo.bpm_at_beat(beat)
     }
 
     fn notify(&mut self, message: String) {

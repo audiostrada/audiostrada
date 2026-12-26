@@ -1344,8 +1344,8 @@ Baisser l'écoute de 20 dB, pour parler ou répondre au téléphone ; jamais l'e
 Hear left and right summed, to check the mix in mono; never the export
 Écouter la gauche et la droite additionnées, pour vérifier le mix en mono ; jamais l'export
 
-The master at the top of the timeline, to draw its automation.
-Le master en haut de la timeline, pour dessiner son automation.
+The master at the top of the timeline, to draw its automation, and the tempo lane, to change the tempo and the time signature along the song.
+Le master en haut de la timeline, pour dessiner son automation, et la piste de tempo, pour changer le tempo et la métrique au fil du morceau.
 
 LUFS
 LUFS

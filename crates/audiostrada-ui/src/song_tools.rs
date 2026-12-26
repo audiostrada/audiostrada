@@ -34,7 +34,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "set_tempo_map",
-            "Tempo and time signature changes over the song: tempos [{beat, bpm}] (beat 0 first), signatures [{bar (0-based), numerator, denominator}]. Clips keep their place in seconds.",
+            "Tempo and time signature changes over the song: tempos [{beat, bpm}] (beat 0 first), signatures [{bar (0-based), numerator, denominator}]. MIDI clips keep their beats; audio clips start on the same beat too (not stretched) unless the project says they keep their time.",
             json!({"tempos": {"type": "array"}, "signatures": {"type": "array"}}),
             &["tempos"],
         ),
@@ -249,8 +249,9 @@ pub fn call(
                     return Err("`tempos` is empty".into());
                 }
                 let map = TempoMap::new(tempos, signatures);
-                doc.history_mut()
-                    .edit("Tempo map", |p| edit::set_tempo(p, map));
+                if !doc.change_tempo("Tempo map", None, None, |_| map) {
+                    return Err("the tempo cannot change while recording".into());
+                }
                 Ok(json!("ok"))
             }
             "transform_midi" => {

@@ -428,6 +428,15 @@ impl AudioStradaApp {
                 self.prefs.timeline_master = shown;
                 self.ui_changed();
             }
+            Action::TempoLane => {
+                let shown = {
+                    let mut views = self.views.borrow_mut();
+                    views.timeline.show_tempo = !views.timeline.show_tempo;
+                    views.timeline.show_tempo
+                };
+                self.prefs.timeline_tempo = shown;
+                self.ui_changed();
+            }
             Action::MasterOnLeft => {
                 let left = {
                     let mut views = self.views.borrow_mut();

@@ -1027,7 +1027,7 @@ impl TimelineView {
     }
 
     /// The corner over the headers: *Compact*, which brings the tracks to their smallest height
-    /// and back, and the master track shown or not.
+    /// and back, the master track and the tempo lane shown or not.
     pub(super) fn corner(&mut self, ui: &mut Ui, corner: Rect) {
         let compact = self.compact_from.is_some();
         let master = self.show_master;
@@ -1060,6 +1060,18 @@ impl TimelineView {
                     .clicked()
                 {
                     self.requests.push(Action::MasterTrack);
+                }
+                // Left to the View menu when the headers are narrow.
+                if corner.width() >= 215.0
+                    && ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(tr("Tempo")).size(11.5))
+                                .selected(self.show_tempo),
+                        )
+                        .on_hover_text(tr("Shows or hides the tempo lane"))
+                        .clicked()
+                {
+                    self.requests.push(Action::TempoLane);
                 }
             },
         );

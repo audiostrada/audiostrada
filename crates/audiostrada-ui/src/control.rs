@@ -712,9 +712,11 @@ pub fn call_tool(
             if ![1, 2, 4, 8, 16].contains(&denominator) {
                 return Err("`denominator` is 1, 2, 4, 8 or 16".into());
             }
-            doc.history_mut().edit(tr("Tempo"), |p| {
-                edit::set_tempo(p, TempoMap::constant(bpm, numerator, denominator))
-            });
+            if !doc.change_tempo(tr("Tempo"), None, None, |_| {
+                TempoMap::constant(bpm, numerator, denominator)
+            }) {
+                return Err("the tempo cannot change while recording".into());
+            }
             Ok(json!("ok"))
         }
         "add_marker" => {

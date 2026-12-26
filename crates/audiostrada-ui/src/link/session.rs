@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(doc.project().tempo.tempos()[0].bpm, 133.0);
 
         doc.history_mut().edit("Tempo", |p| {
-            let tempo = p.tempo.with_start(97.5, 4, 4);
+            let tempo = p.tempo.with_playing(0.0, 97.5, 4, 4);
             audiostrada_core::edit::set_tempo(p, tempo);
         });
         session.step(&mut doc, true);

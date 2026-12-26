@@ -617,19 +617,34 @@ pub fn fades_in_range(project: &mut Project, tracks: &[TrackId], start: u64, end
 }
 
 /// Changes the tempo map. MIDI clips keep their place in bars and beats, with their notes and
-/// controllers, as on ticks-based tracks; audio clips stay at their time.
+/// controllers, as on ticks-based tracks. When the tempo changes along the song, the rest starts
+/// on the same beats too, unless `audio_keeps_time`: audio clips (without stretching their
+/// sound), markers, ranges and automation. A single tempo for the whole song leaves them at
+/// their time: that is how a recording gets its tempo.
 pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
     let rate = project.sample_rate;
-    let old = std::mem::replace(&mut project.tempo, tempo);
-    let new = &project.tempo;
-    let map = |sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
+    let old = std::mem::replace(&mut project.tempo, tempo.clone());
+    let new = tempo;
+    if old.tempos() == new.tempos() {
+        return;
+    }
+    let changes = old.tempos().len() > 1 || new.tempos().len() > 1;
+    let follow = changes && !project.audio_keeps_time;
+    let map = &|sample: u64| new.beat_to_sample(old.sample_to_beat(sample, rate), rate);
+    let mut moved = Vec::new();
+    if follow {
+        move_audio(project, map, &mut moved);
+    }
     for track in &mut project.tracks {
-        for clip in std::sync::Arc::make_mut(track).all_clips_mut() {
+        let mut track_moved = false;
+        let track = std::sync::Arc::make_mut(track);
+        for clip in track.all_clips_mut() {
             if !clip.is_midi() {
                 continue;
             }
             let origin = clip.start.saturating_sub(clip.offset);
             let (start, end, new_origin) = (map(clip.start), map(clip.end()), map(origin));
+            track_moved |= (start, end) != (clip.start, clip.end());
             let Some(notes) = clip.notes.as_mut() else {
                 continue;
             };
@@ -649,6 +664,238 @@ pub fn set_tempo(project: &mut Project, tempo: TempoMap) {
             clip.offset = start.saturating_sub(new_origin);
             clamp_fades(clip);
         }
+        for clips in std::iter::once(&mut track.clips)
+            .chain(track.alternates.iter_mut().map(|p| &mut p.clips))
+            .chain(track.takes.iter_mut().map(|p| &mut p.clips))
+        {
+            clips.sort_by_key(|c| (c.start, c.id));
+        }
+        if track_moved {
+            moved.push(track.id);
+        }
+    }
+    if follow {
+        move_automation(&mut project.master.automation, &[], map);
+        for marker in &mut project.markers {
+            marker.position = map(marker.position);
+        }
+        crate::section::map_ranges(project, map);
+    }
+    // What was rendered to play frozen no longer plays at the right place.
+    let stale: Vec<TrackId> = project
+        .tracks
+        .iter()
+        .filter(|t| t.frozen.is_some())
+        .map(|t| t.id)
+        .filter(|&id| {
+            crate::routing::subtree(project, id)
+                .iter()
+                .any(|t| moved.contains(t))
+        })
+        .collect();
+    for id in stale {
+        if let Some(track) = project.track_mut(id) {
+            track.frozen = None;
+        }
+    }
+}
+
+/// Moves the points of a track's lanes with the audio under them (`spans`: start, end, new
+/// start), the others by `map`, in the same order.
+fn move_automation(
+    lanes: &mut [crate::automation::AutomationLane],
+    spans: &[(u64, u64, u64)],
+    map: impl Fn(u64) -> u64,
+) -> bool {
+    let mut moved = false;
+    for lane in lanes {
+        let mut last = 0;
+        for point in &mut lane.points {
+            let under = spans
+                .iter()
+                .rfind(|s| s.0 <= point.time && point.time < s.1);
+            let time = under.map_or_else(|| map(point.time), |s| s.2 + (point.time - s.0));
+            let time = time.max(last);
+            last = time;
+            moved |= time != point.time;
+            point.time = time;
+        }
+    }
+    moved
+}
+
+/// An audio clip playing, and the first of those it moves with.
+struct Piece {
+    track: usize,
+    start: u64,
+    end: u64,
+    /// Where the start of its recording would be, and its stretch.
+    origin: (i64, u64),
+    /// Brought there by a tempo change: it keeps its own beat.
+    pushed: bool,
+    with: usize,
+}
+
+fn origin(clip: &Clip) -> (i64, u64) {
+    (
+        clip.start as i64 - clip.offset as i64,
+        clip.stretch.to_bits(),
+    )
+}
+
+/// The audio clips playing and what moves as one: those that touch on a track, so that no cut
+/// opens, and what was recorded or is edited together on several, so that it stays in time.
+fn audio_pieces(project: &Project) -> Vec<Piece> {
+    fn root(pieces: &[Piece], mut i: usize) -> usize {
+        while pieces[i].with != i {
+            i = pieces[i].with;
+        }
+        i
+    }
+    fn join(pieces: &mut [Piece], a: usize, b: usize) {
+        let (a, b) = (root(pieces, a), root(pieces, b));
+        pieces[a.max(b)].with = a.min(b);
+    }
+    // Joins what overlaps, or touches, among pieces sorted by start.
+    fn sweep(pieces: &mut [Piece], order: &[usize], touch: bool) {
+        let mut last: Option<usize> = None;
+        for &i in order {
+            let meets = last.is_some_and(|l| {
+                pieces[i].start < pieces[l].end || touch && pieces[i].start == pieces[l].end
+            });
+            if let Some(l) = last
+                && meets
+                && !(touch && pieces[i].pushed)
+            {
+                join(pieces, l, i);
+            }
+            if last.is_none_or(|l| pieces[i].end >= pieces[l].end) {
+                last = Some(i);
+            }
+        }
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (track, t) in project.tracks.iter().enumerate() {
+        for c in t.clips.iter().filter(|c| !c.is_midi()) {
+            pieces.push(Piece {
+                track,
+                start: c.start,
+                end: c.end(),
+                origin: origin(c),
+                pushed: c.pushed == Some(c.start),
+                with: pieces.len(),
+            });
+        }
+    }
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by_key(|&i| (pieces[i].track, pieces[i].start));
+    for run in order
+        .chunk_by(|&a, &b| pieces[a].track == pieces[b].track)
+        .map(<[_]>::to_vec)
+        .collect::<Vec<_>>()
+    {
+        sweep(&mut pieces, &run, true);
+    }
+    order.sort_by_key(|&i| (pieces[i].origin, pieces[i].start));
+    for run in order
+        .chunk_by(|&a, &b| pieces[a].origin == pieces[b].origin)
+        .map(<[_]>::to_vec)
+        .collect::<Vec<_>>()
+    {
+        sweep(&mut pieces, &run, false);
+    }
+    for group in project
+        .groups
+        .iter()
+        .filter(|g| !project.groups_off && g.links(crate::groups::Link::Edit))
+    {
+        let mut run: Vec<usize> = (0..pieces.len())
+            .filter(|&i| group.tracks.contains(&project.tracks[pieces[i].track].id))
+            .collect();
+        run.sort_by_key(|&i| pieces[i].start);
+        sweep(&mut pieces, &run, false);
+    }
+    for i in 0..pieces.len() {
+        pieces[i].with = root(&pieces, i);
+    }
+    pieces
+}
+
+/// Moves the audio clips to where `map` puts the start of what they move with, unstretched, and
+/// the automation of their tracks along. Playlists and takes go with what plays over them.
+/// Adds the tracks where something moved to `moved`.
+fn move_audio(project: &mut Project, map: &impl Fn(u64) -> u64, moved: &mut Vec<TrackId>) {
+    let pieces = audio_pieces(project);
+    let mut first: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+    for p in &pieces {
+        let at = first.entry(p.with).or_insert(p.start);
+        *at = p.start.min(*at);
+    }
+    let place = |with: usize, at: u64| {
+        let first = first[&with];
+        map(first).saturating_add_signed(at as i64 - first as i64)
+    };
+    let mut fades = Vec::new();
+    for (index, track) in project.tracks.iter_mut().enumerate() {
+        let mine: Vec<&Piece> = pieces.iter().filter(|p| p.track == index).collect();
+        let track = std::sync::Arc::make_mut(track);
+        let before = track.clips.clone();
+        let mut spans: Vec<(u64, u64, u64)> = mine
+            .iter()
+            .map(|p| (p.start, p.end, place(p.with, p.start)))
+            .collect();
+        spans.sort_unstable();
+        let mut here = move_automation(&mut track.automation, &spans, map);
+        let mut playing = mine.iter();
+        let mut met: Vec<(u64, u64, usize)> = Vec::new();
+        let mut changed = false;
+        for clip in track.clips.iter_mut().filter(|c| !c.is_midi()) {
+            let Some(p) = playing.next() else { break };
+            let start = place(p.with, clip.start);
+            changed |= start != clip.start;
+            clip.start = start;
+            clip.pushed = None;
+            met.push((start, clip.end(), p.with));
+        }
+        for clip in track.clips.iter_mut().filter(|c| !c.is_midi()) {
+            let with = met
+                .iter()
+                .find(|m| m.0 == clip.start && m.1 == clip.end())
+                .map(|m| m.2);
+            // Over another one now, which it is not to stay with once the tempo is back.
+            if met
+                .iter()
+                .any(|m| Some(m.2) != with && m.0 <= clip.start && m.1 >= clip.start)
+            {
+                clip.pushed = Some(clip.start);
+            }
+        }
+        if changed {
+            fades.push((track.id, before));
+        }
+        here |= changed;
+        let others = track
+            .alternates
+            .iter_mut()
+            .chain(track.takes.iter_mut())
+            .flat_map(|p| &mut p.clips);
+        for clip in others.filter(|c| !c.is_midi()) {
+            let (start, end, from) = (clip.start, clip.end(), origin(clip));
+            let over = || mine.iter().filter(|p| p.start < end && p.end > start);
+            let start = over()
+                .find(|p| p.origin == from)
+                .or_else(|| over().find(|p| p.start <= start))
+                .or_else(|| over().next())
+                .map_or_else(|| map(start), |p| place(p.with, start));
+            here |= start != clip.start;
+            clip.start = start;
+        }
+        if here {
+            moved.push(track.id);
+        }
+    }
+    for (track, before) in fades {
+        update_crossfades(project, track, &before);
     }
 }
 
@@ -1400,29 +1647,8 @@ pub fn place_take(project: &mut Project, track: TrackId, mut take: Clip) -> Clip
 /// Nearest grid line to `position`. `beats` is the grid step in quarter notes, or `None` for
 /// whole bars.
 pub fn snap(position: u64, beats: Option<f64>, tempo: &TempoMap, rate: u32) -> u64 {
-    let beat = tempo.sample_to_beat(position, rate);
-    let snapped = match beats {
-        Some(step) if step > 0.0 => (beat / step).round() * step,
-        _ => {
-            let bbt = tempo.beat_to_bbt(beat);
-            let bar_start = tempo.bbt_to_beat(crate::tempo::BarBeatTick {
-                bar: bbt.bar,
-                beat: 1,
-                tick: 0,
-            });
-            let next_bar = tempo.bbt_to_beat(crate::tempo::BarBeatTick {
-                bar: bbt.bar + 1,
-                beat: 1,
-                tick: 0,
-            });
-            if beat - bar_start < next_bar - beat {
-                bar_start
-            } else {
-                next_bar
-            }
-        }
-    };
-    tempo.beat_to_sample(snapped.max(0.0), rate)
+    let beat = tempo.snap_beat(tempo.sample_to_beat(position, rate), beats);
+    tempo.beat_to_sample(beat.max(0.0), rate)
 }
 
 /// Records a take (see [`record_take`]), numbered after the takes of its track and
@@ -2176,6 +2402,183 @@ mod tests {
             audio_start,
             "audio stays"
         );
+    }
+
+    #[test]
+    fn a_tempo_change_along_the_song_keeps_everything_after_it_on_its_beat() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        // Bar 3 (4 s) then bar 5 (8 s), the second cut in two.
+        let source = p.track(t).unwrap().clips[0].source;
+        let track = p.track_mut(t).unwrap();
+        let model = track.clips[0].clone();
+        track.clips.clear();
+        for (id, start, length) in [
+            (901, 0, 1000),
+            (902, 192_000, 20_000),
+            (903, 384_000, 50_000),
+            (904, 434_000, 50_000),
+        ] {
+            track.clips.push(Clip {
+                id: ClipId(id),
+                source,
+                start,
+                length,
+                offset: 0,
+                ..model.clone()
+            });
+        }
+        track.frozen = Some(crate::model::Frozen { source, start: 0 });
+        add_marker(&mut p, 384_000);
+        p.loop_range = Some((384_000, 480_000));
+        p.punch_range = None;
+        let before = p.clone();
+        let starts = |p: &Project| -> Vec<u64> {
+            p.track(t).unwrap().clips.iter().map(|c| c.start).collect()
+        };
+        // Half the tempo from bar 4 (6 s) on: bar 5 starts at 10 s.
+        let slower = p.tempo.with_tempo(12.0, 60.0);
+        set_tempo(&mut p, slower.clone());
+        assert_eq!(starts(&p), [0, 192_000, 480_000, 530_000]);
+        assert_eq!(p.track(t).unwrap().clips[2].length, 50_000, "not stretched");
+        assert_eq!(p.markers.last().unwrap().position, 480_000);
+        assert_eq!(p.loop_range, Some((480_000, 672_000)));
+        assert!(p.track(t).unwrap().frozen.is_none(), "its render is stale");
+        // Taken away, everything is back.
+        let back = p.tempo.without_tempo(12.0);
+        set_tempo(&mut p, back);
+        assert_eq!(starts(&p), starts(&before));
+        assert_eq!(p.markers, before.markers);
+        assert_eq!(p.loop_range, before.loop_range);
+
+        let mut p = before.clone();
+        p.audio_keeps_time = true;
+        set_tempo(&mut p, slower);
+        assert_eq!(starts(&p), starts(&before));
+        assert_eq!(p.markers, before.markers);
+        assert!(p.track(t).unwrap().frozen.is_some());
+
+        // A change of signature alone moves nothing.
+        let mut p = before.clone();
+        let waltz = p.tempo.with_signature(1, 3, 4);
+        set_tempo(&mut p, waltz);
+        assert_eq!(starts(&p), starts(&before));
+        assert!(p.track(t).unwrap().frozen.is_some());
+    }
+
+    /// Audio clips of `track`: (id, start, offset, length).
+    fn lay(p: &mut Project, track: TrackId, clips: &[(u64, u64, u64, u64)]) {
+        let model = p.tracks[0].clips.first().cloned();
+        let model = model.or_else(|| p.tracks[0].takes.first().map(|t| t.clips[0].clone()));
+        let model = model.unwrap();
+        p.track_mut(track).unwrap().clips = clips
+            .iter()
+            .map(|&(id, start, offset, length)| Clip {
+                id: ClipId(id),
+                start,
+                offset,
+                length,
+                fade_in: 0,
+                fade_out: 0,
+                ..model.clone()
+            })
+            .collect();
+    }
+
+    fn starts_of(p: &Project, track: TrackId) -> Vec<u64> {
+        let clips = &p.track(track).unwrap().clips;
+        clips.iter().map(|c| c.start).collect()
+    }
+
+    #[test]
+    fn clips_met_through_a_faster_tempo_part_again_with_it() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        lay(
+            &mut p,
+            t,
+            &[(901, 0, 7, 180_000), (902, 192_000, 0, 60_000)],
+        );
+        let start = p.tempo.clone();
+        set_tempo(&mut p, start.with_tempo(2.0, 160.0));
+        let clips = p.track(t).unwrap().clips.clone();
+        assert_eq!(clips[1].start, 156_000);
+        assert_eq!(
+            (clips[0].fade_out, clips[1].fade_in),
+            (24_000, 24_000),
+            "a crossfade over their common part"
+        );
+        set_tempo(&mut p, start.clone());
+        assert_eq!(starts_of(&p, t), [0, 192_000]);
+        let clips = &p.track(t).unwrap().clips;
+        assert_eq!((clips[0].fade_out, clips[1].fade_in), (0, 0));
+        // Those cut from one another stay together.
+        lay(
+            &mut p,
+            t,
+            &[(901, 0, 7, 180_000), (902, 180_000, 180_007, 20_000)],
+        );
+        set_tempo(&mut p, start.with_tempo(2.0, 160.0));
+        assert_eq!(starts_of(&p, t), [0, 180_000]);
+    }
+
+    #[test]
+    fn what_was_recorded_together_stays_in_time_through_a_tempo_change() {
+        let (mut p, a, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        let b = p.add_track("Room");
+        lay(&mut p, a, &[(901, 48_000, 0, 480_000)]);
+        // Its silence taken out.
+        lay(
+            &mut p,
+            b,
+            &[(902, 48_000, 0, 50_000), (903, 300_000, 252_000, 60_000)],
+        );
+        // Something else, later.
+        let c = p.add_track("Horn");
+        lay(&mut p, c, &[(904, 480_000, 3, 1_000)]);
+        p.track_mut(a).unwrap().automation = vec![crate::automation::AutomationLane::new(
+            crate::automation::AutomationTarget::Gain,
+        )];
+        for time in [0, 100_000, 300_000, 600_000] {
+            p.track_mut(a).unwrap().automation[0].add(time, 0.0, Default::default());
+        }
+        let slower = p.tempo.with_tempo(4.0, 60.0);
+        set_tempo(&mut p, slower);
+        assert_eq!(starts_of(&p, a), [48_000]);
+        assert_eq!(starts_of(&p, b), [48_000, 300_000]);
+        assert_eq!(starts_of(&p, c), [864_000]);
+        let times: Vec<u64> = p.track(a).unwrap().automation[0]
+            .points
+            .iter()
+            .map(|p| p.time)
+            .collect();
+        assert_eq!(
+            times,
+            [0, 100_000, 300_000, 1_104_000],
+            "with the sound under them"
+        );
+    }
+
+    #[test]
+    fn a_long_take_does_not_tie_the_clips_comped_from_it() {
+        let (mut p, t, _) = project();
+        p.tempo = TempoMap::constant(120.0, 4, 4);
+        lay(&mut p, t, &[(901, 0, 0, 480_000)]);
+        let take = std::mem::take(&mut p.track_mut(t).unwrap().clips);
+        p.track_mut(t).unwrap().takes = vec![Playlist {
+            name: "1".into(),
+            clips: take,
+        }];
+        lay(
+            &mut p,
+            t,
+            &[(902, 0, 0, 48_000), (903, 384_000, 384_000, 50_000)],
+        );
+        let slower = p.tempo.with_tempo(4.0, 60.0);
+        set_tempo(&mut p, slower);
+        assert_eq!(starts_of(&p, t), [0, 672_000]);
+        assert_eq!(p.track(t).unwrap().takes[0].clips[0].start, 0);
     }
 
     #[test]

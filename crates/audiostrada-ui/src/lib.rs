@@ -585,6 +585,7 @@ impl AudioStradaApp {
                     timeline.tool = prefs.timeline_tool;
                     timeline.wave_view = prefs.waveforms;
                     timeline.show_master = prefs.timeline_master;
+                    timeline.show_tempo = prefs.timeline_tempo;
                     timeline
                 },
                 piano: piano_roll::PianoRoll::new(Rc::clone(&doc)),
@@ -2570,6 +2571,7 @@ impl eframe::App for AudioStradaApp {
             views.mixer.master_left = self.prefs.master_left;
             views.mixer.compact = self.prefs.mixer_compact;
             views.timeline.show_master = self.prefs.timeline_master;
+            views.timeline.show_tempo = self.prefs.timeline_tempo;
             drop(views);
             self.ui_changed();
         }

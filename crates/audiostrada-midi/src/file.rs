@@ -135,27 +135,55 @@ pub fn import(bytes: &[u8]) -> Result<Vec<FileTrack>, String> {
     Ok(out)
 }
 
-/// Writes a format 1 file at `bpm`; note times are in beats.
-pub fn export(tracks: &[FileTrack], bpm: f64) -> Result<Vec<u8>, String> {
+/// Writes a format 1 file; note times are in beats. `tempos` are (beat, BPM), the first at 0,
+/// `signatures` (beat, numerator, denominator).
+pub fn export(
+    tracks: &[FileTrack],
+    tempos: &[(f64, f64)],
+    signatures: &[(f64, u32, u32)],
+) -> Result<Vec<u8>, String> {
     let ticks = |beats: f64| (beats.max(0.0) * f64::from(EXPORT_PPQ)).round() as u64;
     let mut smf = Smf::new(Header::new(
         Format::Parallel,
         Timing::Metrical(u15::new(EXPORT_PPQ)),
     ));
     // Microseconds per quarter, within the 24 bits of the tempo event (about 3.6 BPM or more).
-    let tempo = (60_000_000.0 / bpm.max(1.0))
-        .round()
-        .min(f64::from(0xFF_FFFF)) as u32;
-    smf.tracks.push(vec![
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(tempo))),
+    let tempo = |bpm: f64| {
+        (60_000_000.0 / bpm.max(1.0))
+            .round()
+            .min(f64::from(0xFF_FFFF)) as u32
+    };
+    let mut changes: Vec<(u64, MetaMessage<'_>)> = tempos
+        .iter()
+        .map(|&(beat, bpm)| (ticks(beat), MetaMessage::Tempo(u24::new(tempo(bpm)))))
+        .collect();
+    // The file holds denominators as powers of two only.
+    changes.extend(signatures.iter().filter(|s| s.2.is_power_of_two()).map(
+        |&(beat, numerator, denominator)| {
+            let clocks = (96 / denominator).max(1) as u8;
+            let power = denominator.trailing_zeros() as u8;
+            let numerator = numerator.min(255) as u8;
+            (
+                ticks(beat),
+                MetaMessage::TimeSignature(numerator, power, clocks, 8),
+            )
         },
-        TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
-        },
-    ]);
+    ));
+    changes.sort_by_key(|c| c.0);
+    let mut conductor = Vec::with_capacity(changes.len() + 1);
+    let mut last = 0;
+    for (tick, message) in changes {
+        conductor.push(TrackEvent {
+            delta: u28::new((tick - last).min(0x0FFF_FFFF) as u32),
+            kind: TrackEventKind::Meta(message),
+        });
+        last = tick;
+    }
+    conductor.push(TrackEvent {
+        delta: u28::new(0),
+        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    });
+    smf.tracks.push(conductor);
     for track in tracks {
         // (tick, order, event): note offs before note ons at the same tick.
         let mut events: Vec<(u64, u8, TrackEventKind<'_>)> = vec![(
@@ -246,7 +274,7 @@ mod tests {
             notes: vec![note(0.0, 1.0, 60), note(1.0, 0.5, 64), note(4.0, 2.0, 67)],
             controls: vec![(1.0, [0xB0, 1, 100]), (2.0, [0xE0, 0, 96])],
         };
-        let bytes = export(std::slice::from_ref(&track), 120.0).unwrap();
+        let bytes = export(std::slice::from_ref(&track), &[(0.0, 120.0)], &[]).unwrap();
         let tracks = import(&bytes).unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].name, "Lead");
@@ -370,6 +398,29 @@ mod tests {
     }
 
     #[test]
+    fn export_writes_the_tempo_and_signature_changes() {
+        let track = FileTrack {
+            name: "Keys".into(),
+            notes: vec![FileNote {
+                start: 10.0,
+                length: 1.0,
+                key: 60,
+                velocity: 100,
+                channel: 0,
+            }],
+            controls: Vec::new(),
+        };
+        let tempos = [(0.0, 120.0), (8.0, 60.0)];
+        let signatures = [(0.0, 4, 4), (8.0, 7, 8)];
+        let bytes = export(&[track], &tempos, &signatures).unwrap();
+        // 8 beats at 120 then 2 at 60: read back at 6 seconds.
+        assert_eq!(import(&bytes).unwrap()[0].notes[0].start, 6.0);
+        let smf = Smf::parse(&bytes).unwrap();
+        let seven = TrackEventKind::Meta(MetaMessage::TimeSignature(7, 3, 12, 8));
+        assert!(smf.tracks[0].iter().any(|e| e.kind == seven));
+    }
+
+    #[test]
     fn export_orders_and_clamps_events() {
         let track = FileTrack {
             name: "Keys".into(),
@@ -391,7 +442,7 @@ mod tests {
             ],
             controls: vec![(0.0, [0xC0, 5, 0]), (0.5, [0xB1, 7, 64])],
         };
-        let bytes = export(&[track], 2.0).unwrap();
+        let bytes = export(&[track], &[(0.0, 2.0)], &[]).unwrap();
         let smf = Smf::parse(&bytes).unwrap();
         assert_eq!(smf.tracks.len(), 2);
         let TrackEventKind::Meta(MetaMessage::Tempo(tempo)) = smf.tracks[0][0].kind else {
