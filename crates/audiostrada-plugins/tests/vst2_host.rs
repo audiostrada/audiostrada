@@ -57,8 +57,7 @@ fn parameters_are_listed_read_and_shown() {
     assert_eq!(p.value_text(gain.id, 0.1), None);
     assert_eq!(p.param_value(7), None);
     assert_eq!(p.latency(), 0);
-    assert!(!p.has_gui());
-    assert!(p.open_gui("x").is_err());
+    assert!(p.has_gui() && !p.gui_open());
     assert!(p.poll().is_empty());
 }
 
@@ -173,4 +172,28 @@ fn its_other_outputs_are_listed_and_heard_once_activated() {
         assert_eq!(heard, [value; 64], "channel {channel}");
     }
     assert!(!audio.read_output(3, &mut heard));
+}
+
+/// Needs a display, and AUDIOSTRADA_TEST_X11_KEYS as the other tests opening windows.
+#[test]
+fn its_window_opens_asks_and_closes() {
+    if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+        eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+        return;
+    }
+    let mut p = instance();
+    p.open_gui("Test Gain").expect("opened");
+    p.open_gui("Test Gain").expect("already open");
+    p.raise_gui();
+    let mut requests = Vec::new();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        requests.extend(p.poll());
+    }
+    for request in [PluginRequest::Restart, PluginRequest::RescanParams] {
+        assert!(requests.contains(&request), "{request:?}: {requests:?}");
+    }
+    assert!(!requests.contains(&PluginRequest::GuiClosed));
+    p.close_gui();
+    assert!(!p.gui_open());
 }

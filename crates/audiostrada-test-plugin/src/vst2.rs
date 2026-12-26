@@ -1,11 +1,13 @@
 //! The same gain as a VST2 plugin, for the VST2 host's tests: the library also exports
 //! `VSTPluginMain`. One parameter, 0 to 1 for -60 to +12 dB, saved in its chunk; it tells the
 //! host about a value it sets itself (as from its window) through `AUTOMATE`. Outputs 3 and 4
-//! (a pair) and 5 play its input inverted.
+//! (a pair) and 5 play its input inverted. Its window draws nothing, but asks the host for what
+//! real ones do; an answer it does not expect ends the test.
 //!
 //! The binary interface is written from what is publicly known of it, as in the host.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The plugin's VST2 unique id, `'AsTg'`.
@@ -51,9 +53,47 @@ struct Plugin {
     gain: AtomicU32,
     /// The chunk last handed to the host, kept until the next one.
     chunk: Vec<u8>,
+    /// Its window: top, left, bottom, right.
+    window: [i16; 4],
 }
 
 impl Plugin {
+    fn ask(&mut self, opcode: i32, index: i32, value: isize, ptr: *mut c_void) -> isize {
+        // SAFETY: the host's callback, given this plugin.
+        unsafe { (self.host)(&mut self.effect, opcode, index, value, ptr, 0.0) }
+    }
+
+    /// The questions plugins ask when they start.
+    fn know_the_host(&mut self) {
+        let mut name = [0u8; 64];
+        self.ask(
+            HOST_GET_PRODUCT_STRING,
+            0,
+            0,
+            name.as_mut_ptr() as *mut c_void,
+        );
+        assert!(name.starts_with(b"AudioStrada\0"));
+        let mut can = |what: &CStr| self.ask(HOST_CAN_DO, 0, 0, what.as_ptr() as *mut c_void);
+        assert_eq!([can(c"sizeWindow"), can(c"fly")], [1, 0]);
+        for (opcode, expected) in [
+            (HOST_VERSION, 2400),
+            (HOST_CAN_DO, 0),
+            (HOST_WANT_MIDI, 1),
+            (HOST_GET_PROCESS_LEVEL, 1),
+            (HOST_GET_INPUT_LATENCY, 0),
+            (HOST_GET_VENDOR_VERSION, 1),
+            (HOST_GET_LANGUAGE, 1),
+            (9999, 0),
+        ] {
+            assert_eq!(self.ask(opcode, 0, 0, null_mut()), expected, "{opcode}");
+        }
+        // None yet while a scan lists what a file holds.
+        assert!([0, VST2_ID as isize].contains(&self.ask(HOST_CURRENT_ID, 0, 0, null_mut())));
+        for opcode in [HOST_GET_SAMPLE_RATE, HOST_GET_BLOCK_SIZE] {
+            assert!(self.ask(opcode, 0, 0, null_mut()) > 0);
+        }
+    }
+
     /// # Safety
     /// `effect` must be one this library created and has not closed.
     unsafe fn of<'a>(effect: *mut AEffect) -> &'a mut Plugin {
@@ -75,11 +115,14 @@ impl Plugin {
     }
 }
 
+const EFF_OPEN: i32 = 0;
 const EFF_CLOSE: i32 = 1;
 const EFF_SET_PROGRAM: i32 = 2;
 const EFF_GET_PARAM_LABEL: i32 = 6;
 const EFF_GET_PARAM_DISPLAY: i32 = 7;
 const EFF_GET_PARAM_NAME: i32 = 8;
+const EFF_EDIT_GET_RECT: i32 = 13;
+const EFF_EDIT_OPEN: i32 = 14;
 const EFF_GET_CHUNK: i32 = 23;
 const EFF_SET_CHUNK: i32 = 24;
 const EFF_GET_OUTPUT_PROPERTIES: i32 = 34;
@@ -89,6 +132,23 @@ const EFF_GET_VENDOR_STRING: i32 = 47;
 const EFF_GET_VENDOR_VERSION: i32 = 49;
 const EFF_GET_VST_VERSION: i32 = 58;
 const HOST_AUTOMATE: i32 = 0;
+const HOST_VERSION: i32 = 1;
+const HOST_CURRENT_ID: i32 = 2;
+const HOST_WANT_MIDI: i32 = 6;
+const HOST_GET_TIME: i32 = 7;
+const HOST_IO_CHANGED: i32 = 13;
+const HOST_SIZE_WINDOW: i32 = 15;
+const HOST_GET_SAMPLE_RATE: i32 = 16;
+const HOST_GET_BLOCK_SIZE: i32 = 17;
+const HOST_GET_INPUT_LATENCY: i32 = 18;
+const HOST_GET_PROCESS_LEVEL: i32 = 23;
+const HOST_GET_PRODUCT_STRING: i32 = 33;
+const HOST_GET_VENDOR_VERSION: i32 = 34;
+const HOST_CAN_DO: i32 = 37;
+const HOST_GET_LANGUAGE: i32 = 38;
+const HOST_UPDATE_DISPLAY: i32 = 42;
+const HOST_BEGIN_EDIT: i32 = 43;
+const HOST_END_EDIT: i32 = 44;
 
 /// Writes `text` as a C string where the host asked.
 ///
@@ -120,6 +180,24 @@ unsafe extern "C" fn dispatcher(
     // SAFETY: the host passes buffers and pointers as each command expects.
     unsafe {
         match opcode {
+            EFF_OPEN => {
+                plugin.know_the_host();
+                1
+            }
+            EFF_EDIT_GET_RECT if !ptr.is_null() => {
+                *(ptr as *mut *const i16) = plugin.window.as_ptr();
+                1
+            }
+            EFF_EDIT_OPEN => {
+                assert!(!ptr.is_null(), "the window to be put in");
+                plugin.window = [0, 0, 240, 360];
+                assert_eq!(plugin.ask(HOST_SIZE_WINDOW, 400, 300, null_mut()), 1);
+                assert_eq!(plugin.ask(HOST_BEGIN_EDIT, 0, 0, null_mut()), 1);
+                assert_eq!(plugin.ask(HOST_END_EDIT, 0, 0, null_mut()), 1);
+                assert_eq!(plugin.ask(HOST_UPDATE_DISPLAY, 0, 0, null_mut()), 1);
+                assert_eq!(plugin.ask(HOST_IO_CHANGED, 0, 0, null_mut()), 1);
+                1
+            }
             EFF_CLOSE => {
                 drop(Box::from_raw(effect as *mut Plugin));
                 1
@@ -127,14 +205,7 @@ unsafe extern "C" fn dispatcher(
             // Program 1 is "Quiet": -24 dB, set by the plugin itself, as a window would.
             EFF_SET_PROGRAM if value == 1 => {
                 plugin.set_gain(36.0 / 72.0);
-                (plugin.host)(
-                    effect,
-                    HOST_AUTOMATE,
-                    0,
-                    0,
-                    std::ptr::null_mut(),
-                    plugin.gain(),
-                );
+                (plugin.host)(effect, HOST_AUTOMATE, 0, 0, null_mut(), plugin.gain());
                 1
             }
             EFF_GET_PARAM_NAME if index == 0 => write(ptr, "Gain"),
@@ -193,6 +264,9 @@ unsafe extern "C" fn process_replacing(
     // SAFETY: the host passes the plugin, two input and two output buffers of `frames`.
     unsafe {
         let plugin = Plugin::of(effect);
+        assert_ne!(plugin.ask(HOST_GET_TIME, 0, 0, null_mut()), 0);
+        // Real time, or offline in a render.
+        assert!([2, 4].contains(&plugin.ask(HOST_GET_PROCESS_LEVEL, 0, 0, null_mut())));
         let gain = 10f32.powf(plugin.db() / 20.0);
         for ch in 0..2 {
             let input = std::slice::from_raw_parts(*inputs.add(ch), frames.max(0) as usize);
@@ -250,25 +324,26 @@ pub unsafe extern "C" fn VSTPluginMain(host: HostCallback) -> *mut c_void {
             num_params: 1,
             num_inputs: 2,
             num_outputs: 5,
-            // Replacing, state in chunks.
-            flags: (1 << 4) | (1 << 5),
+            // A window, replacing, state in chunks.
+            flags: 1 | (1 << 4) | (1 << 5),
             reserved1: 0,
             reserved2: 0,
             initial_delay: 0,
             real_qualities: 0,
             off_qualities: 0,
             io_ratio: 1.0,
-            object: std::ptr::null_mut(),
-            user: std::ptr::null_mut(),
+            object: null_mut(),
+            user: null_mut(),
             unique_id: VST2_ID,
             version: 1000,
             process_replacing,
-            process_double_replacing: std::ptr::null_mut(),
+            process_double_replacing: null_mut(),
             future: [0; 56],
         },
         host,
         gain: AtomicU32::new(VST2_UNITY.to_bits()),
         chunk: Vec::new(),
+        window: [0, 0, 200, 320],
     });
     Box::into_raw(plugin) as *mut c_void
 }

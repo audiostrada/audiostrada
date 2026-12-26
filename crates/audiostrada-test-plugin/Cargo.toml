@@ -1,6 +1,6 @@
 [package]
 name = "audiostrada-test-plugin"
-description = "A minimal CLAP and VST2 plugin (a stereo gain with one parameter and its state) for the plugin host's tests on every system."
+description = "A minimal CLAP, VST2, VST3 and LV2 plugin (a stereo gain with one parameter and its state) for the plugin host's tests on every system."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 clap-sys = "0.6.0"
+vst3.workspace = true
 
 [lints]
 workspace = true

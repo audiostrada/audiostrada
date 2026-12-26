@@ -1,7 +1,7 @@
 //! The CLAP host against a real plugin built with the tests (audiostrada-test-plugin): found,
 //! loaded, its parameter read and set, its sound processed, its state saved and restored.
 
-use audiostrada_plugins::{Format, PluginInstance};
+use audiostrada_plugins::{Format, PluginInstance, PluginRequest};
 
 fn plugin() -> audiostrada_plugins::PluginDescriptor {
     let file =
@@ -41,7 +41,6 @@ fn parameters_are_listed_read_and_shown() {
     assert_eq!(p.param_value(gain.id), Some(0.0));
     assert_eq!(p.value_text(gain.id, -6.0).as_deref(), Some("-6.0 dB"));
     assert_eq!(p.latency(), 0);
-    assert!(!p.has_gui());
     assert!(p.poll().is_empty());
 }
 
@@ -145,4 +144,65 @@ fn its_other_outputs_are_listed_and_heard_once_activated() {
         assert_eq!(heard, [value; 64], "channel {channel}");
     }
     assert!(!audio.read_output(3, &mut heard));
+}
+
+/// All `p` asks for until `done`.
+fn asked(
+    p: &mut Box<dyn PluginInstance>,
+    done: impl Fn(&[PluginRequest]) -> bool,
+) -> Vec<PluginRequest> {
+    let mut requests = Vec::new();
+    for _ in 0..200 {
+        requests.extend(p.poll());
+        if done(&requests) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    requests
+}
+
+#[test]
+fn a_window_of_the_plugins_own_opens_and_closes_by_itself() {
+    let mut p = instance();
+    assert!(p.load_state(&12f64.to_le_bytes()));
+    let refused = p.open_gui("Test Gain").unwrap_err();
+    assert!(refused.contains("cannot create the window"), "{refused}");
+    assert!(!p.gui_open());
+    assert!(p.load_state(&(-60f64).to_le_bytes()));
+    assert!(p.has_gui());
+    p.open_gui("Test Gain").expect("opened");
+    p.open_gui("Test Gain").expect("already open");
+    assert!(p.gui_open());
+    let requests = asked(&mut p, |r| r.contains(&PluginRequest::GuiClosed));
+    for request in [
+        PluginRequest::LatencyChanged,
+        PluginRequest::RescanParams,
+        PluginRequest::Restart,
+        PluginRequest::GuiClosed,
+    ] {
+        assert!(requests.contains(&request), "{request:?}: {requests:?}");
+    }
+    assert!(!p.gui_open());
+}
+
+/// Needs a display, and AUDIOSTRADA_TEST_X11_KEYS as the other tests opening windows.
+#[test]
+fn a_window_in_ours_has_its_timer_its_descriptor_and_its_callback_served() {
+    if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+        eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+        return;
+    }
+    let mut p = instance();
+    p.open_gui("Test Gain").expect("opened");
+    p.raise_gui();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(!p.poll().contains(&PluginRequest::GuiClosed));
+    }
+    let gain = p.params()[0].id;
+    let served = if cfg!(unix) { -7.0 } else { -5.0 };
+    assert_eq!(p.param_value(gain), Some(served));
+    p.close_gui();
+    assert!(!p.gui_open());
 }

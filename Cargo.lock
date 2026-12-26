@@ -725,6 +725,7 @@ name = "audiostrada-test-plugin"
 version = "1.0.2"
 dependencies = [
  "clap-sys 0.6.0",
+ "vst3",
 ]
 
 [[package]]

@@ -1,9 +1,13 @@
-//! A minimal CLAP plugin for the plugin host's tests: a stereo gain whose one parameter, in dB,
+//! A minimal plugin for the plugin host's tests, as CLAP here and as VST2, VST3 and LV2 in their
+//! own modules: a stereo gain whose one parameter, in dB,
 //! moves by events in the audio thread or from the host, and is saved in its state. Its
 //! sidechain input is added to its output, to hear that the key arrives. Its other outputs, a
 //! pair and a mono one, play its input inverted and a quarter of its left side.
 
+mod gui;
+pub mod lv2;
 mod vst2;
+pub mod vst3;
 
 pub use vst2::{VST2_ID, VST2_UNITY};
 
@@ -20,10 +24,12 @@ use clap_sys::ext::audio_ports::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_MONO, CLAP_PORT_STEREO,
     clap_audio_port_info, clap_plugin_audio_ports,
 };
+use clap_sys::ext::gui::CLAP_EXT_GUI;
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, clap_param_info, clap_plugin_params,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
+use clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT;
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::id::CLAP_INVALID_ID;
@@ -70,6 +76,8 @@ static DESCRIPTOR: Descriptor = Descriptor(clap_plugin_descriptor {
 struct Gain {
     plugin: clap_plugin,
     db: AtomicU64,
+    host: *const clap_host,
+    window: gui::Slot,
 }
 
 impl Gain {
@@ -378,7 +386,15 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
         &PARAMS as *const _ as *const c_void
     } else if id == CLAP_EXT_STATE {
         &STATE as *const _ as *const c_void
+    } else if id == CLAP_EXT_GUI {
+        &gui::GUI as *const _ as *const c_void
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        &gui::TIMER as *const _ as *const c_void
     } else {
+        #[cfg(unix)]
+        if id == clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT {
+            return &gui::fds::FD as *const _ as *const c_void;
+        }
         std::ptr::null()
     }
 }
@@ -400,7 +416,7 @@ unsafe extern "C" fn plugin_descriptor(
 
 unsafe extern "C" fn create_plugin(
     _: *const clap_plugin_factory,
-    _host: *const clap_host,
+    host: *const clap_host,
     id: *const c_char,
 ) -> *const clap_plugin {
     // SAFETY: the host passes a C string.
@@ -420,9 +436,11 @@ unsafe extern "C" fn create_plugin(
             reset: Some(nothing),
             process: Some(process),
             get_extension: Some(get_extension),
-            on_main_thread: Some(nothing),
+            on_main_thread: Some(gui::on_main_thread),
         },
         db: AtomicU64::new(0f64.to_bits()),
+        host,
+        window: gui::Slot::default(),
     }));
     // SAFETY: just allocated; it points to itself for the callbacks.
     unsafe {
