@@ -19,6 +19,10 @@ pub const FADER_MAX: u16 = 0x3FFF;
 
 /// The unit answered when it does not say what it is: a Mackie Control Universal.
 pub const DEFAULT_DEVICE: u8 = 0x14;
+/// An extension unit: eight strips without the master nor the other buttons.
+pub const EXTENDER: u8 = 0x15;
+/// Characters of a whole line of the display.
+pub const LINE: usize = STRIPS * CELL;
 
 /// Buttons, by note number. Those of the strips are the first of eight.
 pub mod button {
@@ -32,6 +36,36 @@ pub mod button {
     pub const BANK_RIGHT: u8 = 0x2F;
     pub const CHANNEL_LEFT: u8 = 0x30;
     pub const CHANNEL_RIGHT: u8 = 0x31;
+    /// What the encoders set.
+    pub const SENDS: u8 = 0x29;
+    pub const PAN: u8 = 0x2A;
+    pub const PLUGINS: u8 = 0x2B;
+    pub const EQ: u8 = 0x2C;
+    pub const INSTRUMENT: u8 = 0x2D;
+    /// Faders and encoders trade places.
+    pub const FLIP: u8 = 0x32;
+    /// The tracks shown: all of them, then a kind each.
+    pub const VIEW_ALL: u8 = 0x33;
+    pub const VIEW_MIDI: u8 = 0x3E;
+    pub const VIEW_INPUTS: u8 = 0x3F;
+    pub const VIEW_AUDIO: u8 = 0x40;
+    pub const VIEW_INSTRUMENTS: u8 = 0x41;
+    pub const VIEW_AUX: u8 = 0x42;
+    pub const VIEW_BUSES: u8 = 0x43;
+    pub const VIEW_USER: u8 = 0x45;
+    /// The first of eight function buttons.
+    pub const F1: u8 = 0x36;
+    pub const READ: u8 = 0x4A;
+    pub const WRITE: u8 = 0x4B;
+    pub const TRIM: u8 = 0x4C;
+    pub const TOUCH_MODE: u8 = 0x4D;
+    pub const LATCH: u8 = 0x4E;
+    pub const UP: u8 = 0x60;
+    pub const DOWN: u8 = 0x61;
+    pub const LEFT: u8 = 0x62;
+    pub const RIGHT: u8 = 0x63;
+    pub const ZOOM: u8 = 0x64;
+    pub const SCRUB: u8 = 0x65;
     /// The position shown in time or in beats.
     pub const TIME_BEATS: u8 = 0x35;
     pub const SHIFT: u8 = 0x46;
@@ -57,6 +91,8 @@ const RING_CC: u8 = 0x30;
 const JOG_CC: u8 = 0x3C;
 /// The last digit of the position; the others follow, leftwards.
 const DIGIT_CC: u8 = 0x40;
+/// The right one of the two characters of the assignment display.
+const ASSIGNMENT_CC: u8 = 0x4A;
 const HEADER: [u8; 4] = [0xF0, 0x00, 0x00, 0x66];
 
 /// What a surface tells.
@@ -158,18 +194,73 @@ pub fn ring(strip: usize, pan: Option<f32>) -> Vec<u8> {
     vec![0xB0, RING_CC + strip as u8, value]
 }
 
+/// The lights around an encoder up to `share` (0 to 1) of its range.
+pub fn ring_up_to(strip: usize, share: f32) -> Vec<u8> {
+    const FROM_LEFT: u8 = 2 << 4;
+    let place = 1 + (share.clamp(0.0, 1.0) * 10.0).round() as u8;
+    vec![0xB0, RING_CC + strip as u8, FROM_LEFT | place]
+}
+
 /// A whole line of the display, `cells` being the strips' texts.
 pub fn display(device: u8, line: usize, cells: &[String; STRIPS]) -> Vec<u8> {
+    // The last character separates the strips.
+    let text: String = cells
+        .iter()
+        .map(|cell| {
+            let cell: String = cell.chars().take(CELL - 1).collect();
+            format!("{cell:<CELL$}")
+        })
+        .collect();
+    message_line(device, line, &text)
+}
+
+/// A whole line of the display saying one thing.
+pub fn message_line(device: u8, line: usize, text: &str) -> Vec<u8> {
     let mut message = HEADER.to_vec();
-    message.extend([device, 0x12, (line * STRIPS * CELL) as u8]);
-    for cell in cells {
-        // The last character separates the strips.
-        let text = cell.chars().map(ascii).chain(std::iter::repeat(b' '));
-        message.extend(text.take(CELL - 1));
-        message.push(b' ');
-    }
+    message.extend([device, 0x12, (line * LINE) as u8]);
+    let text = text.chars().map(ascii).chain(std::iter::repeat(b' '));
+    message.extend(text.take(LINE));
     message.push(0xF7);
     message
+}
+
+/// The colors of the strips' displays, on the units of the X-Touch family that have them.
+pub fn colors(device: u8, strips: &[Option<[u8; 3]>; STRIPS]) -> Vec<u8> {
+    let mut message = HEADER.to_vec();
+    message.extend([device, 0x72]);
+    message.extend(strips.iter().map(|c| c.map_or(WHITE, eight_colors)));
+    message.push(0xF7);
+    message
+}
+
+const WHITE: u8 = 7;
+
+/// The nearest of the eight colors these displays have: a bit each for red, green and blue.
+/// Never black, which turns the display off.
+fn eight_colors(rgb: [u8; 3]) -> u8 {
+    let (low, high) = (rgb.iter().min().copied(), rgb.iter().max().copied());
+    let (low, high) = (low.unwrap_or(0), high.unwrap_or(0));
+    if high - low < 24 {
+        return WHITE;
+    }
+    let middle = low + (high - low) / 2;
+    let bits = rgb.iter().enumerate();
+    bits.filter(|(_, c)| **c > middle)
+        .map(|(i, _)| 1 << i)
+        .sum()
+}
+
+/// The two characters telling what the encoders set, beside the position.
+pub fn assignment(text: [u8; 2]) -> [Vec<u8>; 2] {
+    let shape = |c: u8| match c.to_ascii_uppercase() {
+        c @ b'@'..=b'_' => c - b'@',
+        c @ b' '..=b'?' => c,
+        _ => b' ',
+    };
+    [
+        vec![0xB0, ASSIGNMENT_CC + 1, shape(text[0])],
+        vec![0xB0, ASSIGNMENT_CC, shape(text[1])],
+    ]
 }
 
 /// Has a strip show its level: its signal light, its peaks and its meter on the display.
@@ -307,6 +398,21 @@ mod tests {
         assert_eq!(ring(7, Some(1.0)), [0xB0, 0x37, 0x1B]);
         assert_eq!(ring(0, Some(0.0)), [0xB0, 0x30, 0x56]);
         assert_eq!(ring(0, None), [0xB0, 0x30, 0]);
+    }
+
+    #[test]
+    fn a_ring_a_color_and_the_assignment_have_their_codes() {
+        assert_eq!(ring_up_to(0, 0.0), [0xB0, 0x30, 0x21]);
+        assert_eq!(ring_up_to(7, 1.0), [0xB0, 0x37, 0x2B]);
+        assert_eq!(assignment(*b"S1"), [[0xB0, 0x4B, 0x13], [0xB0, 0x4A, 0x31]]);
+        let mut strips = [None; STRIPS];
+        strips[0] = Some([220, 60, 50]);
+        strips[1] = Some([200, 190, 40]);
+        strips[2] = Some([90, 90, 95]);
+        strips[3] = Some([0, 0, 0]);
+        let message = colors(EXTENDER, &strips);
+        assert_eq!(message[..6], [0xF0, 0, 0, 0x66, 0x15, 0x72]);
+        assert_eq!(message[6..], [1, 3, 7, 7, 7, 7, 7, 7, 0xF7]);
     }
 
     #[test]

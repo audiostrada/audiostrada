@@ -2,7 +2,7 @@
 //! the moves typed and shows what AudioStrada answers.
 //!
 //! `cargo run -p audiostrada-midi --example mackie_controller`, then choose "Simulated MCU" in
-//! Preferences, MIDI.
+//! Preferences, MIDI. With `-- extension` it is an extension unit, "Simulated XT", to run beside.
 
 #[cfg(not(unix))]
 fn main() {
@@ -25,13 +25,25 @@ mod unix {
     use midir::os::unix::{VirtualInput, VirtualOutput};
     use midir::{MidiInput, MidiOutput};
 
-    const NAME: &str = "Simulated MCU";
+    fn name() -> &'static str {
+        match std::env::args().any(|a| a == "extension") {
+            true => "Simulated XT",
+            false => "Simulated MCU",
+        }
+    }
+
     const HELP: &str = "\
 touch N, release N   a hand on fader N (1 to 8, 9 for the master)
 fader N P            fader N to P percent of its travel
 turn N S             encoder N by S steps (negative: left)
 arm, solo, mute, select or push N   a button of strip N
 play stop record rewind forward cycle click marker save undo bank+ bank- channel+ channel-
+pan sends plugins eq instrument   what the encoders set
+flip                 faders and encoders trade places
+up down left right zoom scrub f1 ... f8
+read write trim touch-mode latch
+all midi inputs audio instruments aux buses user   the tracks shown
+hold B, let B        a button kept down, such as shift, then let go
 time                 the position in time or in beats
 jog S, shift-jog S   the wheel by S steps
 show, quit";
@@ -43,7 +55,7 @@ show, quit";
         ("select", button::SELECT),
         ("push", button::ENCODER),
     ];
-    const BUTTONS: [(&str, u8); 15] = [
+    const BUTTONS: [(&str, u8); 49] = [
         ("time", button::TIME_BEATS),
         ("play", button::PLAY),
         ("stop", button::STOP),
@@ -59,6 +71,40 @@ show, quit";
         ("bank-", button::BANK_LEFT),
         ("channel+", button::CHANNEL_RIGHT),
         ("channel-", button::CHANNEL_LEFT),
+        ("shift", button::SHIFT),
+        ("pan", button::PAN),
+        ("sends", button::SENDS),
+        ("plugins", button::PLUGINS),
+        ("eq", button::EQ),
+        ("instrument", button::INSTRUMENT),
+        ("flip", button::FLIP),
+        ("up", button::UP),
+        ("down", button::DOWN),
+        ("left", button::LEFT),
+        ("right", button::RIGHT),
+        ("zoom", button::ZOOM),
+        ("scrub", button::SCRUB),
+        ("read", button::READ),
+        ("write", button::WRITE),
+        ("trim", button::TRIM),
+        ("touch-mode", button::TOUCH_MODE),
+        ("latch", button::LATCH),
+        ("all", button::VIEW_ALL),
+        ("midi", button::VIEW_MIDI),
+        ("inputs", button::VIEW_INPUTS),
+        ("audio", button::VIEW_AUDIO),
+        ("instruments", button::VIEW_INSTRUMENTS),
+        ("aux", button::VIEW_AUX),
+        ("buses", button::VIEW_BUSES),
+        ("user", button::VIEW_USER),
+        ("f1", button::F1),
+        ("f2", button::F1 + 1),
+        ("f3", button::F1 + 2),
+        ("f4", button::F1 + 3),
+        ("f5", button::F1 + 4),
+        ("f6", button::F1 + 5),
+        ("f7", button::F1 + 6),
+        ("f8", button::F1 + 7),
     ];
 
     /// The surface as a user would see it.
@@ -71,6 +117,7 @@ show, quit";
         meters: [u8; STRIPS],
         overloads: [bool; STRIPS],
         digits: [u8; DIGITS],
+        assignment: [u8; 2],
         connected: bool,
     }
 
@@ -85,6 +132,10 @@ show, quit";
                 [0xB0, cc @ 0x30..=0x37, value] => self.rings[usize::from(cc - 0x30)] = value,
                 [0xB0, cc @ 0x40..=0x49, figure] => {
                     self.digits[DIGITS - 1 - usize::from(cc - 0x40)] = figure;
+                }
+                [0xB0, cc @ 0x4A..=0x4B, shape] => {
+                    let letter = if shape < 0x20 { shape + b'@' } else { shape };
+                    self.assignment[usize::from(0x4B - cc)] = letter;
                 }
                 [0xD0, value] => {
                     let strip = usize::from(value >> 4) % STRIPS;
@@ -106,12 +157,17 @@ show, quit";
         fn show(&mut self) {
             if !self.connected {
                 println!(
-                    "  Nothing received yet: start AudioStrada, then choose \"{NAME}\" in \
-                     Preferences, MIDI, Control surface."
+                    "  Nothing received yet: start AudioStrada, then choose \"{}\" in \
+                     Preferences, MIDI, Control surface.",
+                    name()
                 );
                 return;
             }
-            println!("  position {}", String::from_utf8_lossy(&self.digits));
+            println!(
+                "  [{}] position {}",
+                String::from_utf8_lossy(&self.assignment),
+                String::from_utf8_lossy(&self.digits)
+            );
             for line in self.text.chunks(STRIPS * CELL) {
                 println!("  {}", String::from_utf8_lossy(line));
             }
@@ -156,6 +212,14 @@ show, quit";
         if let Some((_, b)) = BUTTONS.iter().find(|b| b.0 == name) {
             return Some(press(*b));
         }
+        if let "hold" | "let" = name {
+            let button = BUTTONS.iter().find(|b| Some(&b.0) == words.get(1))?.1;
+            return Some(vec![vec![
+                0x90,
+                button,
+                if name == "hold" { 0x7F } else { 0 },
+            ]]);
+        }
         if let "jog" | "shift-jog" = name {
             let wheel = vec![0xB0, 0x3C, turn(words.get(1)?.parse().ok()?)];
             let shift = |down| vec![0x90, button::SHIFT, if down { 0x7F } else { 0 }];
@@ -195,6 +259,7 @@ show, quit";
             meters: [0; STRIPS],
             overloads: [false; STRIPS],
             digits: [b' '; DIGITS],
+            assignment: [b' '; 2],
             connected: false,
         }));
         let shown = Arc::clone(&panel);
@@ -203,10 +268,10 @@ show, quit";
                 panel.receive(message);
             }
         };
-        let _input = MidiInput::new(NAME)?
+        let _input = MidiInput::new(name())?
             .create_virtual("port", receive, ())
             .map_err(|e| e.to_string())?;
-        let mut out = MidiOutput::new(NAME)?
+        let mut out = MidiOutput::new(name())?
             .create_virtual("port")
             .map_err(|e| e.to_string())?;
         println!("{HELP}");

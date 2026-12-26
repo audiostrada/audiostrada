@@ -139,18 +139,16 @@ fn try_panel_of(mut h: Harness, name: &str, pane: Pane, track: &str) {
     assert!(tried > 3, "{name}: {tried} controls only");
 }
 
-/// The windows some commands open: every control each one brings.
+/// The windows some commands open: every control each one brings. Each in an application of
+/// its own: a window left open, or opened by a click in another, would bring nothing new.
 fn try_windows(name: &str, actions: &[Action]) {
-    let mut h = song(name);
-    h.act(Action::LayoutUncluttered);
     for &action in actions {
+        let mut h = song(&format!("{name}-{action:?}"));
+        h.act(Action::LayoutUncluttered);
         h.select_everything();
         let tried = h.try_every_new_control(|h| h.act(action));
         println!("{action:?}: {tried} controls");
         assert!(tried > 0, "{action:?} shows nothing");
-        for _ in 0..3 {
-            h.press(egui::Key::Escape);
-        }
     }
 }
 

@@ -223,6 +223,40 @@ impl SurfacePorts {
     }
 }
 
+/// An extension unit beside the control surface.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfaceExtension {
+    pub input: String,
+    pub output: String,
+    /// On the left of the main unit, so before it.
+    pub left: bool,
+}
+
+impl SurfaceExtension {
+    pub fn ports(&self) -> SurfacePorts {
+        SurfacePorts {
+            input: self.input.clone(),
+            output: self.output.clone(),
+        }
+    }
+}
+
+/// The commands of the function buttons of a control surface until others are chosen.
+fn surface_keys() -> Vec<(u8, crate::Action)> {
+    use crate::Action;
+    vec![
+        (0, Action::ShowTimeline),
+        (1, Action::ShowMixer),
+        (2, Action::ShowPianoRoll),
+        (3, Action::ShowRack),
+        (4, Action::ShowBrowser),
+        (5, Action::ShowInspector),
+        (6, Action::ZoomToFit),
+        (7, Action::TogglePunch),
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -260,6 +294,11 @@ pub struct UiPrefs {
     pub link: crate::link::LinkPrefs,
     /// The Mackie Control surface's ports.
     pub surface: SurfacePorts,
+    /// Its extension units, from left to right.
+    pub surface_extensions: Vec<SurfaceExtension>,
+    /// The commands of its function buttons, from 0.
+    #[serde(deserialize_with = "known")]
+    pub surface_keys: Vec<(u8, crate::Action)>,
     /// Each plugin runs in its own process, so a crash cannot take AudioStrada down.
     pub plugin_sandbox: bool,
     /// Third-party plugins are neither scanned nor loaded, from the next start.
@@ -341,6 +380,8 @@ impl Default for UiPrefs {
             sync: crate::sync::SyncPrefs::default(),
             link: crate::link::LinkPrefs::default(),
             surface: SurfacePorts::default(),
+            surface_extensions: Vec::new(),
+            surface_keys: surface_keys(),
             plugin_sandbox: true,
             disable_plugins: false,
             auto_monitoring: false,
@@ -374,6 +415,43 @@ impl Default for UiPrefs {
 }
 
 impl UiPrefs {
+    /// The units of the control surface whose two ports are among `inputs` and `outputs`, from
+    /// left to right; none without the main one.
+    pub fn surface_units<'a>(
+        &self,
+        inputs: &'a [String],
+        outputs: &'a [String],
+    ) -> Vec<crate::surface::UnitPorts<'a>> {
+        let Some((input, output)) = self.surface.among(inputs, outputs) else {
+            return Vec::new();
+        };
+        let ports = |input, output, main| crate::surface::UnitPorts {
+            input,
+            output,
+            main,
+        };
+        let side = |left| {
+            self.surface_extensions
+                .iter()
+                .filter(move |e| e.left == left)
+                .filter_map(|e| e.ports().among(inputs, outputs))
+                .map(|(input, output)| ports(input, output, false))
+        };
+        side(true)
+            .chain([ports(input, output, true)])
+            .chain(side(false))
+            .collect()
+    }
+
+    /// The inputs of the control surface, which are no keyboards.
+    pub fn surface_inputs(&self, inputs: &[String]) -> Vec<String> {
+        let extensions = self.surface_extensions.iter().map(SurfaceExtension::ports);
+        std::iter::once(self.surface.clone())
+            .chain(extensions)
+            .filter_map(|p| p.input_among(inputs).map(str::to_owned))
+            .collect()
+    }
+
     pub fn apply(&self, ctx: &egui::Context) {
         crate::i18n::set_language(self.language);
         crate::theme::install_fonts(ctx);
@@ -414,6 +492,35 @@ mod tests {
         ports.input = inputs[0].clone();
         ports.pair_output(&inputs[1], &outputs);
         assert_eq!(ports.output, outputs[1]);
+    }
+
+    #[test]
+    fn units_go_from_left_to_right_around_the_main_one_and_come_back_from_the_file() {
+        let extension = |name: &str, left| SurfaceExtension {
+            input: name.into(),
+            output: name.into(),
+            left,
+        };
+        let prefs = UiPrefs {
+            surface: SurfacePorts {
+                input: "Main".into(),
+                output: "Main".into(),
+            },
+            surface_extensions: vec![
+                extension("Right", false),
+                extension("Left", true),
+                extension("Gone", true),
+            ],
+            surface_keys: vec![(3, crate::Action::Split)],
+            ..UiPrefs::default()
+        };
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<UiPrefs>(&text).unwrap(), prefs);
+        let ports = ["Left", "Main", "Right"].map(str::to_owned);
+        let units = prefs.surface_units(&ports, &ports);
+        let units: Vec<_> = units.iter().map(|u| (u.input, u.main)).collect();
+        assert_eq!(units, [("Left", false), ("Main", true), ("Right", false)]);
+        assert!(prefs.surface_units(&ports[..1], &ports).is_empty());
     }
 
     #[test]

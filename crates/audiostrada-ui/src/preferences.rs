@@ -14,7 +14,7 @@ use crate::palette::fuzzy_score;
 use crate::settings::{AudioSettingsPanel, OK, SettingsChange, WARN};
 use crate::theme;
 use crate::trf;
-use crate::ui_prefs::{SurfacePorts, ThemeChoice, UiPrefs};
+use crate::ui_prefs::{SurfaceExtension, SurfacePorts, ThemeChoice, UiPrefs};
 use audiostrada_midi::devices::find_port;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -970,6 +970,7 @@ impl PreferencesWindow {
             .midi_outputs
             .get_or_insert_with(audiostrada_midi::devices::output_names);
         let before = prefs.surface.clone();
+        let units = prefs.surface_extensions.clone();
         card(ui, Some(tr("Control surface (experimental)")), |ui| {
             row(
                 ui,
@@ -984,11 +985,19 @@ impl PreferencesWindow {
                 port_choice(ui, "surface-output", outputs, &mut prefs.surface.output);
             });
             if prefs.surface != SurfacePorts::default() {
+                extensions(ui, &mut prefs.surface_extensions, inputs, outputs);
+                divider(ui);
+                row(
+                    ui,
+                    tr("Buttons F1 to F8"),
+                    Some(tr("The command each one runs.")),
+                    |ui| outcome.ui_changed |= function_buttons(ui, &mut prefs.surface_keys),
+                );
                 divider(ui);
                 ui.horizontal(|ui| {
                     match &self.surface {
+                        (_, Some(e)) => ui.label(RichText::new(e).color(WARN)),
                         (true, _) => ui.label(RichText::new(tr("Connected")).color(OK)),
-                        (false, Some(e)) => ui.label(RichText::new(e).color(WARN)),
                         (false, None) => ui.label(
                             RichText::new(tr("Not connected")).color(theme::current(ui).weak),
                         ),
@@ -1003,6 +1012,10 @@ impl PreferencesWindow {
                 });
             }
         });
+        if prefs.surface_extensions != units {
+            outcome.ui_changed = true;
+            outcome.surface_changed = true;
+        }
         if prefs.surface != before {
             if prefs.surface.input != before.input {
                 prefs.surface.pair_output(&before.input, outputs);
@@ -1139,6 +1152,110 @@ impl PreferencesWindow {
         }
         changed
     }
+}
+
+/// The extension units of the control surface: their ports, their side, one more, one less.
+fn extensions(
+    ui: &mut egui::Ui,
+    units: &mut Vec<SurfaceExtension>,
+    inputs: &[String],
+    outputs: &[String],
+) {
+    let mut removed = None;
+    for (i, unit) in units.iter_mut().enumerate() {
+        divider(ui);
+        let number = i + 1;
+        let before = unit.input.clone();
+        row(
+            ui,
+            &trf!("Extension {n} receives from", n = number),
+            None,
+            |ui| port_choice(ui, &format!("extension-input-{i}"), inputs, &mut unit.input),
+        );
+        if unit.input != before {
+            let mut ports = unit.ports();
+            ports.pair_output(&before, outputs);
+            unit.output = ports.output;
+        }
+        row(
+            ui,
+            &trf!("Extension {n} sends to", n = number),
+            None,
+            |ui| {
+                port_choice(
+                    ui,
+                    &format!("extension-output-{i}"),
+                    outputs,
+                    &mut unit.output,
+                );
+            },
+        );
+        row(ui, &trf!("Extension {n} stands", n = number), None, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut unit.left, true, tr("At the left"));
+                ui.selectable_value(&mut unit.left, false, tr("At the right"));
+                if ui.button(tr("Remove")).clicked() {
+                    removed = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = removed {
+        units.remove(i);
+    }
+    divider(ui);
+    let hint = tr("Eight more strips beside the main unit, on ports of their own.");
+    if ui
+        .button(tr("Add an extension unit"))
+        .on_hover_text(hint)
+        .clicked()
+    {
+        units.push(SurfaceExtension::default());
+    }
+}
+
+/// The command of each function button of the control surface; true once one changed.
+fn function_buttons(ui: &mut egui::Ui, keys: &mut Vec<(u8, Action)>) -> bool {
+    let mut categories: Vec<&str> = Action::ALL.iter().map(|a| a.category()).collect();
+    categories.dedup();
+    let mut seen = std::collections::HashSet::new();
+    categories.retain(|c| seen.insert(*c));
+    let mut chosen = None;
+    egui::Grid::new("surface-keys")
+        .num_columns(2)
+        .show(ui, |ui| {
+            for key in 0..8u8 {
+                let current = keys.iter().find(|k| k.0 == key).map(|k| k.1);
+                ui.label(format!("F{}", key + 1));
+                ui.menu_button(current.map_or(tr("None"), Action::label), |ui| {
+                    if ui.button(tr("None")).clicked() {
+                        chosen = Some((key, None));
+                    }
+                    for category in &categories {
+                        ui.menu_button(tr(category), |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(360.0)
+                                .show(ui, |ui| {
+                                    let of = |a: &&Action| a.category() == *category;
+                                    for action in Action::ALL.iter().filter(of) {
+                                        if ui.button(action.label()).clicked() {
+                                            chosen = Some((key, Some(*action)));
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    let Some((key, action)) = chosen else {
+        return false;
+    };
+    keys.retain(|k| k.0 != key);
+    keys.extend(action.map(|a| (key, a)));
+    keys.sort_by_key(|k| k.0);
+    true
 }
 
 /// Chooses a MIDI port by name, or none.

@@ -722,5 +722,65 @@ Copier le journal
 The MIDI messages exchanged, to paste in a bug report. They hold the names of the tracks shown.
 Les messages MIDI échangés, à coller dans un rapport de bug. Ils contiennent le nom des pistes affichées.
 
+Buttons F1 to F8
+Boutons F1 à F8
+
+The command each one runs.
+La commande que chacun lance.
+
+Add an extension unit
+Ajouter une unité d'extension
+
+Eight more strips beside the main unit, on ports of their own.
+Huit tranches de plus à côté de l'unité principale, sur leurs propres ports.
+
+Extension {n} receives from
+L'extension {n} reçoit de
+
+Extension {n} sends to
+L'extension {n} envoie à
+
+Extension {n} stands
+Place de l'extension {n}
+
+All tracks
+Toutes les pistes
+
+Audio tracks
+Pistes audio
+
+Instrument tracks
+Pistes d'instrument
+
+Buses fed by sends
+Bus alimentés par des sends
+
+VCAs
+VCA
+
+Sends to {name}
+Sends vers {name}
+
+No send in this project
+Aucun send dans ce projet
+
+Select a track to set its effects
+Sélectionnez une piste pour régler ses effets
+
+Select a track to set its automation
+Sélectionnez une piste pour régler son automation
+
+Effects of {name}
+Effets de {name}
+
+No effect on {name}
+Aucun effet sur {name}
+
+No equalizer on {name}
+Aucun égaliseur sur {name}
+
+No instrument on {name}
+Aucun instrument sur {name}
+
 control surface
 surface de contrôle

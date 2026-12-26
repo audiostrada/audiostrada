@@ -189,19 +189,46 @@ MIDI › Control surface*. Its port no longer plays the armed tracks.
 
 | On the surface | In AudioStrada |
 |---|---|
-| Faders | the level of eight tracks, and of the master; they follow the mixer and its automation |
+| Faders | the level of the tracks, eight a unit, and of the master; they follow the mixer and its automation |
 | Fader touched | in Touch, Latch or Write mode, writes the automation until it is released |
-| Encoders | the pan; pressed, the center |
+| Encoders | the pan; pressed, the center. [[Shift]] turns finely |
 | Rec, Solo, Mute, Select | those of the track; [[Shift]] and Select adds to the selection |
-| Bank, Channel | eight tracks further, or one |
+| Bank, Channel | as many tracks further as there are strips, or one |
 | Play, Stop, Record | the transport; Stop once stopped goes back to the start |
 | Rewind, Forward | bar by bar, while held |
 | Jog wheel | beat by beat; with [[Shift]], a quarter of a beat |
+| Scrub | the wheel goes by quarters of a beat and lets the song be heard as it turns (not while a track is in Write mode) |
+| Arrows | up and down, the track selected; left and right, the markers |
+| Zoom | the arrows zoom the timeline and the height of the tracks |
+| Read, Write, Touch, Latch, Trim | the automation mode of the tracks selected; Read again turns it off |
+| F1 to F8 | the commands chosen in the preferences |
 | SMPTE/Beats | the position in minutes and seconds, or in bars and beats |
 | Cycle, Click, Marker, Save, Undo | loop, metronome, new marker, save, undo ([[Shift]]: redo) |
 
-The display shows the names of the tracks and their pan, or the level of the fader touched; the
-meters show the level of the tracks, and the counter the position. The tracks are those the mixer shows: the ones inside a collapsed bus are skipped.
+The display shows the names of the tracks and what the encoders set, or the value of the control
+in hand; the meters show the level of the tracks, and the counter the position. On an X-Touch the
+names take the colors of the tracks.
 
-Several units side by side, and the sends and effects on the encoders, are not supported yet. If a surface misbehaves, *Copy the log* in the same preferences and paste it in a bug report,
+**What the encoders set** is chosen with the assignment buttons:
+
+| Button | Encoders |
+|---|---|
+| Pan | the pan of each track |
+| Send | the send of each track to one bus; pressed again, to the next bus. Pushing an encoder mutes the send |
+| Plug-in | the effects of the selected track: push an encoder to open one, with [[Shift]] to bypass it. Then its parameters, a page at a time: left and right change the page, up and down the effect; Plug-in again goes back to the list |
+| EQ, Instrument | the parameters of the equalizer (its output and the bands in use), or of the instrument, of the selected track |
+| Flip | the faders set what the encoders did, and the encoders the levels |
+
+Pushing the encoder of a parameter gives it back its default value, or goes to the next choice.
+Parameters turned while playing are written like the faders, in the automation mode of the track.
+
+**The tracks shown** are those the mixer shows: the ones inside a collapsed bus are skipped. The
+view buttons keep a kind of them: Audio tracks, MIDI tracks and Instruments (instrument tracks),
+Aux (buses fed by sends), Buses, Inputs (armed tracks) and User (VCAs). The same button again, or
+Global view, shows them all.
+
+**Extension units** add eight strips each, at the left or at the right of the main one: *Add an
+extension unit* in the same preferences, then choose its ports.
+
+The HUI protocol is not supported. If a surface misbehaves, *Copy the log* in the same preferences and paste it in a bug report,
 with the model: it holds the MIDI messages exchanged, and the names of the tracks shown.
