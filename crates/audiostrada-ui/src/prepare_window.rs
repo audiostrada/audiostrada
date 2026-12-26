@@ -484,6 +484,16 @@ impl PrepareWindow {
         !self.rows.is_empty() && self.rows.iter().all(|r| matches!(r.state, State::Ready(_)))
     }
 
+    /// The instrument each track is prepared as.
+    #[cfg(test)]
+    pub fn prepared_as(&self) -> Vec<(TrackId, &'static str)> {
+        let ready = |r: &Row| match &r.state {
+            State::Ready(ready) => Some((r.track, ready.instrument.id())),
+            _ => None,
+        };
+        self.rows.iter().filter_map(ready).collect()
+    }
+
     /// Each track: included, new.
     #[cfg(test)]
     pub fn tracks_shown(&self) -> Vec<(TrackId, bool, bool)> {

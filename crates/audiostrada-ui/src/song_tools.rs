@@ -3,7 +3,7 @@
 //! section, its key, and against a reference recording.
 
 use audiostrada_core::routing::Channel;
-use audiostrada_core::tempo::{TempoMap, TempoPoint, TimeSignature};
+use audiostrada_core::tempo::{BarBeatTick, TempoMap, TempoPoint, TimeSignature};
 use audiostrada_core::{ClipId, edit};
 use serde_json::{Value, json};
 
@@ -151,7 +151,16 @@ pub fn call(
                 let (tempo, rate) = (&project.tempo, project.sample_rate);
                 let bar = |s: u64| {
                     let beat = tempo.sample_to_beat(s, rate);
-                    round(beat / 4.0 + 1.0, 2)
+                    let bar = tempo.beat_to_bbt(beat).bar;
+                    let at = |bar| {
+                        tempo.bbt_to_beat(BarBeatTick {
+                            bar,
+                            beat: 1,
+                            tick: 0,
+                        })
+                    };
+                    let part = (beat - at(bar)) / (at(bar + 1) - at(bar));
+                    round(f64::from(bar) + part, 2)
                 };
                 let list = sections(doc);
                 if list.is_empty() {
@@ -457,6 +466,17 @@ mod tests {
             .unwrap();
         assert_eq!(s["sections"].as_array().unwrap().len(), 2);
         let first = s["sections"][0]["marker"].clone();
+        // Two seconds are four beats: a bar in 4/4, one and a third in 3/4.
+        assert_eq!(s["sections"][0]["bars"], json!([1.0, 2.0]));
+        let waltz = json!({"tempos": [{"beat": 0, "bpm": 120}],
+            "signatures": [{"bar": 1, "numerator": 3, "denominator": 4}]});
+        call(&mut doc, false, "set_tempo_map", &waltz)
+            .unwrap()
+            .unwrap();
+        let s = call(&mut doc, false, "sections", &json!({}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(s["sections"][0]["bars"], json!([1.0, 2.33]));
         call(
             &mut doc,
             false,

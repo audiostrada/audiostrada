@@ -2222,4 +2222,132 @@ mod tests {
             }
         }
     }
+
+    use crate::test_hands::{Screen, Values};
+
+    /// The meters of a chain playing at `loudness`, falling by `slope` dB an octave.
+    fn meters(info: &EffectInfo, loudness: f32, slope: f32) -> Vec<f32> {
+        let mut m = vec![0.0; info.meters.len()];
+        (m[chain::IN_LOUDNESS], m[chain::OUT_LOUDNESS]) = (loudness, loudness);
+        m[chain::IN_PEAK] = loudness + 16.0;
+        for b in 0..BANDS {
+            m[chain::IN_SPECTRUM + b] = -30.0 + slope * (band_frequency(b) / 100.0).log2();
+        }
+        m
+    }
+
+    /// The window of `id`, `heard` being its meters.
+    fn window(
+        id: &str,
+        heard: &std::cell::RefCell<Vec<f32>>,
+    ) -> (Values, Screen<impl FnMut(&mut Ui, &mut Values)>) {
+        let mut values = Values::new(audiostrada_dsp::info(id).unwrap());
+        let mut state = ChainState::default();
+        let mut screen = Screen::new(move |ui: &mut Ui, v: &mut Values| {
+            show(ui, v, &heard.borrow(), &mut state)
+        });
+        screen.frame(&mut values, Vec::new());
+        screen.frame(&mut values, Vec::new());
+        (values, screen)
+    }
+
+    #[test]
+    fn the_assistant_sets_a_master_reaches_its_loudness_and_gives_way() {
+        let info = audiostrada_dsp::info("mastering").unwrap();
+        let heard = std::cell::RefCell::new(meters(info, -90.0, 0.0));
+        let (mut v, mut screen) = window("mastering", &heard);
+        let before = v.values.clone();
+        screen.click(&mut v, "Listen and set");
+        assert!(
+            screen
+                .find("Play the loudest passage of the song")
+                .is_some()
+        );
+        assert_eq!(v.get("assisted"), 1.0, "offered once");
+
+        // A dull mix, much too quiet, in mono.
+        let mut playing = meters(info, -30.0, -9.0);
+        playing[stage_meter(info, "imager")] = 0.95;
+        *heard.borrow_mut() = playing;
+        for _ in 0..(LISTEN * 30.0) as usize + 20 {
+            screen.frame(&mut v, Vec::new());
+        }
+        assert_eq!(v.get("tone"), 60.0, "brighter");
+        assert_eq!((v.get("glue"), v.get("width")), (65.0, 120.0));
+        assert!(v.get("loudness") > 10.0, "{}", v.get("loudness"));
+        assert!(screen.find("Bringing the loudness to the target").is_some());
+
+        // Two dB short once set: the knob goes on from there.
+        let (set, goal) = (v.get("loudness"), target_lufs(&v));
+        heard.borrow_mut()[chain::OUT_LOUDNESS] = goal - 2.0;
+        for _ in 0..(SETTLE * 30.0) as usize + 20 {
+            screen.frame(&mut v, Vec::new());
+        }
+        assert_eq!(v.get("loudness"), (set + 2.0).min(18.0));
+        heard.borrow_mut()[chain::OUT_LOUDNESS] = goal;
+        for _ in 0..(SETTLE * 30.0) as usize + 20 {
+            screen.frame(&mut v, Vec::new());
+        }
+        assert!(screen.find("Heard -30.0 LUFS").is_some());
+
+        // Half-way back to the settings before it, then all the way.
+        let (left, right) = (screen.find("Your settings"), screen.find("Assistant"));
+        let y = left.unwrap().center().y;
+        let half = pos2((left.unwrap().right() + right.unwrap().left()) / 2.0, y);
+        screen.drag(&mut v, pos2(right.unwrap().left() - 14.0, y), half);
+        assert!((20.0..45.0).contains(&v.get("tone")), "{}", v.get("tone"));
+        screen.click(&mut v, "Undo");
+        v.put(
+            "assisted",
+            before[info.params.iter().position(|p| p.id == "assisted").unwrap()],
+        );
+        assert_eq!(v.values, before);
+        assert!(v.steps.iter().all(|s| s == "Assistant"));
+    }
+
+    #[test]
+    fn the_assistant_finds_the_key_and_the_sibilance_of_a_voice() {
+        let info = audiostrada_dsp::info("vocals").unwrap();
+        let mut singing = meters(info, -20.0, -3.0);
+        singing[stage_meter(info, "deesser") + 1] = -21.0;
+        let heard = std::cell::RefCell::new(singing);
+        let (mut v, mut screen) = window("vocals", &heard);
+        screen.click(&mut v, "Listen and set");
+        // A minor, its first and fifth notes held the longest.
+        let sung = [
+            69.0, 69.0, 69.0, 71.0, 72.0, 72.0, 74.0, 76.0, 76.0, 77.0, 79.0,
+        ];
+        for k in 0..(LISTEN * 30.0) as usize + 20 {
+            heard.borrow_mut()[stage_meter(info, "pitch_correct")] = sung[k / 6 % sung.len()];
+            screen.frame(&mut v, Vec::new());
+        }
+        assert!(screen.find("Key: A minor.").is_some());
+        assert_eq!(v.get("pitch_correct.key"), 9.0);
+        assert_eq!(v.get("pitch_correct.scale"), 2.0);
+        assert_eq!(v.get("deess"), 65.0, "as loud as the voice");
+        assert_eq!(v.get("deesser.threshold"), -25.0);
+        assert_eq!(v.get("comp"), 40.0, "an even voice needs little");
+        screen.click(&mut v, "Keep");
+        assert!(screen.find("Listen and set").is_some());
+        screen.click(&mut v, "Listen and set");
+        screen.click(&mut v, "Stop");
+        assert!(screen.find("Listen and set").is_some());
+    }
+
+    #[test]
+    fn a_stage_without_its_licence_says_where_to_get_it() {
+        let info = audiostrada_dsp::info("mastering").unwrap();
+        let heard = std::cell::RefCell::new(meters(info, -20.0, -4.0));
+        let (mut v, mut screen) = window("mastering", &heard);
+        v.closed = Some("Its trial is over".into());
+        let stage = master::STAGES[0];
+        screen.click(&mut v, short_name(stage));
+        assert!(screen.find("Its trial is over").is_some());
+        screen.click(&mut v, "Get Strada");
+        assert_eq!(v.wanted.as_deref(), Some(stage));
+        v.closed = None;
+        screen.frame(&mut v, Vec::new());
+        assert!(screen.find("Its trial is over").is_none());
+        assert!(screen.find("Stage presets").is_some(), "its full editor");
+    }
 }

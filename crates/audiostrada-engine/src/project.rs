@@ -174,6 +174,8 @@ struct Restarting {
     unsent: Vec<(u32, f64)>,
     /// Its other outputs, still told meanwhile.
     outputs: Vec<OutputDesc>,
+    /// It has a sidechain input, still told meanwhile too.
+    sidechain: bool,
     /// Still waiting at the last sync (its insert is still there).
     seen: bool,
 }
@@ -2413,6 +2415,7 @@ impl ProjectPlayer {
             known: plugin.known,
             unsent: plugin.unsent,
             outputs: plugin.outputs,
+            sidechain: slot.sidechain,
             seen: true,
         });
         self.remove_node(slot.node);
@@ -2719,6 +2722,9 @@ impl ProjectPlayer {
     /// Whether an insert takes a sidechain key: a built-in effect that has one, or a plugin
     /// with a sidechain input.
     pub fn has_sidechain(&mut self, channel: Channel, id: InsertId) -> bool {
+        if let Some(r) = self.plugins.restarting.iter().find(|r| r.id == id) {
+            return r.sidechain;
+        }
         self.holder_mut(channel, id)
             .and_then(|h| h.inserts.iter().find(|n| n.id == id))
             .is_some_and(|n| n.sidechain)

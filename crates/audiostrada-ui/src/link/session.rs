@@ -390,9 +390,17 @@ mod tests {
             let tempo = p.tempo.with_playing(0.0, 97.5, 4, 4);
             audiostrada_core::edit::set_tempo(p, tempo);
         });
-        session.step(&mut doc, true);
-        session.link.capture_app_session_state(&mut others);
-        assert!((others.tempo() - 97.5).abs() < SAME);
+        // Link's own thread may bring an older state back for a moment.
+        let asked = Instant::now();
+        loop {
+            session.step(&mut doc, true);
+            session.link.capture_app_session_state(&mut others);
+            if (others.tempo() - 97.5).abs() < SAME {
+                break;
+            }
+            assert!(asked.elapsed().as_secs() < 10, "{}", others.tempo());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         session.step(&mut doc, true);
         assert_eq!(doc.project().tempo.tempos()[0].bpm, 97.5);
     }
@@ -410,6 +418,7 @@ mod tests {
             };
             let from = 48_000;
             doc.player_mut().locate(from);
+            let asked = Instant::now();
             session.launch(
                 &mut doc,
                 Held {
@@ -426,10 +435,16 @@ mod tests {
             let beat = session
                 .state
                 .beat_at_time(session.link.clock_micros(), run.bar);
-            assert!((beat - 2.0).abs() < 0.2, "{beat}");
+            // Two beats a second, however long this took.
+            let since = asked.elapsed().as_secs_f64() * 2.0;
+            assert!(beat > 1.8 && beat < 2.2 + since, "{beat}");
             session.run.as_mut().unwrap().since -= Duration::from_secs(1);
             session.step(&mut doc, share);
-            assert!(session.run.is_none() && !playing(&session));
+            assert!(session.run.is_none());
+            let asked = Instant::now();
+            while playing(&session) {
+                assert!(asked.elapsed() < Duration::from_secs(10));
+            }
         }
     }
 
@@ -438,19 +453,16 @@ mod tests {
         let mut doc = doc();
         let mut session = Session::alone(120.0);
         session.step(&mut doc, true);
-        let set = |session: &Session, playing| {
-            let mut state = SessionState::new();
-            session.link.capture_app_session_state(&mut state);
-            state.set_is_playing(playing, session.link.clock_micros());
-            session.link.commit_app_session_state(&state);
-        };
-        set(&session, true);
-        session.step(&mut doc, true);
-        assert!(doc.player().engine().playing());
-        session.step(&mut doc, true);
-        set(&session, false);
-        session.step(&mut doc, true);
-        assert!(!doc.player().engine().playing());
+        for playing in [true, false] {
+            others(&session, |state, now| state.set_is_playing(playing, now));
+            // Link's own thread may take a while to agree on the last word.
+            let asked = Instant::now();
+            while doc.player().engine().playing() != playing {
+                assert!(asked.elapsed() < Duration::from_secs(10), "{playing}");
+                session.step(&mut doc, true);
+            }
+            session.step(&mut doc, true);
+        }
     }
 
     /// Another program's hand on the session.

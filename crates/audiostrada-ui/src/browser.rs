@@ -53,7 +53,7 @@ impl Browser {
         }
     }
 
-    fn enter(&mut self, dir: PathBuf) {
+    pub(crate) fn enter(&mut self, dir: PathBuf) {
         self.dir = dir;
         self.selected = None;
         self.filter.clear();
@@ -140,7 +140,6 @@ impl Browser {
                     }
                     let selected = self.selected.as_ref() == Some(&entry.path);
                     let playing = doc.previewing() == Some(entry.path.as_path());
-                    let id = egui::Id::unique(("browser-file", &entry.path));
                     let label = ui
                         .horizontal(|ui| {
                             let icon = if playing { Icon::Stop } else { Icon::Play };
@@ -155,12 +154,17 @@ impl Browser {
                             if play.on_hover_text(tr("Listen")).clicked() {
                                 doc.preview((!playing).then_some(entry.path.as_path()));
                             }
-                            ui.dnd_drag_source(id, DraggedFile(entry.path.clone()), |ui| {
-                                ui.selectable_label(selected, &entry.name)
-                            })
-                            .inner
+                            // One widget for both: a drag source over the name takes its clicks.
+                            ui.add(
+                                egui::Button::selectable(selected, &entry.name)
+                                    .sense(egui::Sense::click_and_drag()),
+                            )
                         })
                         .inner;
+                    label.dnd_set_drag_payload(DraggedFile(entry.path.clone()));
+                    if label.dragged() {
+                        under_pointer(ui, &entry.name);
+                    }
                     if label.clicked() {
                         self.selected = Some(entry.path.clone());
                         if self.auto_play {
@@ -196,4 +200,22 @@ impl Browser {
             }
         });
     }
+}
+
+/// The name of the file dragged, beside the pointer.
+fn under_pointer(ui: &egui::Ui, name: &str) {
+    let Some(at) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    let p = theme::current(ui);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("browser-dragged"),
+    ));
+    let font = egui::FontId::proportional(12.0);
+    let galley = painter.layout_no_wrap(name.to_owned(), font, p.text);
+    let rect = egui::Rect::from_min_size(at + egui::vec2(12.0, 8.0), galley.size())
+        .expand2(egui::vec2(6.0, 3.0));
+    painter.rect_filled(rect, 4.0, p.surface);
+    painter.galley(rect.min + egui::vec2(6.0, 3.0), galley, p.text);
 }

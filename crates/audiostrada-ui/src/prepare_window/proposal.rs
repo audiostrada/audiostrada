@@ -30,7 +30,8 @@ pub(super) fn guess_bus(
                     found.iter().filter(|i| rules::bus_family(**i) == b).count(),
                 )
             })
-            .filter(|(_, n)| *n > 0)
+            // Tracks prepared as "other" say nothing of what the bus holds.
+            .filter(|(b, n)| *n > 0 && *b != Instrument::Other)
             .max_by_key(|(_, n)| *n)
             .map(|(b, _)| b)
     };

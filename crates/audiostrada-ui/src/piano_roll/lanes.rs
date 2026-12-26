@@ -578,12 +578,14 @@ impl PianoRoll {
                     *drawn = ramp;
                     painter.line_segment([start, pos], Stroke::new(1.5, p.accent));
                 } else {
-                    let (a, b) = ((*last).min(t), (*last).max(t));
+                    // What was there on the way goes, not the point just drawn.
+                    let (from, (a, b)) = (*last, ((*last).min(t), (*last).max(t)));
                     drawn.retain(|c| {
                         c.controller != controller
                             || c.channel != channel
                             || c.time < a
                             || c.time > b
+                            || (c.time == from && from != t)
                     });
                     drawn.push(ControlPoint {
                         time: t,

@@ -1524,9 +1524,9 @@ impl MixerView {
                 view.rack.drag = Some(id);
             }
             if audiostrada_dsp::info(&insert.effect).is_none() {
-                face_area
-                    .on_hover_text(tr("Right-click to choose the parameters shown here"))
-                    .context_menu(|ui| view.macro_menu(ui, doc, channel, insert));
+                let face =
+                    face_area.on_hover_text(tr("Right-click to choose the parameters shown here"));
+                crate::widgets::field_menu(&face, |ui| view.macro_menu(ui, doc, channel, insert));
             }
             let mut face_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1745,7 +1745,7 @@ impl MixerView {
                     .fill(p.panel),
             )
             .on_hover_text(tr("Right-click to rename or remove"));
-        name.context_menu(|ui| {
+        crate::widgets::field_menu(&name, |ui| {
             let mut text = branch.name.clone();
             if ui
                 .add(egui::TextEdit::singleline(&mut text).desired_width(120.0))

@@ -56,8 +56,12 @@ pub(super) fn seen(name: String, rect: Rect) {
     RECTS.with(|r| r.borrow_mut().insert(name, rect));
 }
 
-pub(super) fn rect(name: &str) -> Rect {
-    RECTS.with(|r| r.borrow()[name])
+pub(crate) fn rect(name: &str) -> Rect {
+    RECTS.with(|r| {
+        let rects = r.borrow();
+        let found = rects.get(name).copied();
+        found.unwrap_or_else(|| panic!("no {name} among {:?}", rects.keys()))
+    })
 }
 
 /// A frame of the rack's panel.

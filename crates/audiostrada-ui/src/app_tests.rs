@@ -11,6 +11,22 @@ use eframe::egui::{Pos2, RawInput, Rect, vec2};
 
 use super::*;
 
+mod audio_editor;
+mod express;
+mod files;
+mod gear;
+mod hands;
+mod instruments;
+mod mixing;
+mod online;
+mod piano_roll;
+mod preferences;
+mod presets;
+mod sweeps;
+mod timeline;
+mod tracks;
+mod windows;
+
 pub(crate) struct Harness {
     pub app: AudioStradaApp,
     pub ctx: egui::Context,
@@ -18,6 +34,12 @@ pub(crate) struct Harness {
     dir: PathBuf,
     /// Keys held during the next frames.
     pub modifiers: egui::Modifiers,
+    /// The time of the last frame, in seconds.
+    clock: f64,
+    /// The texts on the screen, from the back to the front (see `hands`).
+    texts: Vec<(String, Rect)>,
+    /// The last page opened in the browser.
+    opened: Option<String>,
 }
 
 impl Drop for Harness {
@@ -59,6 +81,8 @@ impl Harness {
             check_updates: Some(false),
             seen_version: Some(crate::whats_new::CURRENT.to_owned()),
             language: crate::i18n::Language::English,
+            // The devices of this computer are not the tests' to open.
+            midi_disabled: audiostrada_midi::devices::input_names(),
             ..UiPrefs::default()
         };
         let app = AudioStradaApp::new(host, doc, dirs, prefs, Vec::new(), None, hooks);
@@ -68,6 +92,9 @@ impl Harness {
             frame: eframe::Frame::_new_kittest(),
             dir,
             modifiers: egui::Modifiers::NONE,
+            clock: 0.0,
+            texts: Vec::new(),
+            opened: None,
         }
     }
 
@@ -132,23 +159,40 @@ impl Harness {
         after: impl FnOnce(&mut AudioStradaApp, &egui::Context),
     ) {
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
-            events: std::iter::once(Event::ModifiersChanged(self.modifiers))
-                .chain(events)
-                .collect(),
+            events,
             ..Default::default()
         };
+        self.frame_from(input, after);
+    }
+
+    /// One frame of what the system tells the window.
+    pub fn frame_from(
+        &mut self,
+        mut input: RawInput,
+        after: impl FnOnce(&mut AudioStradaApp, &egui::Context),
+    ) {
+        self.clock += 1.0 / 60.0;
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+        input.time = Some(self.clock);
+        input
+            .events
+            .insert(0, Event::ModifiersChanged(self.modifiers));
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut after = Some(after);
-        self.ctx
-            .run_ui(input, |ui| {
-                eframe::App::logic(app, ui.ctx(), frame);
-                eframe::App::ui(app, ui, frame);
-                if let Some(after) = after.take() {
-                    after(app, ui.ctx());
-                }
-            })
-            .drop_without_applying_deltas();
+        let output = self.ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, ui.ctx(), frame);
+            eframe::App::ui(app, ui, frame);
+            if let Some(after) = after.take() {
+                after(app, ui.ctx());
+            }
+        });
+        self.texts = hands::painted(&output.shapes);
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(page) = command {
+                self.opened = Some(page.url.clone());
+            }
+        }
+        output.drop_without_applying_deltas();
     }
 
     /// Runs `action` as a menu or a shortcut would, and the frames that follow.

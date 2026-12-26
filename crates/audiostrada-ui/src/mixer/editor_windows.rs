@@ -263,7 +263,7 @@ fn resized_by_hand(ctx: &egui::Context, id: egui::ViewportId, settled: bool) -> 
 
 impl MixerView {
     /// Opens an insert's window in AudioStrada, or brings it to the front.
-    pub(super) fn show_editor(&mut self, channel: Channel, id: InsertId) {
+    pub(crate) fn show_editor(&mut self, channel: Channel, id: InsertId) {
         if let Channel::Track(t) = channel {
             self.reveal = Some(t);
         }
@@ -276,6 +276,11 @@ impl MixerView {
                 self.raise.push(id);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_editors(&mut self) {
+        self.editors.clear();
     }
 
     /// Selects the track of a window just opened. Windows stay open whatever is selected;

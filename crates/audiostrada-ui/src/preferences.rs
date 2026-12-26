@@ -91,6 +91,8 @@ pub struct PreferencesWindow {
     /// What is typed in the sidebar to find a setting.
     find: String,
     recording: Option<Action>,
+    /// The key pressed takes the place of the command's others.
+    replacing: bool,
     notice: Option<String>,
     midi_ports: Option<Vec<String>>,
     midi_outputs: Option<Vec<String>>,
@@ -225,6 +227,13 @@ fn wayland() -> bool {
 impl PreferencesWindow {
     pub fn open(&mut self) {
         self.open = true;
+    }
+
+    /// The MIDI ports as if they were plugged in.
+    #[cfg(test)]
+    pub fn plug(&mut self, inputs: &[&str], outputs: &[&str]) {
+        let names = |ports: &[&str]| Some(ports.iter().map(|p| (*p).to_owned()).collect());
+        (self.midi_ports, self.midi_outputs) = (names(inputs), names(outputs));
     }
 
     pub fn open_keyboard(&mut self) {
@@ -727,6 +736,9 @@ impl PreferencesWindow {
             ctrl: cfg!(target_os = "macos") && modifiers.ctrl,
             ..Shortcut::new(modifiers.command, modifiers.shift, modifiers.alt, key)
         };
+        if self.replacing {
+            prefs.keymap.clear(action);
+        }
         let label = shortcut.label(cfg!(target_os = "macos"));
         if let Some(previous) = prefs.keymap.bind(shortcut, action) {
             self.notice = Some(trf!(
@@ -1115,12 +1127,10 @@ impl PreferencesWindow {
                                 changed = true;
                             }
                             if ui.small_button(tr("Add")).clicked() {
-                                self.recording = Some(action);
+                                (self.recording, self.replacing) = (Some(action), false);
                             }
                             if ui.small_button(tr("Change")).clicked() {
-                                prefs.keymap.clear(action);
-                                self.recording = Some(action);
-                                changed = true;
+                                (self.recording, self.replacing) = (Some(action), true);
                             }
                         });
                     });

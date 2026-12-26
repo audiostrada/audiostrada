@@ -126,16 +126,14 @@ pub fn duplicate(doc: &mut Document, ids: &[ClipId], at: Option<u64>) -> Result<
     check(doc, ids)?;
     let mut made = Vec::new();
     doc.history_mut().edit("Duplicate clips", |p| {
-        made = edit::duplicate(p, ids);
-        if let Some(at) = at {
-            let first = made
-                .iter()
-                .filter_map(|id| edit::clip(p, *id))
-                .map(|c| c.start)
-                .min()
-                .unwrap_or(at);
-            edit::move_clips(p, &made, at as i64 - first as i64, 0);
-        }
+        made = match at {
+            None => edit::duplicate(p, ids),
+            Some(at) => {
+                let starts = ids.iter().filter_map(|id| edit::clip(p, *id));
+                let first = starts.map(|c| c.start).min().unwrap_or(at);
+                edit::copy_clips(p, ids, at as i64 - first as i64, 0)
+            }
+        };
     });
     Ok(json!({"clips": describe(doc, &made)}))
 }

@@ -93,6 +93,8 @@ pub(crate) use audiostrada_editors::widgets;
 #[cfg(test)]
 mod app_tests;
 #[cfg(test)]
+mod test_net;
+#[cfg(test)]
 mod test_sweep;
 
 /// The system's configuration folder, where AudioStrada keeps its own; tests get a folder of
@@ -1756,6 +1758,23 @@ fn pressed_actions(ctx: &egui::Context, keymap: &Keymap) -> Vec<Action> {
     actions
 }
 
+/// The keys text fields use with Ctrl/Cmd: all the text, and by words.
+fn is_text_key(key: egui::Key) -> bool {
+    use egui::Key;
+    matches!(
+        key,
+        Key::A
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+            | Key::Backspace
+            | Key::Delete
+    )
+}
+
 fn pressed_keys(ctx: &egui::Context, keymap: &Keymap, typing: bool) -> Vec<Action> {
     ctx.input_mut(|i| {
         let mut actions = Vec::new();
@@ -1799,8 +1818,10 @@ fn pressed_keys(ctx: &egui::Context, keymap: &Keymap, typing: bool) -> Vec<Actio
                     | Action::Undo
                     | Action::Redo
             );
-            // While typing in a text field, only shortcuts with Ctrl/Cmd apply.
-            if *pressed && (!*repeat || repeatable) && (!typing || modifiers.command) {
+            // While typing in a text field, only shortcuts with Ctrl/Cmd apply, but those that
+            // select, move or delete in it.
+            let held = typing && (!modifiers.command || is_text_key(*key));
+            if *pressed && (!*repeat || repeatable) && !held {
                 actions.push(action);
             }
             typing || *key != egui::Key::Space

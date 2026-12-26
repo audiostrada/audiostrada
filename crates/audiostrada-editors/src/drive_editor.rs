@@ -182,7 +182,7 @@ fn display(ui: &mut Ui, params: &mut dyn EditorParams, meters: &[f32], state: &m
             .map(|(k, ..)| *k)
     };
     if response.drag_started()
-        && let Some(at) = response.interact_pointer_pos()
+        && let Some(at) = crate::widgets::press_point(ui, &response)
     {
         state.held = nearest(at).map(|k| {
             let values = match k {
@@ -406,6 +406,46 @@ fn controls(ui: &mut Ui, params: &mut dyn EditorParams) {
             cell(ui, *rect, |ui| {
                 wide_knob(ui, params, id, tr(label), 38.0, tint)
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_hands::{Screen, Values};
+
+    #[test]
+    fn the_points_of_the_drive_set_what_they_stand_for() {
+        let mut v = Values::new(&audiostrada_dsp::drive::INFO);
+        let mut state = DriveState::default();
+        let meters = vec![-30.0; OUTPUT_SPECTRUM + 200];
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &meters, &mut state));
+        s.frame(&mut v, Vec::new());
+        for (color, up, across) in [
+            (HEAT, Some("drive"), None),
+            (FOCUS, Some("focus"), Some("focus_freq")),
+            (BASS, Some("bass"), None),
+            (MIDDLE, Some("mid"), Some("mid_freq")),
+            (LOW_CUT, None, Some("low_cut")),
+            (HIGH_CUT, None, Some("tone")),
+        ] {
+            let before = v.values.clone();
+            let get = |v: &Values, id: Option<&str>| id.map(|id| v.get(id));
+            let (u, a) = (get(&v, up), get(&v, across));
+            // Toward the inside: right, but for the highs.
+            let dx = if color == HIGH_CUT { -40.0 } else { 40.0 };
+            let from = s.handle(color);
+            s.drag(&mut v, from, from + vec2(dx, -20.0));
+            assert!(get(&v, up) > u || up.is_none(), "{up:?}");
+            assert!(
+                across.is_none_or(|id| (v.get(id) > a.unwrap()) == (dx > 0.0)),
+                "{across:?}"
+            );
+            // A double-click puts its values back.
+            let at = s.handle(color);
+            s.double_click(&mut v, at);
+            assert_eq!(v.values, before, "{up:?} {across:?}");
         }
     }
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use audiostrada_core::automation::{
-    AutomationLane, AutomationMode, AutomationPoint, AutomationTarget, CurveShape, value_at,
+    AutomationLane, AutomationMode, AutomationPoint, AutomationTarget, CurveShape,
 };
 use audiostrada_core::autosave::{self, Autosaver};
 use audiostrada_core::file::{self, ProjectError};

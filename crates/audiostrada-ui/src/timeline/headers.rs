@@ -110,27 +110,27 @@ impl TimelineView {
                     .plugins()
                     .find(&ins.effect)
                     .map_or_else(|| ins.effect.clone(), |p| p.name.clone());
-                let info = param
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(|id| {
-                        let plugin = doc.player_mut().plugin(channel, *insert)?;
-                        plugin.params().into_iter().find(|p| p.id == id)
-                    })
-                    .map_or(
-                        LaneInfo {
-                            name: format!("{name}: {param}"),
-                            ..unknown.clone()
-                        },
-                        |p| LaneInfo {
+                let found = param.parse::<u32>().ok().and_then(|id| {
+                    let plugin = doc.player_mut().plugin(channel, *insert)?;
+                    plugin.params().into_iter().find(|p| p.id == id)
+                });
+                match found {
+                    Some(p) => {
+                        let info = LaneInfo {
                             name: format!("{name}: {}", p.name),
                             min: p.min as f32,
                             max: p.max as f32,
-                            ..unknown.clone()
-                        },
-                    );
-                self.target_info.insert(key, info.clone());
-                info
+                            ..unknown
+                        };
+                        self.target_info.insert(key, info.clone());
+                        info
+                    }
+                    // Not loaded yet: asked again until it is.
+                    None => LaneInfo {
+                        name: format!("{name}: {param}"),
+                        ..unknown
+                    },
+                }
             }
         };
         // The plugin's current value, in its own words when it has them.
@@ -606,13 +606,12 @@ impl TimelineView {
             );
             // The whole name when it is cut.
             let over_name = elided && ui.rect_contains_pointer(name);
-            response
-                .on_hover_text(if over_name {
-                    format!("{}\n\n{hint}", track.name)
-                } else {
-                    hint.to_owned()
-                })
-                .context_menu(|ui| self.header_menu(ui, doc, id));
+            let response = response.on_hover_text(if over_name {
+                format!("{}\n\n{hint}", track.name)
+            } else {
+                hint.to_owned()
+            });
+            crate::widgets::field_menu(&response, |ui| self.header_menu(ui, doc, id));
             if track.show_takes {
                 let used = edit::comp_sources(track);
                 for (k, playlist) in track.takes.iter().enumerate() {

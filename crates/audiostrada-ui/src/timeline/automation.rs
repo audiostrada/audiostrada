@@ -531,8 +531,8 @@ impl TimelineView {
         let tool = self.automation.then_some(self.auto_tool);
         let gesture = match view.hit(lane, origin) {
             _ if tool == Some(AutoTool::Erase) => Gesture::Erase { last: origin },
-            // The pencil draws wherever it starts, but on a point, which it moves, and with
-            // Alt on a segment, which it bends.
+            // The pencil draws wherever it starts, but on a point or, with Alt, a segment,
+            // which it moves.
             hit if tool == Some(AutoTool::Pencil)
                 && !matches!(hit, Hit::Point(_))
                 && !(modifiers.alt && matches!(hit, Hit::Curve(..))) =>
@@ -1342,5 +1342,158 @@ mod tests {
         click(&mut h, pos2(scale_x(last.time), y(last.value)));
         h.modifiers = Modifiers::NONE;
         assert_eq!(points(&h, &key).len(), 3);
+    }
+
+    /// The lane `key` drawn last, and where a time and a level of it are on the screen.
+    fn lane(h: &Harness, key: &LaneKey) -> (Rect, impl Fn(u64, f32) -> Pos2 + use<>) {
+        let views = h.app.views.borrow();
+        let timeline = &views.timeline;
+        let found = timeline.lane_rects.iter().rev().find(|r| &r.0 == key);
+        let rect = found.expect("the lane is shown").1;
+        let mut infos = timeline.lane_info.values();
+        let info = infos.find(|i| matches!(i.reading, Reading::Db)).unwrap();
+        let (info, scale) = (info.clone(), timeline.scale());
+        (rect, move |time, db| {
+            pos2(scale.x(time), value_y(rect, db, &info))
+        })
+    }
+
+    /// Two points at -10 dB in the master's volume lane.
+    fn master_lane(name: &str) -> (Harness, LaneKey) {
+        let mut h = Harness::with_song(name);
+        h.app.doc.borrow_mut().history_mut().modify_unrecorded(|p| {
+            use audiostrada_core::automation::{lane_mut, master_lane_mut};
+            let t = std::sync::Arc::make_mut(&mut p.tracks[0]);
+            t.show_automation = true;
+            lane_mut(t, &AutomationTarget::Gain);
+            let lane = master_lane_mut(&mut p.master, &AutomationTarget::Gain);
+            for time in [24_000, 72_000] {
+                lane.add(time, -10.0, CurveShape::Linear);
+            }
+        });
+        h.app.views.borrow_mut().timeline.show_master = true;
+        h.settle();
+        (h, LaneKey::Master(AutomationTarget::Gain))
+    }
+
+    #[test]
+    fn a_point_takes_the_value_typed_and_the_shape_chosen_in_its_menu() {
+        let (mut h, key) = master_lane("lane-menus");
+        let first = lane(&h, &key).1(24_000, -10.0);
+        h.double_click_at(first);
+        h.write("a lot");
+        assert!(h.find("Not a value of this lane").is_some());
+        h.write("-3 dB");
+        h.press(egui::Key::Enter);
+        assert_eq!(points(&h, &key)[0].value, -3.0);
+        assert!(h.find("Value of the point").is_none());
+
+        let first = lane(&h, &key).1(24_000, -3.0);
+        h.right_click_at(first);
+        h.click("Type a value…");
+        h.write("-10");
+        h.press(egui::Key::Escape);
+        assert_eq!(points(&h, &key)[0].value, -3.0, "Escape keeps it");
+        for (name, shape) in [
+            ("Smooth", CurveShape::Smooth),
+            ("Step", CurveShape::Step),
+            ("Linear", CurveShape::Linear),
+        ] {
+            h.right_click_at(first);
+            h.click(name);
+            assert_eq!(points(&h, &key)[0].shape, shape);
+        }
+        h.right_click_at(first);
+        h.click("Delete point");
+        assert_eq!(points(&h, &key).len(), 1);
+        h.act(crate::actions::Action::Undo);
+
+        let (rect, _) = lane(&h, &key);
+        let empty = pos2(rect.left() + 20.0, rect.top() + 6.0);
+        h.right_click_at(empty);
+        h.click("Select every point");
+        let chosen = |h: &Harness| h.app.views.borrow().timeline.chosen_in(&key).len();
+        assert_eq!(chosen(&h), 2);
+        h.right_click_at(empty);
+        h.click("Delete the selected points");
+        assert!(points(&h, &key).is_empty());
+        h.act(crate::actions::Action::Undo);
+        h.right_click_at(empty);
+        h.click("Delete every point");
+        assert!(points(&h, &key).is_empty());
+    }
+
+    #[test]
+    fn a_steep_segment_moves_in_time_and_a_step_stays_a_step() {
+        let (mut h, key) = master_lane("lane-steep");
+        h.app.doc.borrow_mut().history_mut().modify_unrecorded(|p| {
+            let lane = key.lane_mut(p).unwrap();
+            lane.points.clear();
+            lane.add(48_000, 0.0, CurveShape::Linear);
+            lane.add(48_100, -40.0, CurveShape::Linear);
+        });
+        h.app.views.borrow_mut().edit.snap = false;
+        h.settle();
+        let (_, at) = lane(&h, &key);
+        let middle = at(48_050, -14.0);
+        drag(&mut h, middle, middle + vec2(60.0, 0.0));
+        let moved = points(&h, &key);
+        assert!(moved[0].time > 50_000, "{moved:?}");
+        assert_eq!(moved[1].time - moved[0].time, 100, "together");
+        assert_eq!((moved[0].value, moved[1].value), (0.0, -40.0));
+    }
+
+    #[test]
+    fn each_tool_of_the_automation_editor_does_its_part() {
+        let mut h = Harness::with_song("lane-tools");
+        let track = h.project().tracks[0].id;
+        let key = LaneKey::Track(track, AutomationTarget::Gain);
+        h.app
+            .doc
+            .borrow_mut()
+            .select_track(track, crate::document::SelectMode::Only);
+        h.app.doc.borrow_mut().history_mut().modify_unrecorded(|p| {
+            let t = p.track_mut(track).unwrap();
+            t.show_automation = true;
+            audiostrada_core::automation::lane_mut(t, &AutomationTarget::Gain);
+        });
+        h.act(crate::actions::Action::AutomationEditor);
+        h.settle();
+        let rect = lane(&h, &key).0;
+        let y = rect.center().y;
+        let x = |k: f32| rect.left() + rect.width() * k;
+
+        h.press(egui::Key::Z);
+        drag(&mut h, pos2(x(0.0), y), pos2(x(0.1), y));
+        h.press(egui::Key::P);
+        drag(&mut h, pos2(x(0.2), y), pos2(x(0.4), y - 40.0));
+        drag(&mut h, pos2(x(0.41), y - 40.0), pos2(x(0.6), y));
+        let drawn = points(&h, &key);
+        assert!(drawn.len() >= 3, "the pencil draws: {drawn:?}");
+
+        h.press(egui::Key::S);
+        drag(
+            &mut h,
+            pos2(x(0.1), rect.top() + 4.0),
+            pos2(x(0.7), rect.bottom() - 4.0),
+        );
+        let chosen = |h: &Harness| h.app.views.borrow().timeline.chosen_in(&key).len();
+        assert_eq!(chosen(&h), drawn.len(), "a rectangle selects");
+        assert_eq!(points(&h, &key), drawn, "and changes nothing");
+        click(&mut h, pos2(x(0.8), rect.top() + 4.0));
+        assert_eq!(chosen(&h), 0, "a click away clears");
+
+        h.press(egui::Key::E);
+        click(&mut h, pos2(x(0.8), rect.top() + 4.0));
+        assert_eq!(points(&h, &key), drawn, "nothing there to erase");
+        drag(&mut h, pos2(x(0.5), y - 20.0), pos2(x(0.7), y + 20.0));
+        let left = points(&h, &key);
+        assert!(!left.is_empty() && left.len() < drawn.len(), "{left:?}");
+
+        h.press(egui::Key::Z);
+        drag(&mut h, pos2(x(0.2), y), pos2(x(0.4), y));
+        click(&mut h, pos2(x(0.5), y));
+        assert_eq!(points(&h, &key), left, "the zoom only looks");
+        h.press(egui::Key::P);
     }
 }

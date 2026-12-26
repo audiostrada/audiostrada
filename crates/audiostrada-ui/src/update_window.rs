@@ -259,7 +259,11 @@ fn fetch(file: &str, version: &str, progress: &Progress) -> Result<PathBuf, Stri
     let response = get(&format!("get/{file}")).ok_or_else(unreachable)?;
     let total = response.body().content_length().unwrap_or(0);
     progress.total.store(total, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join("AudioStrada-update");
+    let dir = if cfg!(test) {
+        audiostrada_core::scratch::dir("update")
+    } else {
+        std::env::temp_dir().join("AudioStrada-update")
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let partial = dir.join("download.part");

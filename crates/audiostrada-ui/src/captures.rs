@@ -194,7 +194,7 @@ fn group(entries: Vec<Entry>, root: Option<&Path>) -> Vec<Pack> {
             let title = if downloaded
                 || (entries.len() > 1 && entries.iter().any(|e| e.title != first.title))
             {
-                path.file_name()
+                dir.file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             } else {
                 first.title.clone()
@@ -215,7 +215,7 @@ fn group(entries: Vec<Entry>, root: Option<&Path>) -> Vec<Pack> {
             }
         };
         if same && files.len() > 1 {
-            packs.push(make(dir, &files));
+            packs.push(make(dir.clone(), &files));
         } else {
             for f in &files {
                 packs.push(make(f.path.clone(), std::slice::from_ref(f)));
@@ -397,10 +397,11 @@ mod tests {
                 entry("/lib/Loose/v30.wav", "V30 SM57", "Cabinets (IR)", 0.0),
                 entry("/lib/TONE3000/Mixed/x.nam", "One", "Amps", 1.0),
                 entry("/lib/TONE3000/Mixed/y.nam", "Two", "Amps", 1.0),
+                entry("/lib/TONE3000/Alone/z.nam", "Three", "Amps", 1.0),
             ],
             Some(Path::new("/lib/TONE3000")),
         );
-        assert_eq!(packs.len(), 6);
+        assert_eq!(packs.len(), 7);
         let plexi = packs.iter().find(|p| p.title == "Marshall 1959").unwrap();
         assert_eq!(
             (plexi.count, plexi.category, plexi.gain),
@@ -419,6 +420,8 @@ mod tests {
         assert_eq!(v30.category.place(), Place::Cab);
         let mixed = packs.iter().find(|p| p.title == "Mixed").unwrap();
         assert!(mixed.owned && mixed.count == 2);
+        let alone = packs.iter().find(|p| p.title == "Alone").unwrap();
+        assert_eq!(alone.path, Path::new("/lib/TONE3000/Alone/z.nam"));
     }
 
     #[test]

@@ -876,8 +876,8 @@ Afficher ces pistes en entier
 Automation editor of the selected tracks
 Éditeur d'automation des pistes sélectionnées
 
-Pencil: click places a point, drag draws; drag a point to move it, Alt+drag a segment to bend it
-Crayon : clic pose un point, glisser dessine ; glisser un point le déplace, Alt+glisser un segment le courbe
+Pencil: click places a point, drag draws; drag a point (or a segment with Alt) to move it
+Crayon : clic pose un point, glisser dessine ; glisser un point (ou un segment avec Alt) le déplace
 
 Selection: click a point or drag a rectangle (Shift adds); drag what is selected to move it
 Sélection : cliquer un point ou glisser un rectangle (Shift ajoute) ; glisser la sélection pour la déplacer

@@ -1635,6 +1635,43 @@ mod tests {
     use audiostrada_core::Source;
     use std::path::PathBuf;
 
+    /// Where the tests press.
+    impl TimelineView {
+        pub(super) fn scale(&self) -> Scale {
+            Scale {
+                left: self.lanes_rect.left(),
+                scroll: self.scroll,
+                zoom: self.zoom,
+            }
+        }
+
+        /// A time on a track's clips, at a height from 0 (their top) to 1.
+        pub(crate) fn spot(&self, track: TrackId, time: u64, height: f32) -> Pos2 {
+            let (top, clips) = self.row(track);
+            pos2(self.scale().x(time), top + clips * height)
+        }
+
+        /// A time on one of a track's takes.
+        pub(crate) fn take_spot(&self, track: TrackId, take: usize, time: u64) -> Pos2 {
+            let (top, clips) = self.row(track);
+            let below = (take as f32 + 0.5) * TAKE_HEIGHT;
+            pos2(self.scale().x(time), top + clips + below)
+        }
+
+        pub(crate) fn ruler_spot(&self, time: u64) -> Pos2 {
+            pos2(self.scale().x(time), self.ruler_rect.bottom() - 6.0)
+        }
+
+        fn row(&self, track: TrackId) -> (f32, f32) {
+            let doc = self.doc.borrow();
+            let tracks = &doc.project().tracks;
+            let row = self.rows.iter().position(|r| tracks[r.0].id == track);
+            let row = row.expect("the track is shown");
+            let top = self.lanes_rect.top() + self.tops[row] - self.scroll_y;
+            (top, self.heights[row])
+        }
+    }
+
     fn project() -> (Project, TrackId, Vec<ClipId>) {
         let mut p = Project::new("t", 48_000);
         let s = p.add_source(Source {

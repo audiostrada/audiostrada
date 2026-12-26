@@ -70,13 +70,21 @@ pub fn running() -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    std::env::var_os("APPIMAGE").map(PathBuf::from)
+    #[cfg(test)]
+    let file = tests::RUNNING.with_borrow(Clone::clone);
+    #[cfg(not(test))]
+    let file = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    file
 }
 
 static STATE: Mutex<Option<Option<State>>> = Mutex::new(None);
 
 /// Where this AppImage stands; `None` when AudioStrada does not run from one.
 pub fn state() -> Option<State> {
+    // Tests run from an AppImage each on its own thread.
+    if cfg!(test) {
+        return Some(state_of(&running()?, &Places::user()?));
+    }
     let mut cached = STATE.lock().unwrap_or_else(|e| e.into_inner());
     *cached.get_or_insert_with(|| Some(state_of(&running()?, &Places::user()?)))
 }
@@ -236,8 +244,14 @@ pub fn take_restart() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// The AppImage this test runs from.
+        pub(crate) static RUNNING: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     fn places(name: &str) -> Places {
         let root = audiostrada_core::scratch::dir(name);

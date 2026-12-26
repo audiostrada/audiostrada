@@ -350,10 +350,13 @@ fn chip(ui: &mut Ui, text: &str, on: bool, hint: &str, add: impl FnOnce(&mut Ui)
     })
     .corner_radius(6.0);
     let response = ui.add(button).on_hover_text(hint);
-    egui::Popup::menu(&response).show(|ui| {
-        ui.set_min_width(200.0);
-        add(ui);
-    });
+    // Several settings in one: the choices that end it close it.
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(200.0);
+            add(ui);
+        });
 }
 
 fn separator(ui: &mut Ui) {

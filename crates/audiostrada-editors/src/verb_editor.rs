@@ -772,7 +772,7 @@ fn tail_view(
             .map(|(k, ..)| *k)
     };
     if response.drag_started() {
-        state.held = response.interact_pointer_pos().and_then(nearest);
+        state.held = crate::widgets::press_point(ui, &response).and_then(nearest);
     }
     let hovered = response.hover_pos().and_then(nearest);
     for (k, at, c) in &points {
@@ -1028,36 +1028,8 @@ fn controls(ui: &mut Ui, params: &mut dyn EditorParams, kind: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_hands::{Screen, Values};
     use egui::{Event, PointerButton, RawInput, Rect};
-
-    /// The reverb's parameters, as an editor sees them.
-    struct Values(Vec<f32>);
-
-    impl EditorParams for Values {
-        fn info(&self) -> &'static audiostrada_dsp::EffectInfo {
-            &audiostrada_dsp::reverb::INFO
-        }
-        fn get(&self, id: &str) -> f32 {
-            let i = self.info().params.iter().position(|p| p.id == id);
-            i.map_or(0.0, |i| self.0[i])
-        }
-        fn change(&mut self, id: &str, changed: Option<f32>, _: &Response) {
-            let i = self.info().params.iter().position(|p| p.id == id);
-            if let (Some(i), Some(v)) = (i, changed) {
-                self.0[i] = v;
-            }
-        }
-        fn set_with(&mut self, id: &str, c: Option<f32>, r: &Response, _: &mut dyn FnMut(&mut Ui)) {
-            self.change(id, c, r);
-        }
-        fn edit_many(&mut self, _: &str, _: &[(String, f32)]) {}
-        fn sample_rate(&self) -> u32 {
-            48_000
-        }
-        fn tempo(&self) -> f64 {
-            120.0
-        }
-    }
 
     /// Draws the freeze switch with `events`; returns where it is.
     fn draw(ctx: &egui::Context, values: &mut Values, events: Vec<Event>) -> Rect {
@@ -1078,8 +1050,7 @@ mod tests {
 
     #[test]
     fn a_chip_switch_turns_on_and_off_when_clicked() {
-        let info = &audiostrada_dsp::reverb::INFO;
-        let mut values = Values(info.params.iter().map(|p| p.default).collect());
+        let mut values = Values::new(&audiostrada_dsp::reverb::INFO);
         let ctx = egui::Context::default();
         for expected in [1.0, 0.0] {
             let at = draw(&ctx, &mut values, vec![]).center();
@@ -1096,6 +1067,35 @@ mod tests {
             );
             draw(&ctx, &mut values, vec![button(false)]);
             assert_eq!(values.get("freeze"), expected);
+        }
+    }
+
+    #[test]
+    fn the_points_of_the_tail_set_what_they_stand_for() {
+        let mut v = Values::new(&audiostrada_dsp::reverb::INFO);
+        let mut state = VerbState::default();
+        let meters = vec![-30.0; 400];
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &meters, &mut state));
+        s.frame(&mut v, Vec::new());
+        for (color, ids, by) in [
+            (LOW_CUT, &["low_cut"][..], vec2(40.0, 0.0)),
+            (HIGH_CUT, &["high_cut"], vec2(-40.0, 0.0)),
+            (LOWS, &["bass", "crossover"], vec2(20.0, -20.0)),
+            (DECAY, &["decay"], vec2(0.0, -30.0)),
+            (HIGHS, &["treble"], vec2(0.0, 25.0)),
+        ] {
+            let before = v.values.clone();
+            let from = s.handle(color);
+            s.drag(&mut v, from, from + by);
+            for id in ids {
+                let i = v.info().params.iter().position(|p| p.id == *id).unwrap();
+                let wanted = if by.x < 0.0 || by.y > 0.0 { -1.0 } else { 1.0 };
+                let moved = (v.values[i] - before[i]) * wanted;
+                assert!(moved > 0.0, "{id} moved by {moved}");
+            }
+            let at = s.handle(color);
+            s.double_click(&mut v, at);
+            assert_eq!(v.values, before, "{ids:?}");
         }
     }
 }

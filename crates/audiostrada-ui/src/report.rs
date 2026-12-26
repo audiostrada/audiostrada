@@ -143,10 +143,6 @@ fn pending() -> Vec<PathBuf> {
 
 /// Sends a report (`kind`: crash or feedback) as JSON; the web site mails it.
 fn post(kind: &str, body: serde_json::Value) -> Result<(), String> {
-    // Tests never reach the network.
-    if cfg!(test) {
-        return Err("no network in tests".into());
-    }
     let response = crate::tone3000::agent()
         .post(endpoint(kind))
         .content_type("application/json")
@@ -211,6 +207,21 @@ pub struct CrashOffer {
 }
 
 impl CrashOffer {
+    /// The offer of these reports, the crashes folder being shared by the tests.
+    #[cfg(test)]
+    pub fn of(files: Vec<PathBuf>, always: bool) -> Self {
+        let mut offer = Self {
+            files,
+            looked: true,
+            always,
+            ..Self::default()
+        };
+        if always {
+            offer.send();
+        }
+        offer
+    }
+
     /// Shows the offer while there are reports, sent by themselves once the user chose so;
     /// true when that choice was just made (the preferences to save).
     pub fn show(&mut self, ctx: &egui::Context, prefs: &mut UiPrefs) -> bool {

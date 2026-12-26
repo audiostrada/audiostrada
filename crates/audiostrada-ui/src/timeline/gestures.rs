@@ -395,29 +395,17 @@ impl TimelineView {
             let track_offset = self.track_offset(drag, pos.y - lanes.top());
             match drag.kind {
                 DragKind::Move { copy } => {
-                    let mut ids = self.selection.clone();
-                    if copy {
-                        ids = edit::duplicate(&mut preview, &ids);
-                        // Duplicates land after the selection; bring them back under the pointer.
-                        let shift = ids
-                            .iter()
-                            .zip(&self.selection)
-                            .filter_map(|(c, o)| {
-                                Some(
-                                    edit::clip(&preview, *c)?.start as i64
-                                        - edit::clip(&drag.original, *o)?.start as i64,
-                                )
-                            })
-                            .next()
-                            .unwrap_or(0);
-                        edit::move_clips(&mut preview, &ids, -shift, 0);
-                    }
                     let mut samples = scale.samples(delta.x);
                     if let Some(c) = drag.clip.and_then(|c| edit::clip(&drag.original, c)) {
                         let target = (c.start as i64 + samples).max(0) as u64;
                         samples = magnet.snap_span(target, c.length) as i64 - c.start as i64;
                     }
-                    edit::move_clips(&mut preview, &ids, samples, track_offset);
+                    let ids = &self.selection;
+                    if !copy {
+                        edit::move_clips(&mut preview, ids, samples, track_offset);
+                    } else if samples != 0 || track_offset != 0 {
+                        edit::copy_clips(&mut preview, ids, samples, track_offset);
+                    }
                 }
                 DragKind::TrimStart
                 | DragKind::TrimEnd
@@ -858,7 +846,7 @@ impl TimelineView {
             self.menu = None;
         }
         let menu = self.menu;
-        lanes_response.context_menu(|ui| match menu {
+        crate::widgets::field_menu(&lanes_response, |ui| match menu {
             Some(menus::Menu::Clip { clip, at }) => self.clip_menu(ui, doc, clip, at),
             Some(menus::Menu::Lane { track, at }) => self.lane_menu(ui, doc, track, at),
             Some(menus::Menu::Range) => self.range_menu(ui, doc, settings),
@@ -1073,7 +1061,7 @@ impl TimelineView {
             self.ruler_target = Some((at, marker));
         }
         if let Some((at, marker)) = self.ruler_target {
-            ruler_response.context_menu(|ui| self.ruler_menu(ui, doc, at, marker));
+            crate::widgets::field_menu(&ruler_response, |ui| self.ruler_menu(ui, doc, at, marker));
         }
         let renamed = ruler_response
             .interact_pointer_pos()

@@ -991,3 +991,57 @@ fn band_panel(
 fn eq_section(ui: &mut Ui, title: &str, color: Color32, add: impl FnOnce(&mut Ui)) {
     section_frame(ui, title, color, 112.0, add);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_hands::{Screen, Values};
+    use audiostrada_dsp::eq;
+    use egui::PointerButton;
+
+    fn band(v: &Values, b: usize) -> Option<eq::Band> {
+        eq::band(&v.values, b)
+    }
+
+    #[test]
+    fn a_band_is_added_moved_and_removed_on_the_curve() {
+        let mut v = Values::new(&eq::INFO);
+        let mut state = EqState::default();
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &[], &mut state));
+        s.frame(&mut v, Vec::new());
+        let middle = s.find("Double-click to add a band").unwrap().center();
+        s.double_click(&mut v, middle);
+        let added = band(&v, 0).expect("a band");
+        s.drag(&mut v, middle, middle + vec2(60.0, -40.0));
+        let moved = band(&v, 0).unwrap();
+        assert!(moved.freq > added.freq && moved.gain > added.gain + 1.0);
+        s.double_click(&mut v, middle + vec2(60.0, -40.0));
+        assert!(band(&v, 0).is_none());
+    }
+
+    #[test]
+    fn the_menu_of_a_band_changes_it() {
+        let mut v = Values::new(&eq::INFO);
+        let mut state = EqState::default();
+        add_band(&mut v, &mut state, 1000.0, 6.0);
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &[], &mut state));
+        s.frame(&mut v, Vec::new());
+        let choose = |s: &mut Screen<_>, v: &mut Values, item: &str| {
+            // The dot on the curve is written before the chip of the panel under it.
+            let dot = s.first("1").unwrap().center();
+            s.press(v, dot, PointerButton::Secondary, 1);
+            s.click(v, item);
+            s.press(v, pos2(1190.0, 890.0), PointerButton::Primary, 1);
+        };
+        choose(&mut s, &mut v, "Flip the gain");
+        assert_eq!(band(&v, 0).unwrap().gain, -6.0);
+        choose(&mut s, &mut v, "Dynamic");
+        assert!(band(&v, 0).unwrap().dynamic.is_some());
+        choose(&mut s, &mut v, "Bypass");
+        assert!(band(&v, 0).unwrap().bypass);
+        choose(&mut s, &mut v, "Gain to 0 dB");
+        assert_eq!(band(&v, 0).unwrap().gain, 0.0);
+        choose(&mut s, &mut v, "Remove");
+        assert!(band(&v, 0).is_none());
+    }
+}

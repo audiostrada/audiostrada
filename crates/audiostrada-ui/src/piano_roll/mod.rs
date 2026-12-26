@@ -598,6 +598,17 @@ impl PianoRoll {
         &self.clips
     }
 
+    /// Where `key` is at `time`, and `value` in the lane under the notes (in a tall panel).
+    #[cfg(test)]
+    pub fn spots(&self, time: u64, key: u8, value: f32) -> (egui::Pos2, egui::Pos2) {
+        let frame = self.frame(self.area);
+        let x = frame.x(time);
+        let y = frame.y(key).expect("a key shown") + self.view.key_height / 2.0;
+        let lane = self.area.bottom() + SPLITTER;
+        let value = lane + self.lane_height - 8.0 - value * (self.lane_height - 16.0);
+        (egui::pos2(x, y), egui::pos2(x, value))
+    }
+
     /// The clips to edit the note editor's list asked for, once.
     pub fn take_clip_request(&mut self) -> Option<Vec<ClipId>> {
         self.clip_request.take()

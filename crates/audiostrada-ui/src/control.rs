@@ -2068,6 +2068,510 @@ pub(crate) mod tests {
         assert!(call(&mut b, "analyze_audio", json!({"track": "nope"})).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Drum hits on a track "drums", in a mix of its own.
+    fn hits(name: &str) -> (Headless, PathBuf) {
+        use audiostrada_media::{AudioData, write_wav};
+        let dir = audiostrada_core::scratch::dir(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("drums.wav");
+        let hits = (0..96_000u32).map(|n| match n % 24_000 {
+            t if t < 4_000 => (n as f32 * 0.07).sin() * 0.5,
+            _ => 0.0,
+        });
+        write_wav(&wav, &AudioData::new(vec![hits.collect()], 48_000)).unwrap();
+        let mut b = Headless::new();
+        call(&mut b, "import_audio", json!({"paths": [wav]})).unwrap();
+        (b, dir)
+    }
+
+    fn clips(b: &mut Headless) -> Vec<Value> {
+        let project = call(b, "inspect_project", json!({"detail": "full"})).unwrap();
+        project["tracks"][0]["clips"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn the_song_is_looped_mapped_and_compared_by_tools() {
+        let (mut b, dir) = hits("tools-song");
+        let call = |b: &mut Headless, name: &str, args: Value| super::tests::call(b, name, args);
+        for (args, position) in [
+            (json!({"action": "locate", "at": 0.5}), 0.5),
+            (json!({"action": "loop", "start": 0.25, "end": 1.0}), 0.25),
+            (json!({"action": "loop_off"}), 0.25),
+        ] {
+            let done = call(&mut b, "transport", args).unwrap();
+            assert_eq!(done["position"], position);
+        }
+        let project = b.0.project();
+        assert_eq!(project.loop_range, Some((12_000, 48_000)));
+        assert!(project.loop_off);
+        assert!(
+            call(
+                &mut b,
+                "transport",
+                json!({"action": "loop", "start": 1, "end": 1})
+            )
+            .is_err()
+        );
+
+        // Nothing is found where no marker names the sections.
+        let none = call(&mut b, "sections", json!({})).unwrap();
+        assert_eq!(none["sections"], json!([]));
+        assert!(call(&mut b, "analyze_sections", json!({})).is_err());
+        call(&mut b, "add_marker", json!({"name": "Verse", "at": 0.0})).unwrap();
+        let moved = json!({"marker": "verse", "name": "Chorus", "at": 0.5});
+        call(&mut b, "set_marker", moved).unwrap();
+        let marker = b.0.project().markers[0].clone();
+        assert_eq!((marker.name.as_str(), marker.position), ("Chorus", 24_000));
+        call(
+            &mut b,
+            "set_marker",
+            json!({"marker": "Chorus", "delete": true}),
+        )
+        .unwrap();
+        assert!(b.0.project().markers.is_empty());
+
+        for wrong in [
+            json!({"tempos": []}),
+            json!({"tempos": [{"beat": 0}]}),
+            json!({"tempos": [{"bpm": 120}]}),
+            json!({"tempos": [{"beat": 0, "bpm": 120}], "signatures": [{"bar": 1, "denominator": 5}]}),
+        ] {
+            assert!(call(&mut b, "set_tempo_map", wrong).is_err());
+        }
+        let map = json!({"tempos": [{"beat": 0, "bpm": 100}, {"beat": 8, "bpm": 140}]});
+        call(&mut b, "set_tempo_map", map).unwrap();
+        assert_eq!(b.0.project().tempo.tempos().len(), 2);
+
+        let file = json!({"path": dir.join("drums.wav")});
+        let same = call(&mut b, "compare_to_reference", file).unwrap();
+        let apart = same["b_minus_a"]["integrated_lu"].as_f64().unwrap();
+        assert!(apart.abs() < 0.2, "{same}");
+        assert!(
+            call(
+                &mut b,
+                "compare_to_reference",
+                json!({"path": "/nowhere.wav"})
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clips_are_shaped_and_notes_made_human_by_tools() {
+        let (mut b, dir) = hits("tools-clips");
+        let id = clips(&mut b)[0]["id"].clone();
+        let shaped = json!({"clips": [id], "fade_in": 0.25, "fade_shape": "s_curve", "pitch": 3});
+        call(&mut b, "set_clip", shaped).unwrap();
+        let clip = b.0.project().tracks[0].clips[0].clone();
+        assert_eq!((clip.fade_in, clip.fade_out), (12_000, 0));
+        assert_eq!(clip.fade_shape, audiostrada_core::FadeShape::SCurve);
+        assert!((clip.pitch - 3.0).abs() < 1e-6);
+        assert!(
+            call(
+                &mut b,
+                "set_clip",
+                json!({"clips": [id], "fade_shape": "round"})
+            )
+            .is_err()
+        );
+        assert!(call(&mut b, "set_clip", json!({"clips": []})).is_err());
+        call(&mut b, "split", json!({"at": 1.0})).unwrap();
+        let halves = clips(&mut b);
+        let (left, right) = (halves[0]["id"].clone(), halves[1]["id"].clone());
+        let over = json!({"left": left, "right": right, "length": 0.1});
+        call(&mut b, "set_crossfade", over).unwrap();
+        let track = b.0.project().tracks[0].clone();
+        assert_eq!(track.clips[0].fade_out, track.clips[1].fade_in);
+        assert!(track.clips[0].fade_out > 0);
+        let away = json!({"clips": [right], "by": {"samples": 24_000}});
+        call(&mut b, "move_clips", away).unwrap();
+        assert!(call(&mut b, "move_clips", json!({"clips": [right]})).is_err());
+
+        call(&mut b, "add_track", json!({"name": "Keys"})).unwrap();
+        let notes = json!([[0.0, 1.0, 60, 100], [1.0, 1.0, 64, 100]]);
+        let clip = json!({"track": "Keys", "at": 0.0, "length": 2.0, "notes": notes});
+        let made = call(&mut b, "add_midi_clip", clip).unwrap();
+        let human = json!({"clips": [made["clip"]], "velocity": {"scale": 0.5, "add": 10},
+            "humanize": {"velocity": 4, "timing_ms": 5}, "length": {"scale": 0.5}});
+        call(&mut b, "transform_midi", human).unwrap();
+        let notes = b.0.project().tracks[1].clips[0].notes.clone().unwrap();
+        for (n, at) in notes.iter().zip([0u64, 24_000]) {
+            assert!((56..=64).contains(&n.velocity), "{n:?}");
+            assert!(n.start.abs_diff(at) <= 240, "{n:?}");
+            assert!(n.length.abs_diff(12_000) <= 1, "{n:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mix_is_routed_and_automated_by_tools() {
+        let (mut b, dir) = hits("tools-mix");
+        let ok = |b: &mut Headless, tool: &str, args: Value| {
+            call(b, tool, args.clone()).unwrap_or_else(|e| panic!("{tool} {args}: {e}"))
+        };
+        let drums = b.0.project().tracks[0].id;
+        ok(&mut b, "add_track", json!({"kind": "bus", "name": "Room"}));
+        ok(&mut b, "add_track", json!({"kind": "vca", "name": "All"}));
+        ok(&mut b, "add_track", json!({"name": "Voice"}));
+        let ids: Vec<_> = b.0.project().tracks.iter().map(|t| t.id).collect();
+        let send = json!({"from": "drums", "to": "Room", "gain_db": -6.0, "pre_fader": true, "mute": true});
+        ok(&mut b, "set_send", send);
+        let sends = b.0.project().tracks[0].sends.clone();
+        assert_eq!(
+            (sends[0].gain_db, sends[0].pre_fader, sends[0].mute),
+            (-6.0, true, true)
+        );
+
+        // Every target and shape is read as it was written.
+        let comp = ok(
+            &mut b,
+            "add_insert",
+            json!({"track": "drums", "effect": "compressor"}),
+        );
+        let comp = comp["insert"].as_u64().unwrap();
+        for target in [
+            json!("gain"),
+            json!("pan"),
+            json!("mute"),
+            json!({"send": "Room"}),
+            json!({"insert": comp, "param": "threshold"}),
+        ] {
+            let points = json!([[0.0, 0.0, "step"], {"at": 1.0, "value": 1.0, "bend": 0.5}]);
+            let args = json!({"track": "drums", "target": target, "points": points});
+            ok(&mut b, "write_automation", args);
+            let lanes = ok(&mut b, "read_automation", json!({"track": "drums"}));
+            let lane = lanes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["target"] == target);
+            let lane = lane.unwrap_or_else(|| panic!("{target} in {lanes}"));
+            assert_eq!(lane["points"][0], json!([0.0, 0.0, "step"]));
+            assert_eq!(lane["points"][1][3], 0.5);
+        }
+        let more =
+            json!({"track": "drums", "target": "pan", "mode": "add", "points": [[0.5, 0.2]]});
+        ok(&mut b, "write_automation", more);
+        let pan = |b: &mut Headless| {
+            let lanes = ok(b, "read_automation", json!({"track": "drums"}));
+            let lanes = lanes.as_array().unwrap().clone();
+            let pan = lanes.into_iter().find(|l| l["target"] == "pan").unwrap();
+            pan["points"].as_array().unwrap().len()
+        };
+        assert_eq!(pan(&mut b), 3);
+        ok(
+            &mut b,
+            "write_automation",
+            json!({"track": "drums", "target": "pan", "mode": "clear"}),
+        );
+        assert_eq!(pan(&mut b), 0);
+        ok(
+            &mut b,
+            "write_automation",
+            json!({"track": "master", "target": "gain", "points": [[0, -3]]}),
+        );
+        let master = ok(&mut b, "read_automation", json!({"track": "master"}));
+        assert_eq!(master[0]["target"], "gain");
+        for wrong in [
+            json!({"track": "drums", "target": "volume", "points": [[0, 0]]}),
+            json!({"track": "drums", "target": "gain"}),
+            json!({"track": "drums", "target": {"insert": 999, "param": "x"}, "points": [[0, 0]]}),
+        ] {
+            assert!(
+                call(&mut b, "write_automation", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+
+        ok(
+            &mut b,
+            "set_routing",
+            json!({"track": "drums", "parent": "Room", "vca": "All"}),
+        );
+        let track = |b: &Headless| b.0.project().track(drums).unwrap().clone();
+        assert_eq!(
+            (track(&b).parent, track(&b).vca),
+            (Some(ids[1]), Some(ids[2]))
+        );
+        ok(
+            &mut b,
+            "set_routing",
+            json!({"track": "drums", "parent": null, "vca": null, "group": null}),
+        );
+        assert_eq!((track(&b).parent, track(&b).vca), (None, None));
+        for wrong in [
+            json!({"track": "Room", "parent": "Room"}),
+            json!({"track": "drums", "vca": "Voice"}),
+            json!({"track": "drums", "group": 4}),
+        ] {
+            assert!(
+                call(&mut b, "set_routing", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+        ok(
+            &mut b,
+            "set_sidechain",
+            json!({"track": "drums", "insert": comp, "source": "Voice"}),
+        );
+        assert_eq!(track(&b).inserts[0].sidechain, Some(ids[3]));
+        ok(
+            &mut b,
+            "set_sidechain",
+            json!({"track": "drums", "insert": comp, "source": null}),
+        );
+        assert_eq!(track(&b).inserts[0].sidechain, None);
+        ok(
+            &mut b,
+            "set_send",
+            json!({"from": "drums", "to": "Room", "remove": true}),
+        );
+        assert!(track(&b).sends.is_empty());
+
+        for model in ["clean", "imperial", "discrete", "velvet"] {
+            ok(
+                &mut b,
+                "set_console",
+                json!({"track": "drums", "model": model, "amount": 30}),
+            );
+            assert_eq!(track(&b).console.unwrap().amount, 30.0, "{model}");
+        }
+        ok(
+            &mut b,
+            "set_console",
+            json!({"track": "drums", "model": "none", "off": true}),
+        );
+        assert!(track(&b).console.is_none() && b.0.project().console_off);
+        assert!(call(&mut b, "set_console", json!({"model": "nope"})).is_err());
+
+        ok(&mut b, "snapshot", json!({"action": "save", "name": "Dry"}));
+        ok(
+            &mut b,
+            "set_track",
+            json!({"track": "drums", "gain_db": -20.0}),
+        );
+        ok(
+            &mut b,
+            "snapshot",
+            json!({"action": "recall", "name": "Dry"}),
+        );
+        assert_eq!(track(&b).gain_db, 0.0);
+        assert!(
+            call(
+                &mut b,
+                "snapshot",
+                json!({"action": "recall", "name": "Wet"})
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn presets_templates_and_express_mix_answer_the_tools() {
+        let (mut b, dir) = hits("tools-presets");
+        let args =
+            json!({"track": "drums", "effect": "compressor", "params": {"threshold": -31.0}});
+        let comp = call(&mut b, "add_insert", args).unwrap()["insert"].clone();
+        let mine = json!({"track": "drums", "insert": comp, "name": "Tool test"});
+        call(&mut b, "save_preset", mine.clone()).unwrap();
+        let listed = call(&mut b, "list_presets", json!({"effect": "compressor"})).unwrap();
+        let listed = listed.as_array().unwrap();
+        assert!(listed.contains(&json!({"name": "Tool test", "factory": false})));
+        let set = json!({"track": "drums", "insert": comp, "params": {"threshold": -5.0}});
+        call(&mut b, "set_insert", set).unwrap();
+        call(&mut b, "load_preset", mine).unwrap();
+        assert_eq!(
+            b.0.project().tracks[0].inserts[0].params["threshold"],
+            -31.0
+        );
+        let nameless = json!({"track": "drums", "insert": comp, "name": " "});
+        assert!(call(&mut b, "save_preset", nameless).is_err());
+
+        let inserts = b.0.project().tracks[0].inserts.clone();
+        crate::chains::save(&crate::chains::root().unwrap(), "Tool chain", &inserts).unwrap();
+        let chains = call(&mut b, "list_chains", json!({})).unwrap();
+        let chain = json!("tool chain");
+        let known = json!({"name": "Tool chain", "effects": ["compressor"]});
+        assert!(chains.as_array().unwrap().contains(&known));
+        let added = call(
+            &mut b,
+            "add_chain",
+            json!({"track": "drums", "name": chain}),
+        )
+        .unwrap();
+        assert!(!added["inserts"].as_array().unwrap().is_empty());
+        assert!(call(&mut b, "add_chain", json!({"track": "drums", "name": "?"})).is_err());
+
+        call(
+            &mut b,
+            "save_template",
+            json!({"name": "Kit", "tracks": "drums"}),
+        )
+        .unwrap();
+        call(
+            &mut b,
+            "save_template",
+            json!({"name": "Kit 2", "tracks": ["drums"]}),
+        )
+        .unwrap();
+        let args = json!({"name": "Kit", "after": "drums"});
+        let tracks = call(&mut b, "add_from_template", args).unwrap();
+        assert_eq!(tracks["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(b.0.project().tracks.len(), 2);
+
+        for wrong in [
+            json!({"style": "nope"}),
+            json!({"tracks": ["master"]}),
+            json!({"instruments": {"drums": "nope"}}),
+        ] {
+            assert!(
+                call(&mut b, "express_mix", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+        let all = json!({"tracks": ["drums"], "instruments": {"drums": "drums"}, "intensity": 60});
+        let before = b.0.project().clone();
+        let done = call(&mut b, "express_mix", all).unwrap();
+        assert_ne!(*b.0.project(), before, "{done}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn audio_is_cut_processed_and_joined_by_tools() {
+        let (mut b, dir) = hits("tools-audio");
+        for mode in ["strip", "extract", "separate"] {
+            let args = json!({"track": "drums", "mode": mode, "min_silence_ms": 50});
+            let left = call(&mut b, "strip_silence", args).unwrap();
+            assert!(left["clips"].as_u64().unwrap() >= 4, "{mode}: {left}");
+            call(&mut b, "undo", json!({})).unwrap();
+        }
+        assert_eq!(clips(&mut b).len(), 1);
+        call(&mut b, "split", json!({"track": "drums", "at": 1.0})).unwrap();
+        assert_eq!(clips(&mut b)[1]["start"], 1.0);
+        let whole = json!({"track": "drums", "start": 0.0, "end": 2.0});
+        call(&mut b, "consolidate", whole).unwrap();
+        assert_eq!(clips(&mut b).len(), 1);
+
+        for args in [
+            json!({"track": "drums", "process": "normalize", "peak_db": -3.0}),
+            json!({"track": "drums", "process": "reverse"}),
+            json!({"track": "drums", "process": "eq", "tail": true}),
+        ] {
+            let before = b.0.project().clone();
+            call(&mut b, "process_clips", args.clone()).unwrap();
+            assert_ne!(*b.0.project(), before, "{args}");
+        }
+        let unknown = json!({"track": "drums", "process": "nope"});
+        assert!(call(&mut b, "process_clips", unknown).is_err());
+        assert!(call(&mut b, "import_audio", json!({"paths": ["/nowhere.wav"]})).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_mix_is_exported_in_every_format_by_tools() {
+        let (mut b, dir) = hits("tools-export");
+        let mut export = |args: Value| {
+            let answer = call(&mut b, "export_mix", args).unwrap();
+            let file = PathBuf::from(answer["file"].as_str().unwrap());
+            std::fs::metadata(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"))
+        };
+        let mix = dir.join("mix");
+        for format in ["wav16", "wav24", "wav32", "flac16", "flac24", "opus"] {
+            let file = export(json!({"path": mix, "format": format}));
+            assert!(file.len() > 1_000, "{format}: {}", file.len());
+        }
+        let peak = json!({"path": dir.join("peak"), "format": "wav32", "peak_db": -1.0});
+        export(peak);
+        let audio = audiostrada_media::load(&dir.join("peak.wav")).unwrap();
+        let top = audio.channel(0).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((20.0 * top.log10() + 1.0).abs() < 0.1, "{top}");
+        assert!(
+            call(
+                &mut b,
+                "export_mix",
+                json!({"path": mix, "format": "8-track"})
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn midi_goes_to_a_file_and_back_by_tools() {
+        let dir = audiostrada_core::scratch::dir("tools-midi");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut b = Headless::new();
+        call(
+            &mut b,
+            "add_track",
+            json!({"name": "Keys", "kind": "instrument"}),
+        )
+        .unwrap();
+        let notes = json!([{"key": 60, "beat": 0.0, "length": 1.0}]);
+        let clip = json!({"track": "Keys", "at": 0.0, "bars": 1, "notes": notes});
+        call(&mut b, "add_midi_clip", clip.clone()).unwrap();
+        let mut on_master = clip;
+        on_master["track"] = json!("master");
+        assert!(call(&mut b, "add_midi_clip", on_master).is_err());
+        let file = dir.join("keys.mid");
+        call(
+            &mut b,
+            "export_midi_file",
+            json!({"path": file, "track": "Keys"}),
+        )
+        .unwrap();
+        let added = call(&mut b, "import_midi_file", json!({"path": file})).unwrap();
+        assert_eq!(added["tracks_added"], 1);
+        let tracks = &b.0.project().tracks;
+        assert_eq!(tracks.len(), 2);
+        let key = |t: usize| tracks[t].clips[0].notes.as_ref().unwrap()[0].key;
+        assert_eq!((key(0), key(1)), (60, 60));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_running_application_is_reached_again_after_a_restart() {
+        let port = {
+            let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            free.local_addr().unwrap().port()
+        };
+        let mut remote = Remote { port, link: None };
+        assert_eq!(remote.call("undo", &json!({})), Err(NOT_RUNNING.into()));
+        let answer = |server: Server| {
+            std::thread::spawn(move || {
+                let request = server.requests.recv().unwrap();
+                let reply = match request.tool.as_str() {
+                    "undo" => Ok(json!({"undone": request.args["steps"]})),
+                    tool => Err(format!("no tool {tool}")),
+                };
+                request.reply.send(reply).unwrap();
+                server
+            })
+        };
+        let running = answer(listen(port).unwrap());
+        let undone = remote.call("undo", &json!({"steps": 2})).unwrap();
+        assert_eq!(undone["undone"], 2);
+        let server = running.join().unwrap();
+        assert!(listen(port).is_err(), "the port is taken");
+        // Another start writes another token; an old one is refused.
+        write_token("another").unwrap();
+        remote.link = None;
+        assert_eq!(remote.call("undo", &json!({})), Err("wrong token".into()));
+        drop(server);
+
+        let server = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            listen(port).ok()
+        });
+        let running = answer(server.expect("the port is free again"));
+        assert_eq!(remote.call("nope", &json!({})), Err("no tool nope".into()));
+        running.join().unwrap();
+        assert!(remote.tools().len() > 20);
+    }
 }
 
 #[cfg(test)]

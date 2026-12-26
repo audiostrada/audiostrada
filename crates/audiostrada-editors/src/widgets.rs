@@ -7,6 +7,12 @@ use egui::{
 
 use crate::theme;
 
+/// Where a drag that just started was pressed: the pointer has already moved off by then.
+pub fn press_point(ui: &Ui, response: &Response) -> Option<Pos2> {
+    ui.input(|i| i.pointer.press_origin())
+        .or(response.interact_pointer_pos())
+}
+
 /// Fader law: dB at fractions of the travel, piecewise linear between them.
 const LAW: [(f32, f32); 9] = [
     (0.0, -60.0),
@@ -716,6 +722,30 @@ pub fn paint_knob(
         ],
         Stroke::new(2.0, p.text),
     );
+}
+
+/// The context menu of `response` for menus holding fields or ticks: a click on one leaves it
+/// open, its commands close it.
+pub fn field_menu(response: &egui::Response, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Popup::context_menu(response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(content);
+}
+
+/// A button opening such a menu, or such a submenu within a menu.
+pub fn field_menu_button(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    content: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let text = text.into();
+    if is_in_menu(ui) {
+        SubMenuButton::new(text).config(config).ui(ui, content).0
+    } else {
+        MenuButton::new(text).config(config).ui(ui, content).0
+    }
 }
 
 #[cfg(test)]

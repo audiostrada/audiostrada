@@ -19,6 +19,10 @@ pub struct Release {
 
 /// Official builds look for new versions, unless Flathub or the Snap Store installed them.
 pub fn offered() -> bool {
+    #[cfg(test)]
+    if crate::test_net::INSTALL.get().is_some() {
+        return install() != Install::Store;
+    }
     audiostrada_license::OFFICIAL && install() != Install::Store
 }
 
@@ -42,6 +46,10 @@ pub enum Install {
 
 pub fn install() -> Install {
     use std::path::Path;
+    #[cfg(test)]
+    if let Some(install) = crate::test_net::INSTALL.get() {
+        return install;
+    }
     if cfg!(windows) {
         return Install::Windows;
     }
@@ -142,9 +150,6 @@ pub fn last_covered(published: &[Published], until: &str) -> Option<String> {
 
 /// The versions the web site lists; `None` when it cannot be reached.
 pub fn published() -> Option<Vec<Published>> {
-    if cfg!(test) {
-        return None;
-    }
     let url = audiostrada_license::link("releases/index.json");
     let mut response = crate::tone3000::agent().get(&url).call().ok()?;
     if !response.status().is_success() {

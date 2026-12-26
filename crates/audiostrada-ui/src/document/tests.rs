@@ -352,6 +352,163 @@ fn touch_writes_automation_in_one_undo_step() {
     );
 }
 
+/// A song whose track and master are in `mode`, their gain lanes holding `points`, played
+/// block by block.
+struct Automated {
+    doc: Document,
+    track: Channel,
+    processor: audiostrada_engine::EngineProcessor,
+    storage: audiostrada_io::ChannelBuffers,
+}
+
+impl Automated {
+    fn new(mode: AutomationMode, points: &[(u64, f32)]) -> Self {
+        let mut doc = Document::new(AppDirs::default());
+        doc.history_mut().edit("Track", |p| {
+            let id = p.add_track("Vox");
+            let mut lane = AutomationLane::new(AutomationTarget::Gain);
+            for &(time, value) in points {
+                lane.add(time, value, CurveShape::Linear);
+            }
+            p.master.automation_mode = mode;
+            p.master.gain_db = -9.0;
+            p.master.automation.push(lane.clone());
+            let track = p.track_mut(id).unwrap();
+            track.gain_db = -5.0;
+            track.automation_mode = mode;
+            track.automation.push(lane);
+        });
+        let track = Channel::Track(doc.project().tracks[0].id);
+        let processor = doc.processor(48_000, 64);
+        let storage = audiostrada_io::ChannelBuffers::new(0, 2, 64);
+        Self {
+            doc,
+            track,
+            processor,
+            storage,
+        }
+    }
+
+    fn run(&mut self, blocks: usize) {
+        for _ in 0..blocks {
+            self.processor.render(&mut self.storage.buffers(64));
+            self.doc.update();
+        }
+    }
+
+    fn play(&mut self) {
+        self.doc.player_mut().engine_mut().play();
+    }
+
+    fn stop(&mut self) {
+        self.doc.player_mut().engine_mut().stop();
+        self.run(3);
+    }
+
+    fn gain(&mut self, value: Option<f32>) -> bool {
+        let gain = &AutomationTarget::Gain;
+        self.doc.automation_gesture(self.track, gain, value)
+    }
+
+    fn shown(&self) -> Option<f32> {
+        let gain = &AutomationTarget::Gain;
+        self.doc.automation_value(self.track, gain)
+    }
+
+    fn at(&self, time: u64) -> f32 {
+        let lane = &self.doc.project().tracks[0].automation[0];
+        lane.value_at(time).expect("points")
+    }
+}
+
+#[test]
+fn latch_keeps_the_last_value_until_playback_stops() {
+    let mut s = Automated::new(AutomationMode::Latch, &[(0, 0.0), (96_000, 0.0)]);
+    s.play();
+    s.run(4);
+    assert!(s.gain(Some(-6.0)) && s.gain(None));
+    s.run(40);
+    assert_eq!(s.shown(), Some(-6.0));
+    s.stop();
+    assert!((s.at(2_000) + 6.0).abs() < 0.01, "after the release");
+    assert_eq!(s.at(96_000), 0.0, "what follows is left");
+}
+
+#[test]
+fn trim_moves_the_curve_by_as_much_as_the_control() {
+    let mut s = Automated::new(AutomationMode::Trim, &[(0, 0.0), (9_600, -10.0)]);
+    s.play();
+    s.run(4);
+    let from = s.shown().unwrap();
+    assert!(s.gain(Some(from)));
+    assert!(s.gain(Some(from - 3.0)));
+    s.run(40);
+    assert!(s.gain(None));
+    s.stop();
+    let line = |time: f32| -10.0 * time / 9_600.0;
+    assert!(
+        (s.at(2_000) - line(2_000.0) + 3.0).abs() < 0.1,
+        "{}",
+        s.at(2_000)
+    );
+    assert!((s.at(9_600) + 10.0).abs() < 0.01);
+}
+
+#[test]
+fn write_records_every_lane_from_the_start_of_playback() {
+    // Empty lanes too, the master's as the track's: at what their controls are set to.
+    let mut s = Automated::new(AutomationMode::Write, &[]);
+    s.play();
+    s.run(20);
+    s.stop();
+    assert_eq!(s.at(600), -5.0);
+    let master = &s.doc.project().master.automation[0];
+    assert_eq!(master.value_at(600), Some(-9.0));
+    let mut s = Automated::new(AutomationMode::Write, &[(0, -2.0), (9_600, -20.0)]);
+    s.play();
+    s.run(40);
+    s.stop();
+    assert!((s.at(2_000) + 2.0).abs() < 0.2, "the value at the start");
+    assert_eq!(s.at(9_600), -20.0);
+}
+
+#[test]
+fn read_lets_a_control_be_held_then_goes_back_to_its_curve() {
+    let mut s = Automated::new(AutomationMode::Read, &[(0, -4.0)]);
+    s.run(1);
+    assert!(s.gain(Some(-15.0)), "held, not written");
+    assert_eq!(s.shown(), Some(-15.0));
+    assert!(s.gain(None) && !s.gain(None));
+    assert_eq!(s.shown(), Some(-4.0));
+    assert_eq!(s.at(0), -4.0);
+}
+
+#[test]
+fn a_control_set_by_hand_is_clamped_and_read_back() {
+    let mut s = Automated::new(AutomationMode::Off, &[(0, -4.0)]);
+    let (doc, track) = (&mut s.doc, s.track);
+    let mut bus = None;
+    doc.history_mut().edit("Send", |p| {
+        let room = p.add_track("Room");
+        p.track_mut(room).unwrap().kind = audiostrada_core::TrackKind::Bus;
+        routing::add_send(p, p.tracks[0].id, room).unwrap();
+        bus = Some(room);
+    });
+    let send = AutomationTarget::Send(bus.unwrap());
+    for (channel, target, set, now) in [
+        (track, AutomationTarget::Gain, -7.0, -7.0),
+        (track, AutomationTarget::Pan, 3.0, 1.0),
+        (track, send, -12.0, -12.0),
+        (Channel::Master, AutomationTarget::Gain, 2.0, 2.0),
+    ] {
+        assert!(!doc.automation_gesture(channel, &target, Some(set)));
+        doc.set_static(channel, &target, set);
+        assert_eq!(doc.control_value(channel, &target), Some(now), "{target:?}");
+    }
+    doc.set_static(track, &AutomationTarget::Mute, 1.0);
+    assert!(doc.project().tracks[0].mute);
+}
+
 /// A device that reports no rate (an ASIO driver before one is set) on the way to another:
 /// the media are not resampled to nothing, and play on the next device.
 #[test]

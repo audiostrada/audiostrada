@@ -590,8 +590,9 @@ pub(super) fn snapshots_menu(ui: &mut Ui, doc: &mut Document) {
             match &mut renaming {
                 Some((at, text)) if *at == i => {
                     let edit = ui.add(egui::TextEdit::singleline(text).desired_width(170.0));
-                    edit.request_focus();
+                    // Before asking for the focus again, which hides that Enter took it away.
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    edit.request_focus();
                     if ui.button("OK").clicked() || enter {
                         let text = text.trim().to_owned();
                         if !text.is_empty() {

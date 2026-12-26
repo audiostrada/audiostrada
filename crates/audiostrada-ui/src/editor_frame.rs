@@ -42,9 +42,13 @@ fn escape_id(id: &str) -> egui::Id {
 }
 
 /// Escape, while the editor `id` is open, is its own: taken before the shortcuts, which would
-/// deselect what it shows. Its window reads it with [`take_escape`].
+/// deselect what it shows. Its window reads it with [`take_escape`]. An open menu goes first.
 pub(crate) fn keep_escape(ctx: &egui::Context, id: &str) {
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+            return;
+        }
         ctx.data_mut(|d| d.insert_temp(escape_id(id), true));
     }
 }

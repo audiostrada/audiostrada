@@ -311,3 +311,86 @@ fn ppm(image: &egui::ColorImage, area: Rect) -> Vec<u8> {
     }
     frame
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video(file: &std::path::Path, script: &str) -> Video {
+        Video {
+            start: Instant::now(),
+            after: 0.0,
+            seconds: 60.0,
+            fps: 1.0,
+            rect: Some(Rect::from_min_size(pos2(1.0, 0.0), egui::vec2(2.0, 2.0))),
+            window: false,
+            steps: serde_json::from_str(script).unwrap(),
+            next: 0,
+            scripted: true,
+            pos: Pos2::ZERO,
+            moving: None,
+            held: false,
+            mods: egui::Modifiers::NONE,
+            actions: Vec::new(),
+            area: None,
+            origin: egui::Vec2::ZERO,
+            out: Arc::new(Mutex::new(Output {
+                file: std::io::BufWriter::new(std::fs::File::create(file).unwrap()),
+                written: 0,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_script_moves_clicks_and_runs_commands_as_the_window_is_recorded() {
+        let dir = audiostrada_core::scratch::dir("video");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("frames");
+        let mut video = video(
+            &file,
+            r#"[{"t": 0, "to": [5, 6], "mods": "ctrl+shift", "click": true},
+                {"t": 0, "to": [50, 60], "dur": 0.001, "down": true},
+                {"t": 0, "up": true, "action": "Undo"},
+                {"t": 1000, "double": true}]"#,
+        );
+        let events = video.input();
+        let presses = |events: &[egui::Event]| {
+            let pressed = |e: &&egui::Event| {
+                matches!(e, egui::Event::PointerButton { pressed: true, modifiers, .. }
+                    if modifiers.command && modifiers.shift)
+            };
+            events.iter().filter(pressed).count()
+        };
+        assert_eq!(presses(&events), 2, "a click, then a press: {events:?}");
+        assert!(events.contains(&egui::Event::PointerMoved(pos2(5.0, 6.0))));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(video.input(), [egui::Event::PointerMoved(pos2(50.0, 60.0))]);
+        assert!(video.input().is_empty(), "arrived, and the rest is not due");
+
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        let mut asked = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            actions.extend(video.tick(ui.ctx()));
+        });
+        for view in output.viewport_output.values() {
+            asked.extend(view.commands.iter().filter_map(|c| match c {
+                egui::ViewportCommand::Screenshot(_) => Some(()),
+                _ => None,
+            }));
+        }
+        output.drop_without_applying_deltas();
+        assert_eq!(actions, ["Undo"]);
+        assert_eq!(video.area, video.rect, "at a scale of one");
+    }
+
+    #[test]
+    fn a_frame_holds_the_pixels_of_its_area_only() {
+        let pixels = (0..6).map(|v| egui::Color32::from_rgb(v, 0, 9)).collect();
+        let image = egui::ColorImage::new([3, 2], pixels);
+        let area = Rect::from_min_size(pos2(1.0, 0.0), egui::vec2(9.0, 9.0));
+        let frame = ppm(&image, area);
+        assert_eq!(&frame[..11], b"P6\n2 2\n255\n");
+        assert_eq!(frame[11..], [1, 0, 9, 2, 0, 9, 4, 0, 9, 5, 0, 9]);
+    }
+}

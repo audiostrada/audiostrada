@@ -255,7 +255,7 @@ fn display(
     };
     let span = grips.2;
     if response.drag_started()
-        && let Some(at) = response.interact_pointer_pos()
+        && let Some(at) = crate::widgets::press_point(ui, &response)
     {
         state.drag = nearest(at).map(|g| match g {
             Grip::First => Drag::First {
@@ -716,5 +716,59 @@ fn controls(ui: &mut Ui, params: &mut dyn EditorParams, state: &mut DelayState, 
                 wide_knob(ui, params, id, tr(label), 46.0, tint);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_hands::{Screen, Values};
+
+    #[test]
+    fn the_points_of_the_echoes_set_what_they_stand_for() {
+        let mut v = Values::new(&audiostrada_dsp::delay::INFO);
+        let mut state = DelayState::default();
+        let meters = vec![-20.0; 400];
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &meters, &mut state));
+        v.put("sync", 0.0);
+        s.frame(&mut v, Vec::new());
+        let (time, feedback) = (v.get("time"), v.get("feedback"));
+        let first = s.handle(LEFT);
+        s.drag(&mut v, first, first + vec2(30.0, -20.0));
+        assert!(v.get("time") > time && v.get("feedback") > feedback);
+        // On the beat: the note nearest to where the echo is left.
+        v.put("sync", 1.0);
+        s.frame(&mut v, Vec::new());
+        let note = v.get("note");
+        let first = s.handle(LEFT);
+        s.drag(&mut v, first, first + vec2(-60.0, 0.0));
+        assert!(v.get("note") != note && v.get("note").fract() == 0.0);
+
+        for (color, id, dx) in [(LOW_CUT, "low_cut", 40.0), (HIGH_CUT, "high_cut", -40.0)] {
+            let before = v.get(id);
+            let from = s.handle(color);
+            s.drag(&mut v, from, from + vec2(dx, 0.0));
+            assert_eq!(v.get(id) > before, dx > 0.0, "{id}");
+            let at = s.handle(color);
+            s.double_click(&mut v, at);
+            assert_eq!(v.get(id), before, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_tap_button_takes_the_time_between_two_clicks() {
+        let mut v = Values::new(&audiostrada_dsp::delay::INFO);
+        let mut state = DelayState::default();
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &[], &mut state));
+        v.put("sync", 0.0);
+        s.frame(&mut v, Vec::new());
+        let at = s.find("Tap").unwrap().center();
+        s.press(&mut v, at, egui::PointerButton::Primary, 2);
+        // Two frames of a thirtieth of a second from one click to the next.
+        assert!(
+            (v.get("time") - 2000.0 / 30.0).abs() < 1.0,
+            "{}",
+            v.get("time")
+        );
     }
 }

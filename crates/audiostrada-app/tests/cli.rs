@@ -11,12 +11,22 @@ fn exe() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_audiostrada"))
 }
 
-fn run(args: &[&str]) -> Output {
-    Command::new(exe())
-        .args(args)
+/// The program with folders of its own: never the user's preferences.
+fn program() -> Command {
+    let home = audiostrada_core::scratch::dir("cli-home");
+    let mut command = Command::new(exe());
+    command
         .env("AUDIOSTRADA_LOG", "warn")
-        .output()
-        .expect("the program runs")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"));
+    command
+}
+
+fn run(args: &[&str]) -> Output {
+    program().args(args).output().expect("the program runs")
 }
 
 fn text(output: &Output) -> String {
@@ -111,7 +121,7 @@ fn the_test_plugin_is_scanned_in_its_own_process() {
 
 #[test]
 fn the_mcp_server_answers_on_stdio() {
-    let mut child = Command::new(exe())
+    let mut child = program()
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,4 +145,154 @@ fn the_mcp_server_answers_on_stdio() {
         "{out}"
     );
     assert!(out.contains("\"id\":3"), "{out}");
+}
+
+#[test]
+fn a_license_issued_checks_against_its_key_alone() {
+    let dir = folder("license");
+    let keys = |out: &str, name: &str| {
+        let line = out.lines().find_map(|l| l.strip_prefix(name));
+        line.expect("a key").trim().to_owned()
+    };
+    let (ours, other) = (
+        text(&run(&["license", "keygen"])),
+        text(&run(&["license", "keygen"])),
+    );
+    let secret = dir.join("secret");
+    std::fs::write(&secret, keys(&ours, "secret ")).expect("written");
+    let issued = program()
+        .args(["license", "issue", "--secret-file"])
+        .arg(&secret)
+        .args(["--name", "Ada", "--email", "ada@example.com"])
+        .args(["--until", "2027-11-01", "--commercial"])
+        .output()
+        .expect("the program runs");
+    assert!(issued.status.success(), "{}", text(&issued));
+    let file = dir.join("license");
+    std::fs::write(&file, &issued.stdout).expect("written");
+    let file = file.to_str().unwrap();
+    let checked = run(&["license", "check", file, "--key", &keys(&ours, "public ")]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    for held in ["Ada", "ada@example.com", "2027-11-01", "Commercial"] {
+        assert!(text(&checked).contains(held), "{held}: {}", text(&checked));
+    }
+    let refused = run(&["license", "check", file, "--key", &keys(&other, "public ")]);
+    assert!(!refused.status.success());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_project_renders_with_its_mix_and_says_what_is_missing() {
+    let dir = folder("project");
+    let (wav, song, out) = (
+        dir.join("a.wav"),
+        dir.join("song.strada"),
+        dir.join("mix.wav"),
+    );
+    tone(&wav, 0.4);
+    let mut child = program()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the server starts");
+    let mut input = child.stdin.take().expect("its input");
+    for (id, (name, arguments)) in [
+        ("import_audio", format!(r#"{{"paths":[{wav:?}]}}"#)),
+        ("set_track", r#"{"track":"a","gain_db":-6.0}"#.to_owned()),
+        ("save_project", format!(r#"{{"path":{song:?}}}"#)),
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(
+            input,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+        )
+        .expect("sent");
+    }
+    drop(input);
+    let said = child.wait_with_output().expect("it ends");
+    assert!(song.exists(), "{}", text(&said));
+    let render = || {
+        run(&[
+            "render",
+            song.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ])
+    };
+    let done = render();
+    assert!(done.status.success(), "{}", text(&done));
+    let mix = audiostrada_media::load(&out).expect("the mix");
+    let peak = mix.channel(0).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!((peak - 0.2).abs() < 0.01, "{peak}");
+
+    // The same song without its sound.
+    for entry in walk(&dir) {
+        if entry.extension().is_some_and(|e| e == "wav") {
+            std::fs::remove_file(entry).expect("removed");
+        }
+    }
+    let missing = text(&render());
+    assert!(missing.contains("Missing media"), "{missing}");
+    std::fs::write(&song, "not a project").expect("written");
+    let broken = render();
+    assert!(!broken.status.success());
+    assert!(text(&broken).contains("cannot open"), "{}", text(&broken));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).expect("a folder").flatten();
+    let (dirs, mut files): (Vec<_>, Vec<_>) = entries.map(|e| e.path()).partition(|p| p.is_dir());
+    files.extend(dirs.iter().flat_map(|d| walk(d)));
+    files
+}
+
+#[test]
+fn sound_commands_run_on_the_dummy_backend() {
+    let dir = folder("sound");
+    let wav = dir.join("a.wav");
+    tone(&wav, 0.4);
+    let on_dummy = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend(["--backend", "dummy", "--seconds", "0.4"]);
+        let output = run(&all);
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        text(&output)
+    };
+    let played = on_dummy(&["play", wav.to_str().unwrap(), "--loop"]);
+    assert!(played.contains("/ 00:00.500"), "{played}");
+    on_dummy(&["tone", "--freq", "1000"]);
+    on_dummy(&["monitor"]);
+    // Nothing plugged from the output to the input.
+    let heard = on_dummy(&["latency"]);
+    assert!(heard.contains("No impulse detected"), "{heard}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn preferences_that_cannot_be_read_are_replaced_by_the_defaults() {
+    let dir = folder("prefs");
+    let config = dir.join("config/audiostrada");
+    std::fs::create_dir_all(&config).expect("a folder");
+    std::fs::write(config.join("preferences.toml"), "not = [toml").expect("written");
+    let wav = dir.join("a.wav");
+    tone(&wav, 0.4);
+    let done = program()
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .args(["render", "a.wav", "--output", "mix.wav"])
+        .current_dir(&dir)
+        .output()
+        .expect("the program runs");
+    assert!(done.status.success(), "{}", text(&done));
+    if cfg!(target_os = "linux") {
+        assert!(
+            text(&done).contains("invalid preferences"),
+            "{}",
+            text(&done)
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

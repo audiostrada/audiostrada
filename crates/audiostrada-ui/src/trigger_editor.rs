@@ -57,9 +57,6 @@ struct Draft {
 
 /// Where the sounds of one's own are listed, for every project.
 fn own_file() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
     crate::config_dir().map(|d| d.join("audiostrada").join("trigger_sounds.json"))
 }
 
@@ -607,14 +604,6 @@ fn cards(ui: &mut Ui, params: &mut Params, kind: usize, state: &mut TriggerState
                     _ => tr("Click to choose it and hear it").to_owned(),
                 };
                 let response = response.on_hover_text(hint);
-                if let Card::Own(k) = card {
-                    response.context_menu(|ui| {
-                        if ui.button(tr("Take off the list")).clicked() {
-                            remove = Some(k);
-                            ui.close();
-                        }
-                    });
-                }
                 let value = match card {
                     Card::BuiltIn(k) => k,
                     _ => BUILT_IN[kind],
@@ -631,7 +620,14 @@ fn cards(ui: &mut Ui, params: &mut Params, kind: usize, state: &mut TriggerState
                 {
                     params.doc.notify(e);
                 }
-                params.set(id, changed, &response);
+                params.set_with(id, changed, &response, |ui| {
+                    if let Card::Own(k) = card
+                        && ui.button(tr("Take off the list")).clicked()
+                    {
+                        remove = Some(k);
+                        ui.close();
+                    }
+                });
                 if changed.is_some() {
                     params.doc.history_mut().end_gesture();
                 }

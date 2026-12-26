@@ -116,9 +116,11 @@ pub(crate) fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false);
-    // Tests never reach the network: every request goes to a closed local port.
+    // Tests never reach the network: what they did not answer goes to a closed local port.
     #[cfg(test)]
-    let config = config.proxy(ureq::Proxy::new("http://127.0.0.1:1").ok());
+    let config = config
+        .middleware(crate::test_net::serve)
+        .proxy(ureq::Proxy::new("http://127.0.0.1:1").ok());
     #[cfg(not(target_os = "linux"))]
     let config = config.tls_config(
         ureq::tls::TlsConfig::builder()
@@ -784,5 +786,217 @@ mod tests {
         assert_eq!((tone.id, tone.creator.as_str(), tone.models), (7, "jo", 4));
         assert_eq!(tone.image.as_deref(), Some("https://img/x.jpg"));
         assert_eq!(tone.gear, "amp-cab");
+    }
+
+    const MODEL: &str = "https://files.example.org/";
+
+    fn tones(id: i64, title: &str, gear: &str, pages: u32) -> String {
+        format!(
+            r#"{{"data": [{{"id": {id}, "title": "{title}", "gear": "{gear}", "format": "nam"}}],
+                "total_pages": {pages}}}"#
+        )
+    }
+
+    fn wait<T: Clone>(pending: &Pending<T>) -> Result<T, String> {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(result) = pending.lock().unwrap().clone() {
+                return result;
+            }
+            assert!(Instant::now() < end, "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finished(session: &Session) -> Status {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            match session.status() {
+                Status::Waiting | Status::Downloading(_) => {}
+                done => return done,
+            }
+            assert!(Instant::now() < end, "{:?}", session.status());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The browser coming back with `query`; what the page says.
+    fn come_back(path: &str) -> String {
+        use std::io::Read;
+        let mut page = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
+        write!(page, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut text = String::new();
+        page.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// Signs in with what the browser brings back, `state` being the one asked for.
+    fn sign_in(library: &std::path::Path, prompt: Prompt, back: &str) -> Status {
+        let mut state = String::new();
+        let session = start(library.to_owned(), prompt, |url| {
+            let asked = url.split_once('?').unwrap().1;
+            assert_eq!(query(asked, "redirect_uri"), Some(redirect_uri()));
+            let select = query(asked, "prompt").as_deref() == Some("select_tone");
+            assert_eq!(select, prompt == Prompt::Select);
+            state = query(asked, "state").unwrap();
+        })
+        .unwrap();
+        assert_eq!(session.status(), Status::Waiting);
+        assert!(come_back("/favicon.ico").contains("404"), "not the answer");
+        let page = come_back(&format!(
+            "/callback?{}",
+            back.replace("STATE", &percent(&state))
+        ));
+        assert!(page.contains("Back to AudioStrada"), "{page}");
+        finished(&session)
+    }
+
+    #[test]
+    fn a_tone_picked_in_the_browser_is_downloaded_whole_into_the_library() {
+        use crate::test_net::{alone, answer, asked};
+        let _alone = alone();
+        let library = audiostrada_core::scratch::dir("tone3000-library");
+        let _ = std::fs::remove_dir_all(&library);
+        sign_out();
+        assert_eq!(wait(&user()).unwrap_err(), "not signed in to TONE3000");
+
+        for (back, why) in [
+            ("error=access_denied", "the TONE3000 sign-in was cancelled"),
+            ("error=busy", "TONE3000 refused: busy"),
+            ("canceled=true", "the TONE3000 page was closed"),
+            (
+                "code=1&state=other",
+                "TONE3000's answer did not match the request",
+            ),
+            ("state=STATE", "TONE3000 did not sign in"),
+        ] {
+            let status = sign_in(&library, Prompt::SignIn, back);
+            assert_eq!(status, Status::Failed(why.into()));
+        }
+        assert!(!signed_in());
+
+        let token = format!("{API}/oauth/token");
+        answer(
+            &token,
+            200,
+            r#"{"access_token": "one", "refresh_token": "r1"}"#,
+        );
+        let status = sign_in(&library, Prompt::SignIn, "code=abc&state=STATE");
+        assert_eq!(status, Status::SignedIn);
+        assert!(signed_in());
+        let sent = asked(&token);
+        assert!(sent.last().unwrap().1.contains("code=abc"), "{sent:?}");
+
+        // Two models of the same name, one on plain HTTP which is never asked for.
+        answer(
+            &format!("{API}/tones/7"),
+            200,
+            r#"{"title": "Plexi / Crunch"}"#,
+        );
+        answer(
+            &format!("{API}/models?tone_id=7"),
+            200,
+            format!(
+                r#"{{"data": [
+                {{"id": 1, "name": "Gain 5", "model_url": "{MODEL}a.nam"}},
+                {{"id": 2, "name": "Gain 5", "model_url": "{MODEL}b.nam"}},
+                {{"id": 3, "name": "Room", "model_url": "{MODEL}c.wav?x=1"}},
+                {{"id": 4, "name": "Open", "model_url": "http://files.example.org/d.nam"}}]}}"#
+            ),
+        );
+        answer(MODEL, 200, "model");
+        let back = "code=abc&state=STATE&tone_id=7";
+        let Status::Done { folder, files } = sign_in(&library, Prompt::Select, back) else {
+            panic!("not downloaded");
+        };
+        assert_eq!(files, 3);
+        let mut names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Gain 5 (2).nam", "Gain 5.nam", "Room.wav"]);
+        let left = std::fs::read_dir(folder.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1, "nothing left aside");
+
+        // Asked again it is there already; another one fails without a trace.
+        let again = download(library.clone(), 7, "Plexi / Crunch".into());
+        assert_eq!(finished(&again), Status::Done { folder, files: 3 });
+        answer(&format!("{API}/models?tone_id=8"), 200, r#"{"data": []}"#);
+        let empty = download(library.clone(), 8, "Empty".into());
+        let why = "Empty has no model AudioStrada can download";
+        assert_eq!(finished(&empty), Status::Failed(why.into()));
+        let one = format!(r#"{{"data": [{{"id": 1, "name": "A", "model_url": "{MODEL}gone"}}]}}"#);
+        answer(&format!("{API}/models?tone_id=9"), 200, one);
+        answer(&format!("{MODEL}gone"), 404, "");
+        let gone = download(library.clone(), 9, "Gone".into());
+        assert!(matches!(finished(&gone), Status::Failed(e) if e.starts_with("cannot download A")));
+        assert!(!library.join("TONE3000").join("Gone").exists());
+
+        // The lists, page by page.
+        answer(
+            &format!("{API}/tones/trending?gear=amp"),
+            200,
+            tones(1, "Twin", "amp", 3),
+        );
+        let (trending, more) = wait(&list(List::Trending, Some("amp"), 1)).unwrap();
+        assert_eq!((trending[0].title.as_str(), more), ("Twin", false));
+        answer(
+            &format!("{API}/tones/favorited"),
+            200,
+            tones(2, "Fuzz", "pedal", 2),
+        );
+        assert!(wait(&list(List::Favorites, Some("pedal"), 1)).unwrap().1);
+        assert!(!wait(&list(List::Favorites, Some("pedal"), 2)).unwrap().1);
+        answer(&format!("{API}/tones/latest"), 500, "");
+        let failed = wait(&list(List::Latest, Some("amp"), 1)).unwrap_err();
+        assert!(failed.contains("500"), "{failed}");
+        answer(
+            &format!("{API}/user"),
+            200,
+            r#"{"username": "jo", "avatar_url": "x"}"#,
+        );
+        assert_eq!(wait(&user()).unwrap().name, "jo");
+
+        // An old sign-in is renewed; one refused is forgotten.
+        let old = |refresh: &str| {
+            save_tokens(&Tokens {
+                access: "old".into(),
+                refresh: refresh.into(),
+                expires_at: 0,
+            })
+            .unwrap();
+        };
+        old("r1");
+        answer(
+            &token,
+            200,
+            r#"{"access_token": "two", "expires_in": 7200}"#,
+        );
+        assert!(wait(&user()).is_ok());
+        assert_eq!(load_tokens().unwrap().access, "two");
+        old("r2");
+        answer(&token, 400, "{}");
+        assert!(wait(&user()).unwrap_err().contains("expired"));
+        assert!(!signed_in());
+        old("r3");
+        answer(&token, 200, r#"{"access_token": "three"}"#);
+        answer(&format!("{API}/user"), 401, "");
+        assert!(wait(&user()).is_err() && !signed_in());
+    }
+
+    #[test]
+    fn a_picture_comes_small_enough_for_its_card() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 200, image::Rgba([200, 40, 20, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        crate::test_net::answer("https://img.example.org/a", 200, png.into_inner());
+        crate::test_net::answer("https://img.example.org/b", 404, "");
+        crate::test_net::answer("https://img.example.org/c", 200, "not a picture");
+        let get = |name: &str| wait(&image(format!("https://img.example.org/{name}"), 100));
+        let (size, pixels) = get("a").unwrap();
+        assert_eq!((size, pixels.len()), ([100, 50], 100 * 50 * 4));
+        assert!(get("b").is_err() && get("c").is_err());
     }
 }

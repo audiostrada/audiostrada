@@ -87,7 +87,7 @@ pub(crate) fn show(
     // A drag draws the loop, from where it started to where it is.
     let start_id = response.id.with("loop-start");
     if response.drag_started()
-        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(pos) = crate::widgets::press_point(ui, &response)
     {
         ui.data_mut(|d| d.insert_temp(start_id, at(pos.x)));
     }

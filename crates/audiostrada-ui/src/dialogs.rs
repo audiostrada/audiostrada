@@ -55,9 +55,10 @@ pub fn start<T: Send + 'static>(
     }
     let (tx, rx) = channel();
     ctx.data_mut(|d| d.insert_temp::<Slot<T>>(key, Arc::new(Mutex::new(rx))));
-    // Tests have no screen: every dialog is cancelled.
-    if cfg!(test) {
-        let _ = tx.send(None);
+    // Tests have no screen: a dialog gets the answer waiting for it, or is cancelled.
+    #[cfg(test)]
+    if true {
+        let _ = tx.send(tests::answered());
         return;
     }
     // macOS shows its panels from the main thread only, and keeps the window alive meanwhile.
@@ -284,8 +285,24 @@ pub fn save_audio_file(name: &str, extension: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::any::Any;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ANSWER: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+    }
+
+    /// What the next dialog opened will be answered.
+    pub(crate) fn will_answer<T: 'static>(answer: T) {
+        ANSWER.with(|a| *a.borrow_mut() = Some(Box::new(answer)));
+    }
+
+    pub(super) fn answered<T: 'static>() -> Option<T> {
+        let answer = ANSWER.with(RefCell::take)?;
+        Some(*answer.downcast().expect("an answer to another dialog"))
+    }
 
     #[test]
     fn the_folder_a_file_was_picked_from_is_offered_next_time() {

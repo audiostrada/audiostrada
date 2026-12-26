@@ -1,6 +1,7 @@
 //! Automation as it is written, held and read back: the lanes behind the controls.
 
 use super::*;
+use audiostrada_core::automation::sampled;
 
 /// Automation being written for one control.
 #[derive(Debug)]
@@ -159,15 +160,13 @@ impl Document {
                 .find(|l| &l.target == target)
                 .map(|l| l.points.clone())
                 .unwrap_or_default();
-            if mode != AutomationMode::Trim {
-                let before = value_at(&original, now).unwrap_or(value);
-                self.history
-                    .edit_merged(tr("Write automation"), "automation-write", |p| {
-                        if let Some(lane) = lane_in(p, channel, target) {
-                            lane.add(now, before, CurveShape::Linear);
-                        }
-                    });
-            }
+            let (before, shape) = sampled(&original, now).unwrap_or((value, CurveShape::Linear));
+            self.history
+                .edit_merged(tr("Write automation"), "automation-write", |p| {
+                    if let Some(lane) = lane_in(p, channel, target) {
+                        lane.add(now, before, shape);
+                    }
+                });
             // Playback may have started with the control in hand.
             self.held.remove(&key);
             self.writers.insert(
@@ -179,7 +178,7 @@ impl Document {
                     last: now,
                     start: now,
                     original,
-                    base: value,
+                    base: before,
                 },
             );
             self.player
@@ -213,8 +212,9 @@ impl Document {
         let (channel, target) = key;
         let rate = f64::from(self.project().sample_rate);
         let back = w.last + (RETURN_SECONDS * rate) as u64;
-        let returned = (return_point && w.mode != AutomationMode::Trim)
-            .then(|| value_at(&w.original, back))
+        // What Trim leaves is always followed by the curve as it was.
+        let returned = (return_point || w.mode == AutomationMode::Trim)
+            .then(|| sampled(&w.original, back))
             .flatten();
         let (min, max) = target_range(target);
         let tolerance = if max - min < 1e6 {
@@ -225,8 +225,8 @@ impl Document {
         self.history
             .edit_merged(tr("Write automation"), "automation-write", |p| {
                 if let Some(lane) = lane_in(p, *channel, target) {
-                    if let Some(v) = returned {
-                        lane.add(back, v, CurveShape::Linear);
+                    if let Some((value, shape)) = returned {
+                        lane.add(back, value, shape);
                     }
                     lane.thin(w.start + 1, w.last.saturating_sub(1), tolerance);
                 }
@@ -245,17 +245,22 @@ impl Document {
         if playing && !self.was_playing {
             // Write mode: every lane of the track is written from the start of playback.
             let project = self.history.project().clone();
-            for track in project
-                .tracks
-                .iter()
-                .filter(|t| t.automation_mode == AutomationMode::Write)
-            {
-                for lane in track.automation.iter().filter(|l| l.enabled) {
-                    let key = (Channel::Track(track.id), lane.target.clone());
+            let tracks = project.tracks.iter().map(|t| Channel::Track(t.id));
+            for channel in tracks.chain([Channel::Master]) {
+                if self.automation_mode(channel) != AutomationMode::Write {
+                    continue;
+                }
+                for lane in lanes_of(&project, channel).iter().filter(|l| l.enabled) {
+                    let key = (channel, lane.target.clone());
                     if self.writers.contains_key(&key) {
                         continue;
                     }
-                    let value = lane.value_at(now).unwrap_or(0.0);
+                    // A lane still empty is written at what its control is set to.
+                    let value = lane.value_at(now);
+                    let Some(value) = value.or_else(|| self.control_value(channel, &lane.target))
+                    else {
+                        continue;
+                    };
                     self.writers.insert(
                         key,
                         Writer {
@@ -268,12 +273,8 @@ impl Document {
                             base: value,
                         },
                     );
-                    self.player.set_override(
-                        &project,
-                        Channel::Track(track.id),
-                        &lane.target,
-                        Some(value),
-                    );
+                    self.player
+                        .set_override(&project, channel, &lane.target, Some(value));
                 }
             }
         }
@@ -290,11 +291,11 @@ impl Document {
                     edits.push((
                         *channel,
                         target.clone(),
-                        w.mode,
                         w.last,
                         now,
                         w.value,
-                        w.value - w.base,
+                        (w.mode == AutomationMode::Trim)
+                            .then(|| (w.original.clone(), w.value - w.base)),
                     ));
                     w.last = now;
                 }
@@ -302,13 +303,14 @@ impl Document {
             if !edits.is_empty() {
                 self.history
                     .edit_merged(tr("Write automation"), "automation-write", |p| {
-                        for (channel, target, mode, from, to, value, delta) in edits {
+                        for (channel, target, from, to, value, trimmed) in edits {
                             let (min, max) = target_range(&target);
                             if let Some(lane) = lane_in(p, channel, &target) {
-                                if mode == AutomationMode::Trim {
-                                    lane.trim(from + 1, to, delta, min, max);
-                                } else {
-                                    lane.write(from, to, value);
+                                match trimmed {
+                                    Some((original, delta)) => {
+                                        lane.trim(&original, (from, to), delta, (min, max));
+                                    }
+                                    None => lane.write(from, to, value),
                                 }
                             }
                         }

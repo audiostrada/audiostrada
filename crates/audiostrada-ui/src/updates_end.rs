@@ -28,7 +28,7 @@ impl UpdatesEnd {
     /// Shows the warning or the way back when due; true when `prefs` changed.
     pub fn show(&mut self, ctx: &egui::Context, status: &Status, prefs: &mut UiPrefs) -> bool {
         let install = updates::install();
-        if !audiostrada_license::OFFICIAL || !install.automatic() {
+        if !(audiostrada_license::OFFICIAL || cfg!(test)) || !install.automatic() {
             return false;
         }
         match status {

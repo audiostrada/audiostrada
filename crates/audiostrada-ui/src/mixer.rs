@@ -1136,14 +1136,14 @@ impl MixerView {
         } else {
             tr("Groups")
         };
-        left.menu_button(label, |ui| groups_menu(ui, &mut doc))
-            .response
+        crate::widgets::field_menu_button(&mut left, label, |ui| groups_menu(ui, &mut doc))
             .on_hover_text(tr(
                 "Tracks whose level, mute, solo, arm, editing and more move together",
             ));
-        left.menu_button(tr("Snapshots"), |ui| snapshots_menu(ui, &mut doc))
-            .response
-            .on_hover_text(tr("Save and recall the console settings"));
+        crate::widgets::field_menu_button(&mut left, tr("Snapshots"), |ui| {
+            snapshots_menu(ui, &mut doc)
+        })
+        .on_hover_text(tr("Save and recall the console settings"));
         crate::prepare_window::all_button(&mut left, &doc);
         if crate::prepare_window::switch_button(&mut left, &doc) {
             self.requests.push(crate::actions::Action::ToggleExpressMix);
@@ -1443,3 +1443,5 @@ fn paint_monitor_toggle(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::rect as slot;

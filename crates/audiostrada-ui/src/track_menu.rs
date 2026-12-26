@@ -66,6 +66,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, id: TrackId) -> Vec<Request> {
                         }
                     }
                 });
+                ui.close();
             }
         }
     });

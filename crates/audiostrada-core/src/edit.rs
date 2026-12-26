@@ -532,6 +532,27 @@ pub fn move_clips(project: &mut Project, ids: &[ClipId], delta: i64, track_offse
     crossfade_after(project, ids, &before);
 }
 
+/// Copies clips `delta` samples and `track_offset` tracks away, the originals left in place but
+/// where a copy covers them. Returns the copies.
+pub fn copy_clips(
+    project: &mut Project,
+    ids: &[ClipId],
+    delta: i64,
+    track_offset: isize,
+) -> Vec<ClipId> {
+    let mut created = Vec::new();
+    for (track, mut copy) in with_tracks(project, ids) {
+        copy.id = project.new_clip_id();
+        created.push(copy.id);
+        if let Some(t) = project.track_mut(track) {
+            t.clips.push(copy);
+        }
+    }
+    // Overlaps are only looked at once they are in their place.
+    move_clips(project, &created, delta, track_offset);
+    created
+}
+
 /// Moves the start of a clip, keeping its end in place.
 pub fn trim_start(project: &mut Project, id: ClipId, new_start: u64) {
     let Some(c) = clip(project, id).cloned() else {
@@ -2227,6 +2248,21 @@ mod tests {
         assert_eq!(copies.len(), 2);
         let starts: Vec<u64> = clips(&p, t).iter().map(|c| c.0).collect();
         assert_eq!(starts, vec![0, 20_000, 30_000, 50_000]);
+    }
+
+    #[test]
+    fn copies_leave_the_originals_and_what_they_pass_over() {
+        let (mut p, t, ids) = project();
+        // Clips of 10 000 at 0 and 20 000: the first copied past the second.
+        let copies = copy_clips(&mut p, &[ids[0]], 40_000, 0);
+        assert_eq!(copies.len(), 1);
+        let starts = |p: &Project| clips(p, t).iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(starts(&p), [0, 20_000, 40_000]);
+        // Half over the original: both stay, crossfaded.
+        let over = copy_clips(&mut p, &[ids[0]], 5_000, 0);
+        assert_eq!(starts(&p), [0, 5_000, 20_000, 40_000]);
+        assert_eq!(clip(&p, ids[0]).unwrap().fade_out, 5_000);
+        assert_eq!(clip(&p, over[0]).unwrap().fade_in, 5_000);
     }
 
     #[test]

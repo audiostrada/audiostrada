@@ -433,8 +433,8 @@ impl TimelineView {
             (
                 AutoTool::Pencil,
                 tr(
-                    "Pencil: click places a point, drag draws; drag a point to move it, \
-                    Alt+drag a segment to bend it",
+                    "Pencil: click places a point, drag draws; drag a point (or a \
+                    segment with Alt) to move it",
                 ),
             ),
             (

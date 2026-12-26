@@ -1348,7 +1348,7 @@ pub fn show(
             if response.clicked() {
                 state.variation = v;
             }
-            response.context_menu(|ui| {
+            crate::widgets::field_menu(&response, |ui| {
                 if let Some(name) = naming_menu(ui, &clip, v, &mut state.naming) {
                     named = Some((v, name));
                 }
@@ -1636,7 +1636,8 @@ pub fn show(
                     }
                 }
                 ui.separator();
-                ui.menu_button(
+                crate::widgets::field_menu_button(
+                    ui,
                     crate::trf!("Rename {name}", name = menu_label(&clip, v)),
                     |ui| {
                         if let Some(name) = naming_menu(ui, &clip, v, &mut state.naming) {
@@ -1970,7 +1971,7 @@ pub fn show(
             *selected = pad;
         }
     }
-    response.context_menu(|ui| {
+    crate::widgets::field_menu(&response, |ui| {
         let Some((pad, c)) = state.menu else {
             ui.close();
             return;

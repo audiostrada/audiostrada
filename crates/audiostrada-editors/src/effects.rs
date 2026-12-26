@@ -1302,7 +1302,7 @@ fn band_view(ui: &mut Ui, params: &mut dyn EditorParams, size: egui::Vec2) {
     // What a drag moves, chosen where it starts.
     let key = ui.scope_id().with(("imager-drag", params.salt()));
     if response.drag_started()
-        && let Some(at) = response.interact_pointer_pos()
+        && let Some(at) = crate::widgets::press_point(ui, &response)
     {
         let near = |f: f32| (to_x(f) - at.x).abs() < 6.0;
         let target = if near(low) {
@@ -3720,4 +3720,60 @@ fn draw_spectrogram(
     // Bands are log-spaced like the frequency scale, so the image maps straight onto it.
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture.id(), plot, uv, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_hands::{Screen, Values};
+    use egui::Event;
+
+    /// An effect's editor on a screen, its meters moving.
+    fn editor(info: &'static audiostrada_dsp::EffectInfo) -> (Values, Vec<f32>) {
+        (Values::new(info), vec![-18.0; 600])
+    }
+
+    #[test]
+    fn the_splits_of_the_imager_are_grabbed_where_they_are() {
+        let (mut v, meters) = editor(&audiostrada_dsp::imager::INFO);
+        let mut state = EffectsState::default();
+        let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &meters, &mut state));
+        s.frame(&mut v, Vec::new());
+        for id in ["low_split", "high_split"] {
+            let widths = ["low_width", "mid_width", "high_width"].map(|w| v.get(w));
+            let before = v.get(id);
+            let at = s.dot(4.0, usize::from(id == "high_split"));
+            s.drag(&mut v, at, at + vec2(30.0, 0.0));
+            assert!(v.get(id) > before * 1.05, "{id} {before} {}", v.get(id));
+            assert_eq!(
+                widths,
+                ["low_width", "mid_width", "high_width"].map(|w| v.get(w))
+            );
+        }
+    }
+
+    #[test]
+    fn every_editor_keeps_its_values_in_range_whatever_the_mouse_does() {
+        for effect in audiostrada_dsp::EFFECTS.iter().copied() {
+            let (mut v, meters) = editor(effect);
+            let mut state = EffectsState::default();
+            let mut s = Screen::new(|ui: &mut Ui, v: &mut Values| show(ui, v, &meters, &mut state));
+            s.frame(&mut v, Vec::new());
+            for (x, y) in (0..7).flat_map(|x| (0..6).map(move |y| (x, y))) {
+                let at = pos2(40.0 + 170.0 * x as f32, 30.0 + 90.0 * y as f32);
+                s.drag(&mut v, at, at + vec2(25.0, -35.0));
+                s.press(&mut v, at, egui::PointerButton::Primary, 2);
+                s.press(&mut v, at, egui::PointerButton::Secondary, 1);
+                s.frame(&mut v, vec![Event::PointerGone]);
+            }
+            for (p, value) in effect.params.iter().zip(&v.values) {
+                assert!(
+                    (p.min..=p.max).contains(value),
+                    "{} {}: {value}",
+                    effect.id,
+                    p.id
+                );
+            }
+        }
+    }
 }

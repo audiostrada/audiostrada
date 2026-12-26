@@ -591,7 +591,7 @@ impl MixerView {
                 if plate.drag_started() {
                     self.start_track_drag(doc, id, selected);
                 }
-                plate.context_menu(|ui| self.track_menu(ui, doc, id));
+                crate::widgets::field_menu(&plate, |ui| self.track_menu(ui, doc, id));
             })
         });
         let frame = strip.inner;
@@ -632,9 +632,7 @@ impl MixerView {
         if strip.response.drag_started() {
             self.start_track_drag(doc, id, selected);
         }
-        strip
-            .response
-            .context_menu(|ui| self.track_menu(ui, doc, id));
+        crate::widgets::field_menu(&strip.response, |ui| self.track_menu(ui, doc, id));
         self.drop_tracks(ui, doc, &frame, id);
         doc.set_track_level(id, levels);
     }
@@ -737,9 +735,9 @@ impl MixerView {
         if dragged {
             self.start_track_drag(doc, id, selected);
         }
-        response.context_menu(|ui| self.track_menu(ui, doc, id));
+        crate::widgets::field_menu(&response, |ui| self.track_menu(ui, doc, id));
         if let Some(plate) = &plate {
-            plate.context_menu(|ui| self.track_menu(ui, doc, id));
+            crate::widgets::field_menu(plate, |ui| self.track_menu(ui, doc, id));
         }
         self.drop_tracks(ui, doc, &frame, id);
         doc.set_track_level(id, levels);

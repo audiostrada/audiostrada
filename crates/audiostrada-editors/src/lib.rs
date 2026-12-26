@@ -19,6 +19,8 @@ pub mod presets;
 pub mod rotary_editor;
 pub mod tape_deck;
 pub mod tape_editor;
+#[cfg(test)]
+mod test_hands;
 pub mod theme;
 pub mod verb_editor;
 pub mod widgets;

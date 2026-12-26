@@ -172,6 +172,19 @@ pub fn value_at(points: &[AutomationPoint], time: u64) -> Option<f32> {
     })
 }
 
+/// The value of a curve at `time` and the shape to go on with from there: held, else straight.
+pub fn sampled(points: &[AutomationPoint], time: u64) -> Option<(f32, CurveShape)> {
+    let value = value_at(points, time)?;
+    let from = points.partition_point(|p| p.time <= time).checked_sub(1);
+    let held = from.is_some_and(|i| points[i].shape == CurveShape::Step);
+    let shape = if held {
+        CurveShape::Step
+    } else {
+        CurveShape::Linear
+    };
+    Some((value, shape))
+}
+
 /// Two curves added: `own` (or `fixed` without one) plus `other`, as linear points. Where
 /// either bends (step or smooth), points every `step` samples follow it.
 pub fn sum(
@@ -267,14 +280,21 @@ impl AutomationLane {
         self.add(to, value, CurveShape::Linear);
     }
 
-    /// Adds `delta` to every point in `start..=end`, within `min..=max`.
-    pub fn trim(&mut self, start: u64, end: u64, delta: f32, min: f32, max: f32) {
-        for p in self
-            .points
-            .iter_mut()
-            .filter(|p| p.time >= start && p.time <= end)
-        {
-            p.value = (p.value + delta).clamp(min, max);
+    /// Moves the curve of `original` by `delta` from after `from` to `to`, within `min..=max`:
+    /// its points there, and one at `to`, since a curve may have none for a while.
+    pub fn trim(
+        &mut self,
+        original: &[AutomationPoint],
+        (from, to): (u64, u64),
+        delta: f32,
+        (min, max): (f32, f32),
+    ) {
+        self.points.retain(|p| p.time <= from || p.time > to);
+        let inside = original.iter().filter(|p| p.time > from && p.time < to);
+        for time in inside.map(|p| p.time).chain([to]) {
+            if let Some((value, shape)) = sampled(original, time) {
+                self.add(time, (value + delta).clamp(min, max), shape);
+            }
         }
     }
 
@@ -287,13 +307,13 @@ impl AutomationLane {
             let inside = p.time >= start && p.time <= end;
             let x = (p.time - a.time) as f32 / (b.time - a.time).max(1) as f32;
             let line = a.value + (b.value - a.value) * x;
-            if inside
-                && a.shape == CurveShape::Linear
-                && p.shape == CurveShape::Linear
-                && a.tension == 0.0
-                && p.tension == 0.0
-                && (p.value - line).abs() <= tolerance
-            {
+            let straight = [a, p]
+                .iter()
+                .all(|q| q.shape == CurveShape::Linear && q.tension == 0.0)
+                && (p.value - line).abs() <= tolerance;
+            let held = [a, p].iter().all(|q| q.shape == CurveShape::Step)
+                && (p.value - a.value).abs() <= tolerance;
+            if inside && (straight || held) {
                 self.points.remove(i);
             } else {
                 i += 1;
@@ -456,11 +476,35 @@ mod tests {
         assert_eq!(times, vec![0, 250, 300]);
         assert_eq!(l.move_point(1, 400, 7.0), 2);
         assert_eq!(l.points.last().unwrap().value, 7.0);
-        l.trim(0, 1000, 10.0, -100.0, 12.0);
-        assert_eq!(l.points[0].value, 10.0);
-        assert_eq!(l.points[2].value, 12.0);
         l.remove_range(0, 350);
         assert_eq!(l.points.len(), 1);
+    }
+
+    #[test]
+    fn trimming_moves_the_curve_between_its_points_too() {
+        let original = lane(&[(0, 0.0), (100, 10.0), (200, 0.0)]);
+        let mut l = original.clone();
+        // As playback goes: the anchor, then span after span.
+        l.add(20, 2.0, CurveShape::Linear);
+        for (from, to) in [(20, 60), (60, 120)] {
+            l.trim(&original.points, (from, to), 5.0, (-20.0, 12.0));
+        }
+        for (time, value) in [(20, 2.0), (60, 11.0), (100, 12.0), (120, 12.0), (200, 0.0)] {
+            assert_eq!(l.value_at(time), Some(value), "at {time}");
+        }
+
+        let mut original = lane(&[(0, 1.0), (300, 4.0)]);
+        original.points[0].shape = CurveShape::Step;
+        let mut l = original.clone();
+        for from in [0, 50, 100] {
+            l.trim(&original.points, (from, from + 50), 2.0, (-20.0, 12.0));
+        }
+        l.thin(51, 149, 0.01);
+        let times: Vec<u64> = l.points.iter().map(|p| p.time).collect();
+        assert_eq!(times, [0, 50, 150, 300], "the same value is held once");
+        assert_eq!(l.value_at(299), Some(3.0), "still held");
+        l.trim(&[], (0, 10), 1.0, (0.0, 1.0));
+        assert_eq!(l.points.len(), 4);
     }
 
     #[test]
