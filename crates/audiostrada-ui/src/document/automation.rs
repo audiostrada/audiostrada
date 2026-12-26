@@ -168,6 +168,8 @@ impl Document {
                         }
                     });
             }
+            // Playback may have started with the control in hand.
+            self.held.remove(&key);
             self.writers.insert(
                 key,
                 Writer {
@@ -191,6 +193,16 @@ impl Document {
             return true;
         }
         false
+    }
+
+    /// The merge key of a gesture's own edits, `key` unless automation is being written: both
+    /// then make one undo step, instead of one each at every frame.
+    pub(crate) fn gesture_key<'a>(&self, key: &'a str) -> &'a str {
+        if self.writers.is_empty() {
+            key
+        } else {
+            "automation-write"
+        }
     }
 
     /// Stops writing a control, adding a return to the previous automation if asked.

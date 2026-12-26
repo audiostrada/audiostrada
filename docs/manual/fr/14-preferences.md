@@ -52,6 +52,9 @@ Les entrées MIDI : cochez les claviers et contrôleurs à utiliser. *Actualiser
 branché après le démarrage. *Synchroniser d'autres appareils* et *Suivre un appareil externe*
 règlent l'horloge et le timecode MIDI : voir *Calé avec d'autres appareils* au chapitre MIDI.
 
+La surface de contrôle : les deux ports d'un contrôleur à faders motorisés, dans son mode Mackie
+Control (voir *MIDI et piano roll*), et le journal de ce qu'il a échangé avec AudioStrada.
+
 ## Enregistrement
 
 L'écoute de l'entrée des pistes armées (toujours, ou automatique), et la compensation de latence

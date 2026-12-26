@@ -196,3 +196,30 @@ se recale après un aller-retour complet.
 **Les changements de programme** envoyés par un clavier (ses boutons de presets) choisissent le
 preset de l'instrument intégré des pistes armées : le programme 1 est le premier preset de son
 menu.
+
+## Surfaces de contrôle (expérimental)
+
+Un contrôleur à faders motorisés qui parle le **Mackie Control** (MCU) pilote le mixeur et le
+transport. Mettez-le dans son mode Mackie Control, pas HUI, puis choisissez ses deux ports dans
+*Préférences › MIDI › Surface de contrôle*. Son port ne joue plus les pistes armées.
+
+| Sur la surface | Dans AudioStrada |
+|---|---|
+| Faders | le niveau de huit pistes, et du master ; ils suivent le mixeur et son automation |
+| Fader touché | en mode Touch, Latch ou Write, écrit l'automation jusqu'à ce qu'il soit relâché |
+| Encodeurs | le panoramique ; enfoncés, le centre |
+| Rec, Solo, Mute, Select | ceux de la piste ; [[Shift]] et Select ajoute à la sélection |
+| Bank, Channel | huit pistes plus loin, ou une |
+| Play, Stop, Record | le transport ; Stop à l'arrêt revient au début |
+| Rewind, Forward | mesure par mesure, tant qu'ils sont tenus |
+| Molette | temps par temps ; avec [[Shift]], par quart de temps |
+| SMPTE/Beats | la position en minutes et secondes, ou en mesures et temps |
+| Cycle, Click, Marker, Save, Undo | boucle, métronome, nouveau marqueur, enregistrer, annuler ([[Shift]] : rétablir) |
+
+L'afficheur montre le nom des pistes et leur panoramique, ou le niveau du fader touché ; les
+vumètres montrent le niveau des pistes, et le compteur la position. Les pistes sont celles que le mixeur montre : celles d'un bus replié sont sautées.
+
+Plusieurs surfaces côte à côte, ainsi que les sends et les effets sur les encodeurs, ne sont pas
+encore pris en charge. Si une surface se comporte mal, *Copier le journal* dans les mêmes
+préférences et collez-le dans un rapport de bug, avec le modèle : il contient les messages MIDI
+échangés, et le nom des pistes affichées.

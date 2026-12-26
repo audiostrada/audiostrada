@@ -13,6 +13,7 @@ impl AudioStradaApp {
     pub(super) fn replace(&mut self, doc: Document) {
         let mut doc = doc;
         doc.set_plugins(self.doc.borrow().player().plugins().clone());
+        self.surface.let_go(&mut self.doc.borrow_mut());
         let old = std::mem::replace(&mut *self.doc.borrow_mut(), doc);
         {
             let mut views = self.views.borrow_mut();

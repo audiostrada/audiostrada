@@ -4,6 +4,7 @@ pub mod devices;
 pub mod file;
 pub mod follow;
 pub mod live;
+pub mod mackie;
 pub mod sync;
 
 /// A short MIDI message at a frame offset within a block.

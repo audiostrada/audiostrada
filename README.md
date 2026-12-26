@@ -76,8 +76,8 @@ AudioStrada is in active development: features land quickly, and some rough edge
   Strada-Mallets), Strada-808 (sub bass with glide), Strada-Grain (granular, from a file, its
   own sounds or a track it listens to), plugin instruments, a piano roll with scale folding,
   chords and a chord track, ghost notes, velocity, probability and MPE lanes, MIDI devices,
-  overdub, MIDI learn, `.mid` import and export, MIDI clock and timecode sent or followed,
-  Ableton Link.
+  overdub, MIDI learn, control surfaces with motorized faders (Mackie Control, experimental),
+  `.mid` import and export, MIDI clock and timecode sent or followed, Ableton Link.
 - **Plugins**: CLAP, VST3, VST2 and LV2 with their own windows, each plugin in its own process so a
   crashing plugin cannot take the session with it; the separate outputs of an instrument each on
   their own mixer strip.

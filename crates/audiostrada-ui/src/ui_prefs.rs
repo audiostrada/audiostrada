@@ -181,6 +181,48 @@ impl WindowState {
     }
 }
 
+/// The MIDI ports of a control surface, empty without one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfacePorts {
+    pub input: String,
+    pub output: String,
+}
+
+impl SurfacePorts {
+    /// The surface's among `inputs`, so not a keyboard to play. A second unit of the same model
+    /// is not the surface.
+    pub fn input_among<'a>(&self, inputs: &'a [String]) -> Option<&'a str> {
+        audiostrada_midi::devices::find_port(&self.input, inputs)
+    }
+
+    /// After another input was chosen in place of `before`: its output too, as the two ports of
+    /// a device usually share a name, unless one of another name was chosen.
+    pub fn pair_output(&mut self, before: &str, outputs: &[String]) {
+        use audiostrada_midi::devices::find_port;
+        let own = [self.output.clone()];
+        let paired = self.output.is_empty() || find_port(before, &own).is_some();
+        if paired {
+            self.output = find_port(&self.input, outputs)
+                .unwrap_or_default()
+                .to_owned();
+        }
+    }
+
+    /// The names these ports have among `inputs` and `outputs`, once both are there.
+    pub fn among<'a>(
+        &self,
+        inputs: &'a [String],
+        outputs: &'a [String],
+    ) -> Option<(&'a str, &'a str)> {
+        use audiostrada_midi::devices::find_port;
+        Some((
+            find_port(&self.input, inputs)?,
+            find_port(&self.output, outputs)?,
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -216,6 +258,8 @@ pub struct UiPrefs {
     pub sync: crate::sync::SyncPrefs,
     /// Ableton Link.
     pub link: crate::link::LinkPrefs,
+    /// The Mackie Control surface's ports.
+    pub surface: SurfacePorts,
     /// Each plugin runs in its own process, so a crash cannot take AudioStrada down.
     pub plugin_sandbox: bool,
     /// Third-party plugins are neither scanned nor loaded, from the next start.
@@ -296,6 +340,7 @@ impl Default for UiPrefs {
             midi_disabled: Vec::new(),
             sync: crate::sync::SyncPrefs::default(),
             link: crate::link::LinkPrefs::default(),
+            surface: SurfacePorts::default(),
             plugin_sandbox: true,
             disable_plugins: false,
             auto_monitoring: false,
@@ -352,6 +397,24 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_surface_is_one_port_and_keeps_an_output_chosen_for_it() {
+        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let inputs = names(&["Unit:Unit 24:0", "Unit:Unit 28:0"]);
+        let mut ports = SurfacePorts {
+            input: "Unit:Unit 28:0".into(),
+            output: String::new(),
+        };
+        assert_eq!(ports.input_among(&inputs), Some(inputs[1].as_str()));
+        let outputs = names(&["Unit:Unit 28:0", "Other:Out 32:0"]);
+        ports.pair_output("", &outputs);
+        assert_eq!(ports.output, outputs[0]);
+        ports.output = outputs[1].clone();
+        ports.input = inputs[0].clone();
+        ports.pair_output(&inputs[1], &outputs);
+        assert_eq!(ports.output, outputs[1]);
+    }
 
     #[test]
     fn a_window_opened_while_zoomed_comes_back_at_the_size_it_was_left() {

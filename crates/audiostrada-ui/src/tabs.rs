@@ -63,6 +63,7 @@ impl AudioStradaApp {
 
     /// Sends the current project to the background; its plugin windows open again on return.
     fn park_current(&mut self) {
+        self.surface.let_go(&mut self.doc.borrow_mut());
         let windows = self.doc.borrow_mut().park();
         self.views.borrow_mut().mixer.park(windows);
     }

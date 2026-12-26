@@ -157,6 +157,9 @@ comments on public items and modules, in the same plain style. No emojis, no em 
   draws a mouse cursor; see `video_capture.rs`.
 - `audiostrada --control PORT` lets `audiostrada mcp --connect PORT` drive a running window
   through the Model Context Protocol (`crates/audiostrada-ui/src/control.rs` lists the tools).
+- `cargo run -p audiostrada-midi --example mackie_controller` is a Mackie Control surface without
+  the hardware, on virtual MIDI ports (Linux, macOS): it plays the moves typed and prints its
+  faders, lights and display (`mackie.rs` in `audiostrada-midi`, `surface.rs` in the interface).
 - `AUDIOSTRADA_FRAME_STATS=1` prints every second the main window's frames, the time spent
   building them (in all, by panel) and what asked for them (`file:line` of the repaint request;
   egui's `context.rs` is input).

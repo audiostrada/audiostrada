@@ -180,3 +180,28 @@ sweep.
 
 **Program changes** sent by a keyboard (its preset buttons) choose the preset of the built-in
 instrument of the armed tracks: program 1 is the first preset of its menu.
+
+## Control surfaces (experimental)
+
+A controller with motorized faders that speaks **Mackie Control** (MCU) drives the mixer and the
+transport. Put it in its Mackie Control mode, not HUI, then choose its two ports in *Preferences ›
+MIDI › Control surface*. Its port no longer plays the armed tracks.
+
+| On the surface | In AudioStrada |
+|---|---|
+| Faders | the level of eight tracks, and of the master; they follow the mixer and its automation |
+| Fader touched | in Touch, Latch or Write mode, writes the automation until it is released |
+| Encoders | the pan; pressed, the center |
+| Rec, Solo, Mute, Select | those of the track; [[Shift]] and Select adds to the selection |
+| Bank, Channel | eight tracks further, or one |
+| Play, Stop, Record | the transport; Stop once stopped goes back to the start |
+| Rewind, Forward | bar by bar, while held |
+| Jog wheel | beat by beat; with [[Shift]], a quarter of a beat |
+| SMPTE/Beats | the position in minutes and seconds, or in bars and beats |
+| Cycle, Click, Marker, Save, Undo | loop, metronome, new marker, save, undo ([[Shift]]: redo) |
+
+The display shows the names of the tracks and their pan, or the level of the fader touched; the
+meters show the level of the tracks, and the counter the position. The tracks are those the mixer shows: the ones inside a collapsed bus are skipped.
+
+Several units side by side, and the sends and effects on the encoders, are not supported yet. If a surface misbehaves, *Copy the log* in the same preferences and paste it in a bug report,
+with the model: it holds the MIDI messages exchanged, and the names of the tracks shown.
