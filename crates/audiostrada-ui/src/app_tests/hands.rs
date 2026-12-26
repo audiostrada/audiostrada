@@ -211,9 +211,9 @@ impl Harness {
         self.frame(Vec::new());
     }
 
-    /// Draws frames until `done`, for at most a minute.
+    /// Draws frames until `done`, for at most three minutes: the CI's Windows is slow.
     pub fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
         while !done(self) {
             assert!(
                 std::time::Instant::now() < deadline,
