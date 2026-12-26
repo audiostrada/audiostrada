@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use audiostrada_core::edit;
+use audiostrada_core::tempo::TempoMap;
 use audiostrada_engine::Chase;
 use audiostrada_midi::follow::{Line, Place, Status};
 
@@ -104,6 +105,7 @@ impl Document {
             position,
             at: line.at,
             start: line.start,
+            launch: None,
             moved: self.following.moved,
         }));
     }
@@ -150,21 +152,41 @@ impl Document {
     }
 
     fn take_tempo(&mut self, bpm: f64, off: f64) -> bool {
-        let tempo = &self.project().tempo;
         let bpm = rounded(bpm);
-        if tempo.tempos().len() > 1
-            || (tempo.tempos()[0].bpm - bpm).abs() < off
-            || !(20.0..=400.0).contains(&bpm)
-            || self.recording().is_some()
-        {
+        if (self.project().tempo.tempos()[0].bpm - bpm).abs() < off {
             return false;
         }
-        let first = tempo.signatures()[0];
-        let tempo = tempo.with_start(bpm, first.numerator, first.denominator);
+        let Some(tempo) = self.led_tempo(bpm) else {
+            return false;
+        };
         // One undo step for all the takes of a start: the tempo there was can come back.
         self.history
             .edit_merged(tr("Tempo of the external device"), "leader-tempo", |p| {
                 edit::set_tempo(p, tempo);
             })
+    }
+
+    /// The tempo of a Link session, kept exact to stay in time; whether the project took it.
+    #[cfg(feature = "link")]
+    pub fn take_shared_tempo(&mut self, bpm: f64) -> bool {
+        let hundredths = (bpm * 100.0).round() / 100.0;
+        let near = (bpm - hundredths).abs() < 0.0005;
+        let Some(tempo) = self.led_tempo(if near { hundredths } else { bpm }) else {
+            return false;
+        };
+        self.history
+            .modify_unrecorded(|p| edit::set_tempo(p, tempo));
+        true
+    }
+
+    /// The project's tempo map at another tempo, if it can take one now.
+    fn led_tempo(&self, bpm: f64) -> Option<TempoMap> {
+        let tempo = &self.project().tempo;
+        if tempo.tempos().len() > 1 || !(20.0..=400.0).contains(&bpm) || self.recording().is_some()
+        {
+            return None;
+        }
+        let first = tempo.signatures()[0];
+        Some(tempo.with_start(bpm, first.numerator, first.denominator))
     }
 }

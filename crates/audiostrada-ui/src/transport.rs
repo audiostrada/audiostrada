@@ -248,6 +248,8 @@ pub struct Audio<'a> {
     pub buffer: u32,
     /// Following another device, once one is chosen.
     pub sync: Option<crate::sync::Light>,
+    /// Ableton Link, once used.
+    pub link: Option<crate::sync::Light>,
 }
 
 pub fn show(
@@ -363,9 +365,19 @@ pub fn show(
                         if response.secondary_clicked() {
                             crate::reference_window::open(ui.ctx());
                         }
-                        // Led by another device: lit, and in full once it is heard.
-                        if let Some(light) = &audio.sync {
-                            let text = RichText::new(tr("SYNC")).size(11.0 * k).strong();
+                        // In time with others: lit, and in full once they are heard.
+                        let lights = [
+                            (&audio.sync, tr("SYNC"), Action::FollowSync),
+                            (&audio.link, tr("LINK"), Action::ToggleLink),
+                        ];
+                        for (light, name, action) in lights {
+                            let Some(light) = light else { continue };
+                            let name = if light.count > 0 {
+                                format!("{name} {}", light.count)
+                            } else {
+                                name.to_owned()
+                            };
+                            let text = RichText::new(name).size(11.0 * k).strong();
                             let button = match (light.on, light.alive) {
                                 (true, alive) => egui::Button::new(text.color(Color32::WHITE))
                                     .fill(p.accent.gamma_multiply(if alive { 0.85 } else { 0.4 })),
@@ -376,7 +388,7 @@ pub fn show(
                                 .on_hover_text(&light.text)
                                 .clicked();
                             if clicked {
-                                actions.push(Action::FollowSync);
+                                actions.push(action);
                             }
                         }
                         let low = doc.player().low_latency();

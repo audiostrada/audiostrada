@@ -38,6 +38,7 @@ mod integrations;
 mod keymap;
 mod layout;
 mod license_window;
+mod link;
 mod listening;
 mod main_dialogs;
 mod markers;
@@ -454,6 +455,7 @@ pub struct AudioStradaApp {
     midi_outputs: Option<audiostrada_midi::devices::MidiOutputs>,
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
     sync: sync::Sync,
+    link: link::Link,
     /// The engine the MIDI inputs feed.
     midi_engine: usize,
     /// MIDI ports present at the last check, to notice devices plugged in or out.
@@ -615,6 +617,7 @@ impl AudioStradaApp {
             midi_outputs: None,
             midi_routes: Vec::new(),
             sync: sync::Sync::default(),
+            link: link::Link::default(),
             midi_engine: 0,
             midi_ports: (
                 Instant::now(),
@@ -796,7 +799,7 @@ impl AudioStradaApp {
         {
             return;
         }
-        doc.player_mut().engine_mut().stop();
+        doc.player_mut().engine_mut().stop_aside();
         if self.prefs.return_on_stop {
             doc.player_mut().locate(self.play_start);
         }
@@ -2331,6 +2334,7 @@ impl eframe::App for AudioStradaApp {
         self.stop_at_song_end();
         self.route_midi_outputs();
         self.synchronize(ctx);
+        self.play_with_others(ctx);
         ctx.request_repaint_after(self.refresh());
     }
 
@@ -2423,6 +2427,7 @@ impl eframe::App for AudioStradaApp {
             health,
             buffer: self.host.config().buffer_size,
             sync: self.sync_light(),
+            link: self.link_light(),
         };
         let transport_panel = if self.prefs.transport_bottom {
             egui::Panel::bottom("transport")
@@ -2530,6 +2535,7 @@ impl eframe::App for AudioStradaApp {
         self.apply_audio_change(setup.audio);
         self.preferences
             .set_sync_text(sync::describe(&self.prefs.sync, &self.sync.status));
+        self.preferences.set_link_text(self.link_text());
         let doc = self.doc.borrow();
         let outcome = self.preferences.show(
             &ctx,

@@ -320,7 +320,9 @@ impl Document {
     /// auditions and the plugins' own windows, returning those to open again on return.
     pub fn park(&mut self) -> Vec<(Channel, audiostrada_core::InsertId)> {
         self.preview(None);
-        self.player.engine_mut().stop();
+        self.stop_following();
+        self.player.engine_mut().set_held(false);
+        self.player.engine_mut().stop_aside();
         self.player.close_plugin_windows()
     }
 

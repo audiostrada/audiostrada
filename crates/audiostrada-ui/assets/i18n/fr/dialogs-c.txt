@@ -285,5 +285,35 @@ Suivre un appareil externe
 The device starts, stops and places the song. A project of a single tempo takes the one of its clock; a project with tempo changes keeps them.
 L'appareil démarre, arrête et place le morceau. Un projet à tempo unique prend celui de son horloge ; un projet avec des changements de tempo les garde.
 
+Ableton Link
+Ableton Link
+
+LINK
+LINK
+
+Ableton Link: click to play in time with the network
+Ableton Link : cliquez pour jouer calé avec le réseau
+
+Ableton Link: nobody else on the network yet
+Ableton Link : personne d'autre sur le réseau pour l'instant
+
+Ableton Link: in time with 1 other
+Ableton Link : calé avec 1 autre
+
+Ableton Link: in time with {n} others
+Ableton Link : calé avec {n} autres
+
+Play in time with the network
+Jouer calé avec le réseau
+
+Share starts and stops
+Partager les départs et les arrêts
+
+Button in the transport
+Bouton dans le transport
+
+Programs and devices with Link on the same network share their tempo and their beat, whoever starts first. Playback starts at the same place of the bar as the others.
+Les logiciels et appareils équipés de Link sur le même réseau partagent leur tempo et leur temps, quel que soit le premier à jouer. La lecture démarre au même endroit de la mesure que les autres.
+
 Tempo of the external device
 Tempo de l'appareil externe

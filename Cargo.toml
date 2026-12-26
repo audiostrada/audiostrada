@@ -10,6 +10,8 @@ license = "GPL-3.0-or-later"
 authors = ["AudioStrada contributors"]
 
 [workspace.dependencies]
+# Ableton Link and its C wrapper, GPL 2 or later.
+rusty_link = "0.4.9"
 audiostrada-core = { path = "crates/audiostrada-core" }
 audiostrada-dsp = { path = "crates/audiostrada-dsp" }
 audiostrada-editors = { path = "crates/audiostrada-editors" }

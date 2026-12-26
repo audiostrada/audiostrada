@@ -14,6 +14,8 @@ allow = [
     "CC0-1.0",
     # Root certificates of webpki-roots (TONE3000 and update checks over HTTPS).
     "CDLA-Permissive-2.0",
+    # Version 2 or later is version 3 too (rusty_link, Ableton Link).
+    "GPL-2.0-or-later",
     "GPL-3.0-only",
     "GPL-3.0-or-later",
     "ISC",

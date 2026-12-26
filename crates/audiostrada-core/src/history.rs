@@ -21,6 +21,7 @@ pub struct History {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     revision: u64,
+    returns: u64,
     saved_revision: u64,
     /// Merging is only allowed while nothing else happened since the previous edit.
     can_merge: bool,
@@ -34,6 +35,7 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
+            returns: 0,
             saved_revision: 0,
             can_merge: false,
             limit: DEFAULT_LIMIT,
@@ -91,6 +93,11 @@ impl History {
         self.can_merge = false;
     }
 
+    /// How many times an edit was undone or redone.
+    pub fn returns(&self) -> u64 {
+        self.returns
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let entry = self.undo.pop()?;
         let after = std::mem::replace(&mut self.current, entry.project);
@@ -101,6 +108,7 @@ impl History {
         });
         self.can_merge = false;
         self.revision += 1;
+        self.returns += 1;
         Some(entry.label)
     }
 
@@ -125,6 +133,7 @@ impl History {
         });
         self.can_merge = false;
         self.revision += 1;
+        self.returns += 1;
         Some(entry.label)
     }
 

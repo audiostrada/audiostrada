@@ -102,6 +102,7 @@ actions! {
     MetronomeSettings => ("Transport", "Metronome settings…"),
     ListenToReference => ("Transport", "Listen to the reference / the mix"),
     FollowSync => ("Transport", "Follow the external device"),
+    ToggleLink => ("Transport", "Ableton Link"),
     LowLatency => ("Transport", "Low latency mode"),
     ReduceLatency => ("Transport", "Reduce the monitoring latency"),
     ReferenceTrack => ("Transport", "Reference track…"),

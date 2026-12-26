@@ -96,6 +96,7 @@ pub struct PreferencesWindow {
     midi_outputs: Option<Vec<String>>,
     /// What the device followed is doing.
     sync_text: String,
+    link_text: String,
     midi_open: Vec<String>,
     /// The custom theme's dialog is open.
     custom_open: bool,
@@ -166,6 +167,7 @@ impl Tab {
                 "MIDI learn",
                 "Synchronize other devices",
                 "Follow an external device",
+                "Ableton Link",
                 "Clock",
                 "Timecode",
             ],
@@ -230,6 +232,10 @@ impl PreferencesWindow {
     /// Inputs currently open, shown as available.
     pub fn set_sync_text(&mut self, text: String) {
         self.sync_text = text;
+    }
+
+    pub fn set_link_text(&mut self, text: String) {
+        self.link_text = text;
     }
 
     pub fn set_midi_open(&mut self, open: Vec<String>) {
@@ -738,6 +744,36 @@ impl PreferencesWindow {
         outcome.ui_changed |= self.sync_outputs(ui, prefs);
         ui.add_space(10.0);
         outcome.ui_changed |= self.sync_leader(ui, prefs);
+        if crate::link::AVAILABLE {
+            ui.add_space(10.0);
+            outcome.ui_changed |= self.link(ui, prefs);
+        }
+    }
+
+    fn link(&self, ui: &mut egui::Ui, prefs: &mut UiPrefs) -> bool {
+        let before = prefs.link;
+        let link = &mut prefs.link;
+        card(ui, Some(tr("Ableton Link")), |ui| {
+            ui.checkbox(&mut link.on, tr("Play in time with the network"));
+            ui.checkbox(&mut link.transport, tr("Share starts and stops"));
+            ui.checkbox(&mut link.button, tr("Button in the transport"));
+            if link.on {
+                ui.label(RichText::new(&self.link_text).color(theme::current(ui).weak));
+            }
+        });
+        hint(
+            ui,
+            tr(
+                "Programs and devices with Link on the same network share their tempo and their \
+                 beat, whoever starts first. Playback starts at the same place of the bar as \
+                 the others.",
+            ),
+        );
+        if link.on && !before.on {
+            link.button = true;
+            prefs.sync.following = false;
+        }
+        prefs.link != before
     }
 
     /// Clock and timecode, output by output.
@@ -863,13 +899,15 @@ impl PreferencesWindow {
                             if ui.selectable_label(on, name).clicked() && !on {
                                 sync.leader = Some(name.clone());
                                 sync.following = true;
+                                prefs.link.on = false;
                             }
                         }
                     });
                 ui.selectable_value(&mut sync.leader_timecode, false, tr("Clock"));
                 ui.selectable_value(&mut sync.leader_timecode, true, tr("Timecode"));
-                if sync.leader.is_some() {
-                    ui.checkbox(&mut sync.following, tr("Follow"));
+                if sync.leader.is_some() && ui.checkbox(&mut sync.following, tr("Follow")).changed()
+                {
+                    prefs.link.on &= !sync.following;
                 }
             });
             if sync.leader.is_some() {

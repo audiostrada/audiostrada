@@ -6,6 +6,7 @@ pub struct EngineShared {
     playing: AtomicBool,
     position: AtomicU64,
     latency: AtomicU32,
+    block: AtomicU32,
 }
 
 impl EngineShared {
@@ -21,6 +22,15 @@ impl EngineShared {
     /// Latency added by the graph (plugin delay compensation), in samples.
     pub fn latency(&self) -> u32 {
         self.latency.load(Ordering::Relaxed)
+    }
+
+    /// Frames of the device's last block.
+    pub fn block(&self) -> u32 {
+        self.block.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_block(&self, frames: u32) {
+        self.block.store(frames, Ordering::Relaxed);
     }
 
     pub(crate) fn publish(&self, playing: bool, position: u64) {

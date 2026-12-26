@@ -2736,7 +2736,7 @@ impl TimelineView {
                 editor.scrub = Some(doc.player().engine().playing());
                 doc.player_mut().locate(at);
                 if !doc.player().engine().playing() {
-                    doc.player_mut().engine_mut().play();
+                    doc.player_mut().engine_mut().audition();
                 }
             } else if response.dragged()
                 && (at as i64 - position as i64).unsigned_abs()

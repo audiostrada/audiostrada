@@ -81,6 +81,8 @@ impl SyncPrefs {
 pub struct Light {
     pub on: bool,
     pub alive: bool,
+    /// How many others, when there may be several.
+    pub count: u64,
     pub text: String,
 }
 
@@ -183,6 +185,7 @@ impl AudioStradaApp {
         Some(Light {
             on: prefs.following,
             alive: self.sync.status.alive,
+            count: 0,
             text: describe(prefs, &self.sync.status),
         })
     }
