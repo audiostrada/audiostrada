@@ -30,6 +30,10 @@ pub fn owner() -> u64 {
     parent
 }
 
+/// The start of the titles of the windows showing menus, which float above all the others and
+/// never take the focus.
+pub const MENU_TITLE: &str = "AudioStrada menu ";
+
 static GRABBED: std::sync::Mutex<Vec<(u32, u16)>> = std::sync::Mutex::new(Vec::new());
 
 /// Keys that plugin windows hand to AudioStrada rather than to the plugin (the transport's
@@ -45,6 +49,24 @@ pub fn grabbed_keys() -> Vec<(u32, u16)> {
     GRABBED.lock().map_or_default(|g| g.clone())
 }
 
+/// Where the plugin windows of this process were last left, by title: they open there again.
+/// Windows keeps its own (see its `place`).
+#[cfg(not(windows))]
+mod places {
+    static PLACES: std::sync::Mutex<Vec<(String, [i32; 2])>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn remember(title: &str, place: [i32; 2]) {
+        let mut places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+        places.retain(|(t, _)| t != title);
+        places.push((title.to_owned(), place));
+    }
+
+    pub(super) fn last(title: &str) -> Option<[i32; 2]> {
+        let places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+        places.iter().find(|(t, _)| t == title).map(|&(_, p)| p)
+    }
+}
+
 /// The native handle given to plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeHandle {
@@ -57,7 +79,9 @@ pub enum NativeHandle {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use x11rb::connection::Connection;
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
     use x11rb::protocol::Event;
+    use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{
         AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateWindowAux,
         EventMask, GrabMode, ModMask, PropMode, StackMode, WindowClass,
@@ -255,6 +279,8 @@ mod imp {
         last: Option<(std::time::Instant, Vec<String>, Followed)>,
         /// The menu last published (see [`publish_menu`]).
         published: Option<(Option<String>, [i32; 4])>,
+        /// A file dialog was last said open (see [`publish_dialog`]).
+        dialog: bool,
     }
 
     thread_local! {
@@ -282,6 +308,16 @@ mod imp {
         with_follower(|f| f.back = true);
     }
 
+    /// A compositor runs: windows may be transparent.
+    pub fn composited() -> bool {
+        let Ok((connection, screen)) = x11rb::connect(None) else {
+            return false;
+        };
+        atom(&connection, format!("_NET_WM_CM_S{screen}").as_bytes())
+            .and_then(|a| connection.get_selection_owner(a).ok()?.reply().ok())
+            .is_some_and(|r| r.owner != x11rb::NONE)
+    }
+
     /// The property of the main window naming the window showing a menu and the menu's area
     /// on the desktop (left, top, right, bottom): plugin windows over it step aside.
     const MENU: &[u8] = b"_AUDIOSTRADA_MENU";
@@ -296,6 +332,44 @@ mod imp {
             return;
         }
         with_follower(|f| f.publish_menu(main, menu));
+    }
+
+    /// The property of the main window set while a file dialog is open: plugin windows go down
+    /// to the normal level, or the dialog would open under them.
+    const DIALOG: &[u8] = b"_AUDIOSTRADA_DIALOG";
+
+    /// Tells the plugin hosts whether a file dialog is open. Writes on change only.
+    pub fn publish_dialog(main: u64, open: bool) {
+        let Some(main) = u32::try_from(main).ok().filter(|&m| m != 0) else {
+            return;
+        };
+        with_follower(|f| {
+            if f.dialog == open {
+                return;
+            }
+            let c = &f.connection;
+            let Some(property) = atom(c, DIALOG) else {
+                return;
+            };
+            let _ = if open {
+                c.change_property32(PropMode::REPLACE, main, property, AtomEnum::CARDINAL, &[1])
+                    .map(drop)
+            } else {
+                c.delete_property(main, property).map(drop)
+            };
+            let _ = c.flush();
+            f.dialog = open;
+        });
+    }
+
+    /// The window of this process with that title.
+    pub fn window_titled(title: &str) -> Option<u64> {
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots[screen].root;
+        own_clients(&connection, root)
+            .into_iter()
+            .find(|&w| name_of(&connection, w).as_deref() == Some(title))
+            .map(u64::from)
     }
 
     fn with_follower<T>(run: impl FnOnce(&mut Follower) -> T) -> Option<T> {
@@ -316,6 +390,7 @@ mod imp {
                     hidden_at: None,
                     last: None,
                     published: None,
+                    dialog: false,
                 });
             }
             f.as_mut().map(run)
@@ -502,9 +577,49 @@ mod imp {
         cardinals(connection, parent, b"_NET_WM_STATE").contains(&hidden)
     }
 
+    /// The top left corner of `window` on the desktop, its visible frame included.
+    fn corner(connection: &RustConnection, window: u32, root: u32) -> Option<[i32; 2]> {
+        let at = connection
+            .translate_coordinates(window, root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        // Left, right, top, bottom; nothing without a frame.
+        let frame = cardinals(connection, window, b"_NET_FRAME_EXTENTS");
+        let side = |i: usize| frame.get(i).map_or(0, |&v| v as i32);
+        Some([i32::from(at.dst_x) - side(0), i32::from(at.dst_y) - side(2)])
+    }
+
+    /// Whether the top left corner of a window at `place` is still on a screen.
+    fn on_screen(connection: &RustConnection, root: u32, place: [i32; 2]) -> bool {
+        let (x, y) = (place[0] + 40, place[1] + 10);
+        let monitors = connection
+            .randr_get_monitors(root, true)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        monitors.is_some_and(|m| {
+            m.monitors.iter().any(|m| {
+                let (left, top) = (i32::from(m.x), i32::from(m.y));
+                (left..left + i32::from(m.width)).contains(&x)
+                    && (top..top + i32::from(m.height)).contains(&y)
+            })
+        })
+    }
+
+    /// Asks the window manager to map `window` with its frame's corner at `place` rather than
+    /// where it would put a new window.
+    fn keep_place(connection: &RustConnection, window: u32, place: [i32; 2]) {
+        let hints = WmSizeHints {
+            position: Some((WmSizeHintsSpecification::UserSpecified, place[0], place[1])),
+            ..Default::default()
+        };
+        let _ = hints.set_normal_hints(connection, window);
+    }
+
     pub struct HostWindow {
         connection: RustConnection,
         window: u32,
+        title: String,
         root: u32,
         delete: u32,
         closed: bool,
@@ -515,7 +630,7 @@ mod imp {
         hidden: bool,
         checked: std::time::Instant,
         /// Floating above other windows, as AudioStrada's own are while it is in front.
-        above: bool,
+        pub(super) above: bool,
         /// Stepped aside for a menu of this window of AudioStrada's (see [`publish_menu`]).
         aside: Option<u32>,
     }
@@ -533,13 +648,16 @@ mod imp {
                 root.black_pixel,
             );
             let window = connection.generate_id().map_err(|x| e(&x))?;
+            let place =
+                super::places::last(title).filter(|&p| on_screen(&connection, root_window, p));
+            let [x, y] = place.unwrap_or_default();
             connection
                 .create_window(
                     depth,
                     window,
                     root_window,
-                    0,
-                    0,
+                    x as i16,
+                    y as i16,
                     width.max(1) as u16,
                     height.max(1) as u16,
                     0,
@@ -604,12 +722,16 @@ mod imp {
                     .change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &skipped)
                     .map_err(|x| e(&x))?;
             }
+            if let Some(place) = place {
+                keep_place(&connection, window, place);
+            }
             connection.map_window(window).map_err(|x| e(&x))?;
             let grabbed = grab_keys(&connection, window);
             connection.flush().map_err(|x| e(&x))?;
             Ok(Self {
                 connection,
                 window,
+                title: title.to_owned(),
                 root: root_window,
                 delete,
                 closed: false,
@@ -632,6 +754,15 @@ mod imp {
                 .height(height.max(1));
             let _ = self.connection.configure_window(self.window, &aux);
             let _ = self.connection.flush();
+        }
+
+        /// Notes where the window is, but while it is hidden: it was noted before.
+        fn remember_place(&self) {
+            if !self.hidden
+                && let Some(place) = corner(&self.connection, self.window, self.root)
+            {
+                super::places::remember(&self.title, place);
+            }
         }
 
         /// Brings the window to the front and gives it the focus.
@@ -657,7 +788,8 @@ mod imp {
             let ours = active != 0
                 && (active == parent
                     || pid(active).is_some_and(|p| Some(p) == pid(parent))
-                    || cardinals(c, active, b"WM_TRANSIENT_FOR").first() == Some(&parent));
+                    || cardinals(c, active, b"WM_TRANSIENT_FOR").first() == Some(&parent))
+                && cardinals(c, parent, DIALOG).is_empty();
             if ours == self.above {
                 return;
             }
@@ -760,6 +892,9 @@ mod imp {
                 let parent = u32::try_from(super::parent()).unwrap_or(0);
                 let minimized = parent != 0 && minimized(&self.connection, parent);
                 if minimized != self.hidden {
+                    if minimized {
+                        self.remember_place();
+                    }
                     self.hidden = minimized;
                     if minimized {
                         let _ = self.connection.unmap_window(self.window);
@@ -854,6 +989,7 @@ mod imp {
 
     impl Drop for HostWindow {
         fn drop(&mut self) {
+            self.remember_place();
             let _ = self.connection.destroy_window(self.window);
             let _ = self.connection.flush();
         }
@@ -870,6 +1006,9 @@ mod imp {
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
         MonitorFromPoint, MonitorFromWindow,
@@ -882,14 +1021,15 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
-        DestroyWindow, EnumThreadWindows, EnumWindows, GWL_EXSTYLE, GWLP_HWNDPARENT, GetClassNameW,
-        GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow,
-        IsWindowVisible, IsZoomed, RegisterClassW, RemovePropW, SW_HIDE, SW_MAXIMIZE, SW_SHOW,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU,
+        DestroyWindow, EnumThreadWindows, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT,
+        GetClassNameW, GetForegroundWindow, GetPropW, GetWindowLongPtrW, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+        IsWindow, IsWindowVisible, IsZoomed, RegisterClassW, RemovePropW, SW_HIDE, SW_MAXIMIZE,
+        SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetPropW,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+        WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GA_ROOT, GetAncestor, MSG, SetWindowsHookExW, WH_GETMESSAGE, WM_KEYDOWN,
@@ -1075,8 +1215,22 @@ mod imp {
         last.1
     }
 
-    /// This thread's winit windows besides `main`, with their titles.
+    /// This thread's winit windows besides `main` and the menus' windows, with their titles.
+    /// The window of this process with that title.
+    pub fn window_titled(title: &str) -> Option<u64> {
+        winit_windows(hwnd(super::parent()))
+            .into_iter()
+            .find(|(_, t)| t == title)
+            .map(|(w, _)| w.0 as u64)
+    }
+
     fn winit_windows(main: HWND) -> Vec<(HWND, String)> {
+        let mut windows = titled_windows(main);
+        windows.retain(|(_, title)| !title.starts_with(super::MENU_TITLE));
+        windows
+    }
+
+    fn titled_windows(main: HWND) -> Vec<(HWND, String)> {
         unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
             // SAFETY: `list` is the vector handed to EnumThreadWindows below, alive meanwhile.
             unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
@@ -1416,6 +1570,83 @@ mod imp {
             .filter(|(w, _)| panel_windows.contains(w) && unsafe { IsIconic(*w) }.as_bool())
             .map(|(_, title)| title.clone())
             .collect()
+    }
+
+    /// Puts the windows showing menus at their `places` (by title: left, top, right, bottom in
+    /// pixels), above every window, plugin windows included. They never take the focus, are
+    /// owned by the main window and have the system's round corners. Call it after
+    /// [`own_windows`].
+    pub fn place_menu_windows(main: u64, places: &[(String, [i32; 4])]) {
+        if places.is_empty() {
+            return;
+        }
+        let main = hwnd(main);
+        let mut menus: Vec<(HWND, [i32; 4])> = titled_windows(main)
+            .into_iter()
+            .filter_map(|(w, title)| {
+                let (_, place) = places.iter().find(|(t, _)| *t == title)?;
+                Some((w, *place))
+            })
+            .collect();
+        for &(window, place) in &menus {
+            keep_menu_window(window, main, place);
+        }
+        let order = z_order();
+        let rank = |w: HWND| order.iter().position(|&o| o == w).unwrap_or(usize::MAX);
+        menus.sort_by_key(|&(w, _)| std::cmp::Reverse(rank(w)));
+        let is_menu = |w: HWND| menus.iter().any(|&(m, _)| m == w);
+        // SAFETY: plain Win32 call.
+        let shown = |w: HWND| unsafe { IsWindowVisible(w) }.as_bool();
+        let covered = order
+            .iter()
+            .filter(|&&w| shown(w) && ours(w))
+            .skip_while(|&&w| is_menu(w))
+            .any(|&w| is_menu(w));
+        for &(window, _) in &menus {
+            if covered || !is_topmost(window) {
+                place_behind(window, None);
+            }
+        }
+    }
+
+    fn keep_menu_window(window: HWND, main: HWND, place: [i32; 4]) {
+        set_owner(window, main);
+        // SAFETY: plain Win32 calls on one of this thread's windows.
+        unsafe {
+            // winit sets its own styles again whenever the window's state changes.
+            let extended = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            let wanted = extended & !(WS_EX_APPWINDOW.0 as isize)
+                | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+            if extended != wanted {
+                SetWindowLongPtrW(window, GWL_EXSTYLE, wanted);
+                let corners = DWMWCP_ROUNDSMALL;
+                // Refused before Windows 11: square corners.
+                let _ = DwmSetWindowAttribute(
+                    window,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corners).cast(),
+                    size_of_val(&corners) as u32,
+                );
+            }
+            // A title bar's smallest width would widen a short menu.
+            let style = GetWindowLongPtrW(window, GWL_STYLE);
+            let framed = (WS_CAPTION.0 | WS_THICKFRAME.0) as isize;
+            let restyled = style & framed != 0;
+            if restyled {
+                SetWindowLongPtrW(window, GWL_STYLE, style & !framed);
+            }
+            // winit draws an undecorated window one pixel lower than its frame.
+            let [left, top, right, bottom] = place;
+            let rect = rect_of(window);
+            if restyled || [rect.left, rect.top + 1, rect.right, rect.bottom + 1] != place {
+                let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+                if restyled {
+                    flags |= SWP_FRAMECHANGED;
+                }
+                let (width, height) = (right - left, bottom - top);
+                let _ = SetWindowPos(window, None, left, top - 1, width, height, flags);
+            }
+        }
     }
 
     thread_local! {
@@ -1876,13 +2107,13 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
-    use objc2::runtime::NSObjectProtocol;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::{AnyClass, Bool, Imp, NSObjectProtocol, Sel};
+    use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags,
-        NSFloatingWindowLevel, NSNormalWindowLevel, NSRunningApplication, NSScreen, NSView,
-        NSWindow, NSWindowCollectionBehavior, NSWindowLevel, NSWindowNumberListOptions,
-        NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+        NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication,
+        NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
+        NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_core_foundation::{
         CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
@@ -1893,6 +2124,11 @@ mod imp {
 
     /// The number of the window holding `view`, which every process can look for: AudioStrada's
     /// main window, for [`super::set_parent`].
+    /// AudioStrada is the active application.
+    pub fn application_active() -> bool {
+        MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+    }
+
     pub fn window_number(view: *mut std::ffi::c_void) -> u64 {
         // SAFETY: a live content view, used on the main thread.
         unsafe { view.cast::<NSView>().as_ref() }
@@ -1963,6 +2199,35 @@ mod imp {
 
     fn over_all_level() -> NSWindowLevel {
         NSFloatingWindowLevel + 2
+    }
+
+    /// The windows showing menus: above every other window of AudioStrada.
+    fn menu_level() -> NSWindowLevel {
+        NSPopUpMenuWindowLevel
+    }
+
+    /// Stops the windows showing menus from taking the keyboard when clicked: winit's windows
+    /// all accept to become the key window.
+    fn keep_menus_from_the_keyboard() {
+        extern "C-unwind" fn can_become_key(window: &NSWindow, _: Sel) -> Bool {
+            Bool::new(!window.title().to_string().starts_with(super::MENU_TITLE))
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let method = AnyClass::get(c"WinitWindow")
+                .and_then(|c| c.instance_method(sel!(canBecomeKeyWindow)));
+            let Some(method) = method else {
+                tracing::warn!("winit's windows were not found: menus take the keyboard");
+                return;
+            };
+            // SAFETY: the method takes no argument and returns a BOOL, as this function does.
+            unsafe {
+                method.set_implementation(std::mem::transmute::<
+                    extern "C-unwind" fn(&NSWindow, Sel) -> Bool,
+                    Imp,
+                >(can_become_key));
+            }
+        });
     }
 
     /// A window kept above one rising above the plugin hosts' windows for its menu, in the same
@@ -2169,6 +2434,12 @@ mod imp {
                 continue;
             }
             let title = window.title().to_string();
+            if title.starts_with(super::MENU_TITLE) {
+                keep_menus_from_the_keyboard();
+                join_full_screen(&window);
+                keep_above(&window, active, menu_level());
+                continue;
+            }
             if panels.contains(&title) && window.isMiniaturized() {
                 docked.push(title);
                 continue;
@@ -2360,11 +2631,30 @@ mod imp {
         }
     }
 
+    /// The top left corner of a window, in AppKit's coordinates (upwards).
+    fn top_left(window: &NSWindow) -> NSPoint {
+        let f = window.frame();
+        NSPoint::new(f.origin.x, f.origin.y + f.size.height)
+    }
+
+    /// Whether the title bar of a window whose top left corner is `place` is still on a screen.
+    fn on_screen(place: [i32; 2], mtm: MainThreadMarker) -> bool {
+        let (x, y) = (f64::from(place[0]) + 40.0, f64::from(place[1]) - 10.0);
+        let screens = NSScreen::screens(mtm);
+        (0..screens.count()).any(|i| {
+            let f = screens.objectAtIndex(i).frame();
+            (f.origin.x..f.origin.x + f.size.width).contains(&x)
+                && (f.origin.y..f.origin.y + f.size.height).contains(&y)
+        })
+    }
+
     /// An AppKit window whose content view holds the plugin's editor. Its process cannot be
     /// owned by AudioStrada's window (another process): it floats above AudioStrada's windows
     /// while AudioStrada is in use instead.
     pub struct HostWindow {
         window: Retained<NSWindow>,
+        /// Opened where it was last left: its top left corner stays there when it is sized.
+        placed: bool,
         mtm: MainThreadMarker,
         /// Ordered out while AudioStrada's main window is minimized or hidden.
         hidden: bool,
@@ -2392,11 +2682,16 @@ mod imp {
             unsafe { window.setReleasedWhenClosed(false) };
             window.setTitle(&NSString::from_str(title));
             window.center();
+            let place = super::places::last(title).filter(|&p| on_screen(p, mtm));
+            if let Some([x, y]) = place {
+                window.setFrameTopLeftPoint(NSPoint::new(f64::from(x), f64::from(y)));
+            }
             join_full_screen(&window);
             keep_above(&window, true, band_level());
             watch_keys(window.windowNumber());
             let mut host = Self {
                 window,
+                placed: place.is_some(),
                 mtm,
                 hidden: false,
                 checked: Instant::now(),
@@ -2414,7 +2709,11 @@ mod imp {
 
         pub fn resize(&mut self, width: u32, height: u32) {
             let size = NSSize::new(f64::from(width.max(1)), f64::from(height.max(1)));
+            let corner = top_left(&self.window);
             self.window.setContentSize(size);
+            if self.placed {
+                self.window.setFrameTopLeftPoint(corner);
+            }
         }
 
         pub fn raise(&mut self) {
@@ -2463,6 +2762,9 @@ mod imp {
     impl Drop for HostWindow {
         fn drop(&mut self) {
             forget_keys(self.window.windowNumber());
+            let corner = top_left(&self.window);
+            let place = [corner.x.round() as i32, corner.y.round() as i32];
+            super::places::remember(&self.window.title().to_string(), place);
             self.window.close();
         }
     }
@@ -2484,6 +2786,7 @@ mod imp {
             assert!(panel_level() < band_level() && band_level() < over_all_level());
             assert!(lifted_level(panel_level()) > over_all_level());
             assert!(lifted_level(band_level()) > lifted_level(panel_level()));
+            assert!(menu_level() > lifted_level(band_level()));
         }
     }
 }
@@ -2499,12 +2802,13 @@ pub fn allow_foreground(pid: u32) {
 }
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
-    Followed, follow_main, publish_menu, raise_parent, raise_titled, window_back_from_aside,
+    Followed, composited, follow_main, publish_dialog, publish_menu, raise_parent, raise_titled,
+    window_back_from_aside, window_titled,
 };
 #[cfg(windows)]
-pub use imp::{Menu, own_windows};
+pub use imp::{Menu, own_windows, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
-pub use imp::{keep_windows_above, window_number};
+pub use imp::{application_active, keep_windows_above, window_number};
 
 impl std::fmt::Debug for HostWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2669,7 +2973,63 @@ mod tests {
         c.sync().unwrap();
         settle(&mut host);
         assert!(mapped(), "back with it");
+        // Over the other windows with AudioStrada in front, but not while a file dialog is
+        // open, though that dialog belongs to it.
+        let root = c.setup().roots[screen].root;
+        let active = atom(b"_NET_ACTIVE_WINDOW");
+        c.change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[main])
+            .unwrap();
+        c.sync().unwrap();
+        settle(&mut host);
+        assert!(host.above);
+        publish_dialog(u64::from(main), true);
+        settle(&mut host);
+        assert!(!host.above, "under the file dialog");
+        publish_dialog(u64::from(main), false);
+        settle(&mut host);
+        assert!(host.above);
         set_parent(0);
+    }
+
+    /// A plugin window moved then closed opens again where it was; one left on a screen since
+    /// gone does not. Needs AUDIOSTRADA_TEST_X11_KEYS and a display (Xvfb).
+    #[test]
+    fn plugin_windows_open_where_they_were_left() {
+        use x11rb::protocol::xproto::ConfigureWindowAux;
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let open = || {
+            let host = HostWindow::new("moved", 200, 100).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            host
+        };
+        let place = |host: &HostWindow| {
+            let NativeHandle::X11(window) = host.handle() else {
+                unreachable!()
+            };
+            let at = c.translate_coordinates(window, root, 0, 0).unwrap();
+            let at = at.reply().unwrap();
+            (window, [at.dst_x, at.dst_y])
+        };
+        let host = open();
+        let (window, first) = place(&host);
+        let aux = ConfigureWindowAux::new().x(333).y(222);
+        c.configure_window(window, &aux).unwrap();
+        c.sync().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (_, moved) = place(&host);
+        assert_ne!(moved, first);
+        drop(host);
+        for _ in 0..3 {
+            let host = open();
+            assert_eq!(place(&host).1, moved, "where it was left, without drifting");
+        }
+        places::remember("moved", [30000, 30000]);
+        assert_ne!(place(&open()).1, [30000, 30000]);
     }
 
     /// AudioStrada's other windows are kept transient for the main one, but those stepping
@@ -2859,14 +3219,14 @@ mod tests {
 #[cfg(all(test, windows))]
 #[allow(clippy::unwrap_used)]
 mod windows_tests {
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        GetForegroundWindow, GetWindowLongPtrW, HWND_TOP, HWND_TOPMOST, IsZoomed, RegisterClassW,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_APPWINDOW,
-        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOP, HWND_TOPMOST, IsZoomed,
+        RegisterClassW, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+        WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, TranslateMessage, WM_KEYDOWN,
@@ -3044,6 +3404,41 @@ mod windows_tests {
         }
         assert_eq!(imp::published_menu(main), None);
         destroy(&[away, over, main]);
+    }
+
+    /// A menu's window goes where its menu is, above a floating window raised since, and never
+    /// takes the focus.
+    #[test]
+    fn menu_windows_stay_above_the_others_without_the_focus() {
+        let _serial = serial();
+        let main = window("Main — menus", 0);
+        let editor = window("Editor — menus", 100);
+        let title = format!("{MENU_TITLE}test");
+        let menu = window(&title, 2100);
+        let place = [40, 60, 100, 360];
+        let places = [(title, place)];
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        for _ in 0..2 {
+            // SAFETY: plain Win32 call on a window of this test.
+            unsafe { SetWindowPos(editor, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
+            imp::own_windows(main.0 as u64, &[], &[]);
+            imp::place_menu_windows(main.0 as u64, &places);
+            assert!(topmost(menu) && z_rank(menu) < z_rank(editor));
+        }
+        assert_eq!(owner(menu), main.0 as isize);
+        // SAFETY: plain Win32 calls on a window of this test.
+        let (extended, rect) = unsafe {
+            let mut rect = RECT::default();
+            GetWindowRect(menu, &mut rect).unwrap();
+            (GetWindowLongPtrW(menu, GWL_EXSTYLE), rect)
+        };
+        assert_ne!(extended & WS_EX_NOACTIVATE.0 as isize, 0);
+        assert_eq!(
+            [rect.left, rect.top + 1, rect.right, rect.bottom + 1],
+            place,
+            "as narrow as the menu"
+        );
+        destroy(&[menu, editor, main]);
     }
 
     /// A panel maximized on its screen when the main window is minimized is maximized again

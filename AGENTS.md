@@ -237,6 +237,14 @@ Windowing changes have broken another system almost every time, so:
   their content ([dialog.rs](crates/audiostrada-ui/src/dialog.rs)). A modal one dims the
   window it comes from and takes its clicks. Drawn inside the main window (tests,
   screenshots: `embed_viewports`), they stay egui windows and modals as before.
+- The system's windows are found by their titles, which are therefore unique: `floating_builder`
+  numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
+  Read a window's title with `windowing::title_of`, never from egui.
+- System file dialogs are made by `dialogs::file_dialog()`, never `rfd::FileDialog::new()`: on
+  Windows and Linux they belong to the window they are asked from (`dialogs::start` notes it).
+  On Linux the main window has `_AUDIOSTRADA_DIALOG` meanwhile: plugin windows go down to the
+  normal level, under the dialog. On macOS they have no parent (they would
+  become sheets) and are above every window anyway.
 - [windowing.rs](crates/audiostrada-ui/src/windowing.rs) notes, at the end of every
   viewport's pass, the menus it shows (its `Foreground` areas while a popup is open) on the
   desktop, in the system's units. `stepping_aside` holds the rule, tested everywhere.
@@ -245,6 +253,26 @@ Windowing changes have broken another system almost every time, so:
   so its own pass never sees it. egui may not have seen the minimize either (on macOS it never
   follows that state while running): Windows and macOS ask the system, `own_windows` and
   `keep_windows_above` returning the minimized panels.
+
+### Menus in windows of their own (being tried)
+
+With `AUDIOSTRADA_MENU_WINDOWS=1`, nothing steps aside for menus: each menu, submenu or tooltip
+of a menu is shown in a small window over it ([menu_windows.rs](crates/audiostrada-ui/src/menu_windows.rs)).
+egui still runs the menu inside its window; the small one shows a copy of what it drew and sends
+the pointer back. Off by default, until it is tried on the three systems; the rules on menus
+below hold without it.
+
+- These windows never take the focus, and close when their owner loses it. They are titled
+  `MENU_TITLE` and a number, which tells them from the floating windows.
+- **Linux:** override-redirect windows, transparent under a compositor (shadow, round corners).
+  Off on Wayland itself (`x11_windows` off), where a window cannot be placed. Tried on GNOME
+  Shell 50 only.
+- **Windows:** opaque, with the round corners of Windows 11. `place_menu_windows` puts them at
+  their place in pixels, on top of the topmost band, with `WS_EX_NOACTIVATE`. Not tried yet:
+  two screens of different scales, the first frame, Windows 10.
+- **macOS:** transparent, at the pop-up menu level. winit's windows all accept the keyboard:
+  `canBecomeKeyWindow` is replaced to refuse it for these. Not tried yet.
+- Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
 
 ### Windows
 
@@ -326,8 +354,8 @@ or other window managers yet.
   `AlwaysOnTop`, `_NET_WM_STATE_ABOVE`) while the active window is AudioStrada's or a plugin
   window (transient for the main one); with another application in front, none does.
   Sandboxed plugin windows do the same in `HostWindow::poll`.
-- **Titles:** winit reports no window title on X11, so egui's viewport titles stay empty.
-  The system's windows are found by the titles `floating_builder` saw (`viewport_title`).
+- **Titles:** winit reports no window title on X11, so egui's viewport titles stay empty:
+  another reason for `windowing::title_of`.
 - **Activation:** Mutter refuses `_NET_ACTIVE_WINDOW` stamped 0 after a newer user action
   (the window only demands attention): `activate` sends the server's time, and checks the
   request: XWayland may drop one sent on a connection closed right after it. The last window
@@ -351,13 +379,17 @@ or other window managers yet.
   closed (the mixer and the piano roll: through View). Window managers that allow it report
   `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks.
 - Plugin windows are `WM_TRANSIENT_FOR` the main window; the transport's keys are grabbed.
+- **Plugin windows open where they were left** (`places`, by title, as long as their process
+  runs; macOS too, Windows with its own `PLACES`): the visible frame's corner is kept and asked
+  for with `USPosition`. Mutter shifts a window opened within a few milliseconds of the previous
+  one's closing: leave a delay when testing it.
 - **Trying it without touching the desktop:** `dbus-run-session gnome-shell --headless
   --wayland --wayland-display=<name> --virtual-monitor 1920x1080 --virtual-monitor 1920x1080`
   runs the same Mutter with two screens and its own XWayland (its display and auth file are in
   its log and in `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Its XTEST goes through the
   remote desktop portal, which asks permission: drive the main window with
   `AUDIOSTRADA_RECORD_SCRIPT` instead, and read `_NET_CLIENT_LIST_STACKING`.
-- Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`):
+- Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`, one at a time; run by CI):
   `plugin_windows_hide_while_the_main_window_is_minimized`,
   `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`.
 

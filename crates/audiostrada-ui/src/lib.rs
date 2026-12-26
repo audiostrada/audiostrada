@@ -44,6 +44,7 @@ mod listening;
 mod main_dialogs;
 mod markers;
 mod menu_bar;
+mod menu_windows;
 mod metronome_window;
 mod midi_learn;
 mod midi_tools;
@@ -1848,7 +1849,7 @@ fn set_plugin_window_parent(frame: &eframe::Frame) {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
     let viewports: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
-    let title = |v| viewport_title(ctx, v);
+    let title = |v| windowing::title_of(ctx, v);
     let covered = MAIN_COVERED.load(Ordering::Relaxed);
     let back = ASIDE.with(|a| {
         let a = a.borrow();
@@ -1893,11 +1894,12 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
                 ]
             })?;
             let title = (m.viewport != egui::ViewportId::ROOT)
-                .then(|| viewport_title(ctx, m.viewport))
+                .then(|| windowing::title_of(ctx, m.viewport))
                 .flatten();
             Some((title, union.map(|v| v.round() as i32)))
         });
     audiostrada_plugins::window::publish_menu(main, menu.as_ref().map(|(t, a)| (t.as_deref(), *a)));
+    audiostrada_plugins::window::publish_dialog(main, dialogs::any_open());
     let followed = audiostrada_plugins::window::follow_main(main, &behind, &panels);
     if APP_ACTIVE.swap(followed.active, Ordering::Relaxed) != followed.active {
         ctx.request_repaint();
@@ -1968,6 +1970,10 @@ fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pa
             .collect();
         let minimized =
             audiostrada_plugins::window::own_windows(h.hwnd.get() as u64, &panels, &menus);
+        audiostrada_plugins::window::place_menu_windows(
+            h.hwnd.get() as u64,
+            &menu_windows::places(ctx),
+        );
         return panes_titled(detached, &minimized);
     }
     Vec::new()
@@ -1994,11 +2000,11 @@ pub(crate) fn floating_builder(
     builder: egui::ViewportBuilder,
 ) -> egui::ViewportBuilder {
     let builder = builder.with_window_level(floating_level(ctx, id, kind));
-    if cfg!(all(unix, not(target_os = "macos")))
-        && let Some(title) = &builder.title
-    {
-        TITLES.with(|t| t.borrow_mut().insert(id, title.clone()));
-    }
+    // The panels' own titles find them (see `pane_window_title`): no other window has one.
+    let builder = match builder.title.clone() {
+        Some(title) => builder.with_title(windowing::give_title(ctx, id, &title)),
+        None => builder,
+    };
     // Linux: hidden while the main window is minimized, as Windows and macOS do it
     // themselves (see `keep_windows_above`).
     let builder = if cfg!(all(unix, not(target_os = "macos"))) {
@@ -2059,21 +2065,6 @@ static MAIN_COVERED: AtomicBool = AtomicBool::new(false);
 
 /// Linux: whether AudioStrada or one of its plugin windows is the active window.
 static APP_ACTIVE: AtomicBool = AtomicBool::new(true);
-
-thread_local! {
-    /// Linux: each floating viewport's title, from its builder. winit reports none on X11
-    /// (egui's viewport title stays empty), and the system's windows are found by title.
-    static TITLES: RefCell<std::collections::HashMap<egui::ViewportId, String>> =
-        RefCell::new(std::collections::HashMap::new());
-}
-
-/// Linux: the title of a viewport besides the main one, as given to the system.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn viewport_title(ctx: &egui::Context, id: egui::ViewportId) -> Option<String> {
-    TITLES
-        .with(|t| t.borrow().get(&id).cloned())
-        .or_else(|| ctx.input_for(id, |i| i.viewport().title.clone()))
-}
 
 thread_local! {
     /// Linux: the floating windows stepped aside for a menu, and the window showing it.
@@ -2160,7 +2151,7 @@ fn uncover_main(ctx: &egui::Context) {
     #[cfg(all(unix, not(target_os = "macos")))]
     match owner {
         Some(v) if v != egui::ViewportId::ROOT => {
-            if let Some(title) = viewport_title(ctx, v) {
+            if let Some(title) = windowing::title_of(ctx, v) {
                 audiostrada_plugins::window::raise_titled(&title);
             }
         }
@@ -2197,6 +2188,14 @@ pub(crate) fn floating_level(
 }
 
 impl eframe::App for AudioStradaApp {
+    /// Behind the panels, which cover the main window; the menus' windows need nothing there.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if menu_windows::transparent() {
+            return [0.0; 4];
+        }
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
     /// The keyboard goes to one window only: another one under the pointer gets its wheel
     /// with the modifier keys held there (Ctrl+wheel over the timeline after a move on the
     /// mixer on another screen).
@@ -2813,7 +2812,19 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
         }
         screens::set_x11(display && (app.prefs.x11_windows || !wayland));
     }
-    eframe::run_native("AudioStrada", options, Box::new(|_cc| Ok(Box::new(app))))
+    // Surfaces may be transparent only if the main window asks for it, though it is not.
+    if menu_windows::transparent() {
+        options.viewport.transparent = Some(true);
+        options.window_builder = Some(Box::new(|window| window.with_transparent(false)));
+    }
+    eframe::run_native(
+        "AudioStrada",
+        options,
+        Box::new(|cc| {
+            menu_windows::check_surface(cc);
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// The main window's screen refresh period (µs), for the other windows' pacing.

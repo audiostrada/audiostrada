@@ -199,7 +199,7 @@ impl EditorParams for Params<'_> {
         let (name, extensions) = (slot.name, slot.extensions);
         let id = ("effect-file", self.channel, self.insert, slot.id);
         let chosen = crate::dialogs::ask(ui.ctx(), id, ask && path.is_none(), move || {
-            let dialog = rfd::FileDialog::new()
+            let dialog = crate::dialogs::file_dialog()
                 .set_title(tr(name))
                 .add_filter(tr(name), extensions);
             crate::dialogs::remembered(
@@ -251,7 +251,7 @@ impl EditorParams for Params<'_> {
             format!("{}.wav", tr("Grain memory")),
         );
         let chosen = crate::dialogs::ask(ui.ctx(), id, ask, move || {
-            let dialog = rfd::FileDialog::new()
+            let dialog = crate::dialogs::file_dialog()
                 .set_title(title)
                 .set_file_name(name)
                 .add_filter("WAV", &["wav"]);

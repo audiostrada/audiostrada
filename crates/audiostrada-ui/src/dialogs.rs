@@ -10,6 +10,14 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+#[cfg(windows)]
+use raw_window_handle::Win32WindowHandle;
+#[cfg(all(unix, not(target_os = "macos")))]
+use raw_window_handle::XlibWindowHandle;
+#[cfg(not(target_os = "macos"))]
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, WindowHandle,
+};
 
 use audiostrada_core::ProjectPaths;
 use audiostrada_core::file::EXTENSION;
@@ -29,6 +37,73 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 /// Whether a file dialog is open: floating windows then stay at the normal level, under it.
 pub fn any_open() -> bool {
     OPEN.load(Ordering::Relaxed) > 0
+}
+
+thread_local! {
+    /// The window the dialog of this thread was asked from, 0 for the main one.
+    static OPENER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One of AudioStrada's windows, as the parent of the system's dialogs.
+#[cfg(not(target_os = "macos"))]
+struct Parent(RawWindowHandle);
+
+#[cfg(not(target_os = "macos"))]
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // SAFETY: the system refuses a window closed meanwhile.
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl HasDisplayHandle for Parent {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::NotSupported)
+    }
+}
+
+/// A file dialog that belongs to the window it is asked from: never behind it, and the focus
+/// goes back to it. Not on macOS, whose panels are already above every window and would become sheets.
+pub(crate) fn file_dialog() -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    #[cfg(not(target_os = "macos"))]
+    if let Some(parent) = parent_window() {
+        return dialog.set_parent(&parent);
+    }
+    dialog
+}
+
+#[cfg(not(target_os = "macos"))]
+fn opener() -> u64 {
+    match OPENER.get() {
+        0 => audiostrada_plugins::window::parent(),
+        window => window,
+    }
+}
+
+#[cfg(windows)]
+fn parent_window() -> Option<Parent> {
+    let hwnd = std::num::NonZeroIsize::new(opener() as isize)?;
+    Some(Parent(Win32WindowHandle::new(hwnd).into()))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn parent_window() -> Option<Parent> {
+    let window = opener();
+    (window != 0).then(|| Parent(XlibWindowHandle::new(window as _).into()))
+}
+
+/// The system's window of the viewport running, 0 for the main one.
+fn current_window(ctx: &egui::Context) -> u64 {
+    #[cfg(not(target_os = "macos"))]
+    if ctx.viewport_id() != egui::ViewportId::ROOT && !ctx.embed_viewports() {
+        return crate::windowing::title_of(ctx, ctx.viewport_id())
+            .and_then(|title| audiostrada_plugins::window::window_titled(&title))
+            .unwrap_or(0);
+    }
+    let _ = ctx;
+    0
 }
 
 fn key(id: impl Hash + Debug) -> egui::Id {
@@ -73,11 +148,14 @@ pub fn start<T: Send + 'static>(
     ] {
         ctx.request_repaint_of(id);
     }
+    let window = current_window(ctx);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        OPENER.set(window);
         // The floating windows go down first: GNOME opens a new window under an "always on
-        // top" one of the application.
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // top" one of the application. Plugin hosts look every 200 ms.
+        let wait = if cfg!(windows) { 200 } else { 350 };
+        std::thread::sleep(std::time::Duration::from_millis(wait));
         let chosen = dialog();
         OPEN.fetch_sub(1, Ordering::Relaxed);
         let _ = tx.send(chosen);
@@ -169,7 +247,7 @@ fn store_folder(kind: &str, dir: &Path) {
 }
 
 fn audio_dialog(title: &str) -> rfd::FileDialog {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(title)
         .add_filter(tr("Audio"), &AUDIO_EXTENSIONS);
     in_last_folder(dialog, "audio")
@@ -190,7 +268,7 @@ pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
 }
 
 pub fn pick_project() -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Open project"))
         .add_filter(tr("AudioStrada project"), &[EXTENSION])
         .add_filter(tr("Project of another DAW"), &OTHER_DAWS);
@@ -204,7 +282,7 @@ pub fn pick_project() -> Option<PathBuf> {
 const OTHER_DAWS: [&str; 2] = ["dawproject", "rpp"];
 
 pub fn pick_other_project() -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Open a project of another DAW"))
         .add_filter(tr("DAWproject or Reaper project"), &OTHER_DAWS);
     remembered(
@@ -214,7 +292,7 @@ pub fn pick_other_project() -> Option<PathBuf> {
 }
 
 pub fn save_dawproject(name: &str) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Export as DAWproject"))
         .set_file_name(format!("{name}.dawproject"))
         .add_filter("DAWproject", &["dawproject"]);
@@ -225,7 +303,7 @@ pub fn save_dawproject(name: &str) -> Option<PathBuf> {
 }
 
 pub fn save_project(name: &str) -> Option<ProjectPaths> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Save project"))
         .add_filter(tr("AudioStrada project"), &[EXTENSION])
         .set_file_name(format!("{name}.{EXTENSION}"))
@@ -253,14 +331,14 @@ pub fn project_location(chosen: &Path) -> ProjectPaths {
 }
 
 pub fn pick_midi_file() -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Import MIDI file"))
         .add_filter(tr("MIDI file"), &["mid", "midi"]);
     remembered("midi", in_last_folder(dialog, "midi").pick_file())
 }
 
 pub fn save_midi_file(name: &str) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Export MIDI file"))
         .set_file_name(format!("{name}.mid"))
         .add_filter(tr("MIDI file"), &["mid"]);
@@ -268,7 +346,7 @@ pub fn save_midi_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn save_archive(name: &str) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Archive project"))
         .set_file_name(format!("{name}.tar.gz"))
         .add_filter(tr("Project archive"), &["gz"]);
@@ -276,7 +354,7 @@ pub fn save_archive(name: &str) -> Option<PathBuf> {
 }
 
 pub fn save_audio_file(name: &str, extension: &str) -> Option<PathBuf> {
-    let dialog = rfd::FileDialog::new()
+    let dialog = file_dialog()
         .set_title(tr("Export track"))
         .set_file_name(format!("{name}.{extension}"))
         .add_filter(tr("Audio file"), &[extension]);
