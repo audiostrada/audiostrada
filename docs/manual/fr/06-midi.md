@@ -120,6 +120,36 @@ canal.
 | [[Up]] / [[Down]] | transposer ([[Shift]] : une octave) |
 | [[Q]] | quantifier |
 
+## Calé avec d'autres appareils
+
+*Préférences › MIDI* garde boîtes à rythmes, synthétiseurs, séquenceurs, enregistreurs et autres
+logiciels calés sur AudioStrada, ou AudioStrada calé sur eux.
+
+**AudioStrada mène.** Sous *Synchroniser d'autres appareils*, cochez ce que reçoit chaque sortie
+MIDI :
+
+- **Horloge** : le tempo, les départs, les arrêts et la position. Elle suit les changements de
+  tempo, les boucles et les déplacements, et continue à l'arrêt pour que les appareils
+  connaissent le tempo. Une lecture lancée entre deux doubles croches démarre les appareils à la
+  suivante.
+- **Timecode** (MTC) : le temps depuis le début du morceau, à 24, 25, 29,97 drop ou 30 images par
+  seconde.
+
+Le nombre de millisecondes décale ce que reçoit une sortie : négatif si l'appareil est en retard,
+positif s'il est en avance. Réglez-le à l'oreille, un clic de chaque côté.
+
+**AudioStrada suit.** Sous *Suivre un appareil externe*, choisissez l'entrée et ce qu'elle
+envoie, horloge ou timecode. AudioStrada démarre, s'arrête et se déplace alors avec l'appareil, et
+revient à sa place quand il s'en écarte de plus de 20 ms, jamais au milieu d'une prise. Le bouton
+**SYNC** du transport, ou *Transport › Suivre l'appareil externe*, arrête et reprend le suivi ;
+son survol dit ce que fait l'appareil.
+
+- Un projet à tempo unique prend celui de l'horloge quand l'appareil démarre ; annuler rend
+  l'ancien. Un projet avec des changements de tempo les
+  garde : donnez les mêmes à l'appareil.
+- La boucle de la timeline est laissée de côté pendant le suivi : l'appareil a la sienne.
+- Un arrêt à la main tient jusqu'au prochain départ de l'appareil.
+
 ## Contrôleurs et apprentissage MIDI
 
 Les boutons d'un clavier tournent ceux du synthé intégré des pistes armées, par les contrôleurs

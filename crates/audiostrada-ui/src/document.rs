@@ -34,6 +34,7 @@ mod matching;
 mod processing;
 mod recording;
 mod reference;
+mod sync;
 
 use automation::*;
 pub use controllers::PresetStep;
@@ -122,6 +123,7 @@ pub struct Document {
     exporting: Option<export::Exporting>,
     /// Inputs of the running audio stream, offered to tracks.
     stream_inputs: usize,
+    following: sync::Following,
     /// Selected tracks, shared by the views; the last one has the focus.
     track_selection: Vec<TrackId>,
     /// The master is selected, in place of any track.
@@ -208,6 +210,7 @@ impl Document {
             was_playing: false,
             exporting: None,
             stream_inputs: 0,
+            following: sync::Following::default(),
             track_selection: Vec::new(),
             master_selected: false,
             focused_clip: None,

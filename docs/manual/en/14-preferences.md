@@ -48,7 +48,8 @@ AudioStrada starts it, without QjackCtl, and stops it when it quits.
 ## MIDI
 
 The MIDI inputs: tick the keyboards and controllers to use. *Refresh* finds a device plugged in
-after the start.
+after the start. *Synchronize other devices* and *Follow an external device* set the MIDI clock
+and timecode: see *In time with other devices* in the MIDI chapter.
 
 ## Recording
 

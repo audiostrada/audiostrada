@@ -230,3 +230,60 @@ Les versions sorties après le {date} tourneront en mode évaluation. Renouvelez
 
 The manual tells how to let the updates in again after renewing.
 Le manuel explique comment réautoriser les mises à jour après un renouvellement.
+
+Follow the external device
+Suivre l'appareil externe
+
+Choose the device to follow in Preferences › MIDI.
+Choisissez l'appareil à suivre dans Préférences › MIDI.
+
+Click to follow {name}
+Cliquez pour suivre {name}
+
+Waiting for {name}
+En attente de {name}
+
+Playing with {name}, {bpm} BPM
+Lecture avec {name}, {bpm} BPM
+
+Playing with {name}
+Lecture avec {name}
+
+{name} is stopped, {bpm} BPM
+{name} est arrêté, {bpm} BPM
+
+{name} is stopped
+{name} est arrêté
+
+SYNC
+SYNC
+
+Synchronize other devices
+Synchroniser d'autres appareils
+
+No MIDI output found.
+Aucune sortie MIDI trouvée.
+
+Clock
+Horloge
+
+Timecode
+Timecode
+
+Negative when the device is late, positive when it is early
+Négatif si l'appareil est en retard, positif s'il est en avance
+
+Timecode, frames per second
+Timecode, images par seconde
+
+The clock gives the tempo, starts, stops and the position to drum machines, synthesizers and sequencers; the timecode gives the time to recorders and video.
+L'horloge donne le tempo, les départs, les arrêts et la position aux boîtes à rythmes, synthétiseurs et séquenceurs ; le timecode donne le temps aux enregistreurs et à la vidéo.
+
+Follow an external device
+Suivre un appareil externe
+
+The device starts, stops and places the song. A project of a single tempo takes the one of its clock; a project with tempo changes keeps them.
+L'appareil démarre, arrête et place le morceau. Un projet à tempo unique prend celui de son horloge ; un projet avec des changements de tempo les garde.
+
+Tempo of the external device
+Tempo de l'appareil externe

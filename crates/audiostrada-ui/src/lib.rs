@@ -64,6 +64,7 @@ mod settings;
 mod setup_window;
 mod song_bar;
 mod song_tools;
+mod sync;
 mod synth_editor;
 mod synth_presets;
 mod tabs;
@@ -452,6 +453,9 @@ pub struct AudioStradaApp {
     toasts: Vec<(String, Instant)>,
     midi_outputs: Option<audiostrada_midi::devices::MidiOutputs>,
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
+    sync: sync::Sync,
+    /// The engine the MIDI inputs feed.
+    midi_engine: usize,
     /// MIDI ports present at the last check, to notice devices plugged in or out.
     midi_ports: (Instant, Vec<String>, Vec<String>),
     /// Last logged state of the sound cards and of the stream (rate, frames, dropouts).
@@ -610,6 +614,8 @@ impl AudioStradaApp {
             toasts: Vec::new(),
             midi_outputs: None,
             midi_routes: Vec::new(),
+            sync: sync::Sync::default(),
+            midi_engine: 0,
             midi_ports: (
                 Instant::now(),
                 audiostrada_midi::devices::input_names(),
@@ -663,14 +669,26 @@ impl AudioStradaApp {
     /// Swaps in another document and restarts the stream on it.
     /// (Re)opens the enabled MIDI inputs, feeding the current document's engine.
     fn open_midi_inputs(&mut self) {
-        self.midi_inputs = None;
         let doc = self.doc.borrow();
         let shared = std::sync::Arc::clone(doc.player().engine().shared());
+        // Those feeding another document close first.
+        let engine = std::sync::Arc::as_ptr(&shared) as usize;
+        let kept = self
+            .midi_inputs
+            .take()
+            .filter(|_| self.midi_engine == engine);
+        self.midi_engine = engine;
         let disabled = self.prefs.midi_disabled.clone();
         let (inputs, errors) = audiostrada_midi::devices::MidiInputs::open(
+            kept,
             move |name| !disabled.iter().any(|d| d == name),
             &doc.player().live_midi(),
             move || shared.position(),
+            self.prefs
+                .sync
+                .leader
+                .as_deref()
+                .zip(self.sync.follower.as_ref()),
         );
         drop(doc);
         for e in errors {
@@ -758,6 +776,9 @@ impl AudioStradaApp {
             self.open_midi_inputs();
         }
         if outputs_changed {
+            if let Some(outputs) = &self.midi_outputs {
+                outputs.devices_changed(self.midi_ports.2.clone());
+            }
             self.midi_routes.clear();
         }
     }
@@ -1343,7 +1364,14 @@ impl AudioStradaApp {
                 .tracks
                 .iter()
                 .any(|t| t.armed && !doc.is_instrument_track(t.id));
-            if player.engine().playing() || doc.recording().is_some() || sounding || listening {
+            // A leader heard is about to start.
+            let led = self.sync.status.alive && self.prefs.sync.following;
+            if player.engine().playing()
+                || doc.recording().is_some()
+                || sounding
+                || listening
+                || led
+            {
                 self.lively_until = now + Duration::from_millis(1500);
             }
         }
@@ -2302,6 +2330,7 @@ impl eframe::App for AudioStradaApp {
         }
         self.stop_at_song_end();
         self.route_midi_outputs();
+        self.synchronize(ctx);
         ctx.request_repaint_after(self.refresh());
     }
 
@@ -2393,6 +2422,7 @@ impl eframe::App for AudioStradaApp {
             open_settings: false,
             health,
             buffer: self.host.config().buffer_size,
+            sync: self.sync_light(),
         };
         let transport_panel = if self.prefs.transport_bottom {
             egui::Panel::bottom("transport")
@@ -2498,6 +2528,8 @@ impl eframe::App for AudioStradaApp {
             self.ui_changed();
         }
         self.apply_audio_change(setup.audio);
+        self.preferences
+            .set_sync_text(sync::describe(&self.prefs.sync, &self.sync.status));
         let doc = self.doc.borrow();
         let outcome = self.preferences.show(
             &ctx,

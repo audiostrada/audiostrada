@@ -8,8 +8,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use audiostrada_io::{AudioBuffers, AudioCallback, CallbackTime};
+use audiostrada_midi::sync::{SyncFeed, SyncTap};
 use audiostrada_rt::{Receiver, Sender, channel, permit_alloc};
 
 use crate::automation::AutomationSet;
@@ -38,7 +40,24 @@ enum Command {
     Capture(Option<Box<Capture>>),
     Tap(Option<Box<TapWriter>>),
     Automation(Box<AutomationSet>),
+    Chase(Option<Chase>),
 }
+
+/// Where another device leading the transport is, in engine samples, at an instant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chase {
+    pub position: f64,
+    pub at: Instant,
+    /// Changes when the leader starts or jumps.
+    pub start: u64,
+    /// Changes when its place moved in the song without a start: gone to at once.
+    pub moved: u64,
+}
+
+/// Off the leader's place by less, in seconds, playback goes on as it is.
+const CLOSE: f64 = 0.02;
+/// Off by more for so long, it jumps: once late is a late message.
+const PATIENCE: f64 = 0.15;
 
 enum Garbage {
     Schedule(Box<Schedule>),
@@ -72,6 +91,8 @@ pub struct Engine {
     /// Index in the audio thread's schedule of every node whose processor lives there.
     running: HashMap<NodeId, usize>,
     commands: Option<Sender<Command>>,
+    /// Where the song is, for the MIDI thread, until it is taken.
+    sync: Option<SyncFeed>,
     garbage: Option<Receiver<Garbage>>,
     shared: Arc<EngineShared>,
     tempo: Arc<TempoMap>,
@@ -96,6 +117,7 @@ impl Engine {
             graph: Graph::new(),
             running: HashMap::new(),
             commands: None,
+            sync: None,
             garbage: None,
             shared: Arc::new(EngineShared::default()),
             tempo: Arc::new(TempoMap::default()),
@@ -251,6 +273,20 @@ impl Engine {
         self.send(Command::Tempo(tempo));
     }
 
+    pub fn tempo_map(&self) -> &Arc<TempoMap> {
+        &self.tempo
+    }
+
+    /// The feed of a stream just started, once.
+    pub fn take_sync(&mut self) -> Option<SyncFeed> {
+        self.sync.take()
+    }
+
+    /// Keeps the transport at the place of another device; `None` lets it go on alone.
+    pub fn chase(&mut self, chase: Option<Chase>) {
+        self.send(Command::Chase(chase));
+    }
+
     /// Starts recording `targets` into WAV files in `dir`, only inside `punch` if given.
     pub fn start_recording(
         &mut self,
@@ -377,6 +413,8 @@ impl Engine {
         let (commands, commands_rx) = channel(QUEUE_CAPACITY);
         let (garbage_tx, garbage) = channel(QUEUE_CAPACITY);
         self.commands = Some(commands);
+        let (sync, feed) = audiostrada_midi::sync::feed(sample_rate);
+        self.sync = Some(feed);
         self.garbage = Some(garbage);
         EngineProcessor {
             pool: WorkerPool::new(
@@ -396,6 +434,12 @@ impl Engine {
             capture: None,
             tap: None,
             automation: None,
+            sync: Some(sync),
+            now: None,
+            chase: None,
+            chased: None,
+            joining: false,
+            astray: 0,
             declick: Declick::new(sample_rate),
         }
     }
@@ -469,6 +513,18 @@ pub struct EngineProcessor {
     capture: Option<Box<Capture>>,
     tap: Option<Box<TapWriter>>,
     automation: Option<Box<AutomationSet>>,
+    /// Tells the MIDI thread where the song is.
+    sync: Option<SyncTap>,
+    /// When the device asked for the block being played.
+    now: Option<Instant>,
+    chase: Option<Chase>,
+    /// The start already obeyed.
+    /// The start and the move obeyed.
+    chased: Option<(u64, u64)>,
+    /// Played by hand while led: the leader's place is gone to first.
+    joining: bool,
+    /// Frames spent away from the leader's place.
+    astray: u64,
     declick: Declick,
 }
 
@@ -533,8 +589,12 @@ impl EngineProcessor {
                     }
                     self.take_schedule(schedule);
                 }
-                Command::Play => self.transport.playing = true,
+                Command::Play => {
+                    self.joining = self.chase.is_some() && !self.transport.playing;
+                    self.transport.playing = true;
+                }
                 Command::CountIn(frames) => {
+                    self.joining = self.chase.is_some() && !self.transport.playing;
                     self.transport.playing = true;
                     self.transport.count = (frames > 0).then_some((frames, frames));
                 }
@@ -563,6 +623,13 @@ impl EngineProcessor {
                         self.discard(Garbage::Capture(old));
                     }
                 }
+                Command::Chase(chase) => {
+                    if chase.is_none() {
+                        self.chased = None;
+                        self.joining = false;
+                    }
+                    self.chase = chase;
+                }
                 Command::Tap(tap) => {
                     if let Some(old) = std::mem::replace(&mut self.tap, tap) {
                         self.discard(Garbage::Tap(old));
@@ -572,14 +639,68 @@ impl EngineProcessor {
         }
     }
 
+    /// Starts with the leader and stays at its place, what is heard and not what is computed.
+    fn keep_up(&mut self, now: Instant, frames: usize, latency: u32) {
+        let Some(chase) = self.chase else {
+            return;
+        };
+        let rate = f64::from(self.sample_rate);
+        let since = if now >= chase.at {
+            (now - chase.at).as_secs_f64()
+        } else {
+            -(chase.at - now).as_secs_f64()
+        };
+        let place = (chase.position + since * rate + f64::from(latency)).max(0.0);
+        let joining = std::mem::take(&mut self.joining);
+        let started = self.chased.is_none_or(|c| c.0 != chase.start);
+        let moved = self.chased.is_some_and(|c| c.1 != chase.moved);
+        // A take under way is never cut: only one just starting goes to the leader's place.
+        let taking = self.capture.is_some() && self.transport.playing && !joining;
+        self.chased = Some((chase.start, chase.moved));
+        if !taking && (joining || started || moved && self.transport.playing) {
+            self.transport.playing = true;
+            self.transport.count = None;
+        } else if !self.transport.playing
+            || (place - self.transport.position as f64).abs() < CLOSE * rate
+        {
+            self.astray = 0;
+            return;
+        } else if taking {
+            return;
+        } else {
+            self.astray += frames as u64;
+            if (self.astray as f64) < PATIENCE * rate {
+                return;
+            }
+        }
+        self.astray = 0;
+        self.transport.position = place as u64;
+    }
+
     /// Processes one block; usable directly for offline rendering.
     pub fn render(&mut self, buffers: &mut AudioBuffers<'_>) {
         let _flush = audiostrada_rt::NoDenormals::new();
         self.handle_commands();
         buffers.clear_outputs();
+        let now = self.now.take();
+        if let Some(now) = now {
+            // Heard once the graph and the device's own block went through.
+            let latency = self.shared.latency() + buffers.frames() as u32;
+            self.keep_up(now, buffers.frames(), latency);
+            if let Some(sync) = &mut self.sync {
+                sync.block(now, buffers.frames(), latency);
+            }
+        }
         let Some(schedule) = self.schedule.as_deref_mut() else {
             return;
         };
+        // The leader has the loops, if any.
+        let looping = self.transport.looping;
+        if self.chase.is_some() {
+            self.transport.looping = None;
+        }
+        let heard_loop = self.transport.looping;
+        let mut sync = self.sync.as_mut().filter(|_| now.is_some());
         let (pool, tempo, sample_rate, playing, capture, tap, automation) = (
             &mut self.pool,
             &self.tempo,
@@ -593,6 +714,9 @@ impl EngineProcessor {
             .advance(buffers.frames(), schedule.max_frames, |segment| {
                 // Counting in, nothing moves but the clicks.
                 let playing = playing && segment.counted.is_none();
+                if let Some(sync) = &mut sync {
+                    sync.stretch(segment.offset, segment.position, playing, heard_loop);
+                }
                 if let Some(automation) = automation {
                     automation.apply(segment.position);
                 }
@@ -645,6 +769,7 @@ impl EngineProcessor {
                     &transport,
                 );
             });
+        self.transport.looping = looping;
         self.shared
             .publish(self.transport.playing, self.transport.position);
     }
@@ -653,6 +778,7 @@ impl EngineProcessor {
 impl AudioCallback for EngineProcessor {
     fn process(&mut self, buffers: &mut AudioBuffers<'_>, _time: &CallbackTime) {
         self.declick.live = true;
+        self.now = Some(Instant::now());
         self.render(buffers);
         self.declick.apply(buffers);
         if crate::evaluation::active() {
@@ -674,5 +800,204 @@ impl Drop for EngineProcessor {
         if let Some(schedule) = self.schedule.take() {
             let _ = self.garbage.try_send(Garbage::Returned(schedule));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use audiostrada_io::ChannelBuffers;
+    use audiostrada_midi::follow::{Follower, Place, Source};
+    use audiostrada_midi::sync::{FrameRate, Leader, Port as SyncPort};
+
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const BLOCK: usize = 128;
+
+    type Script<'a> = &'a [(f64, fn(&mut Engine))];
+
+    /// An engine led by another through MIDI, both stepped on the same made-up clock; how far
+    /// apart they are, in milliseconds, checked every 100 ms from `after` seconds.
+    fn led(source: Source, after: f64, script: Script<'_>) -> Vec<f64> {
+        let new = || {
+            let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+            let mut processor = engine.processor(RATE, BLOCK);
+            processor.render(&mut ChannelBuffers::new(0, 2, BLOCK).buffers(BLOCK));
+            (engine, processor)
+        };
+        let ((mut first, mut one), (mut second, mut two)) = (new(), new());
+        let mut leader = Leader::default();
+        leader.set_feed(first.take_sync().unwrap());
+        leader.set_tempo(Arc::clone(first.tempo_map()));
+        let port = SyncPort {
+            name: "out".into(),
+            clock: source == Source::Clock,
+            timecode: source == Source::Timecode,
+            offset_ms: 0.0,
+        };
+        leader.set_ports(&[port], FrameRate::Drop, &mut |_, _| {});
+        let follower = Follower::new(source);
+        let mut storage = ChannelBuffers::new(0, 2, BLOCK);
+        let mut script = script.iter().peekable();
+        let begun = Instant::now();
+        let mut apart = Vec::new();
+        let mut following = false;
+        for block in 0..(6.0 * f64::from(RATE)) as u64 / BLOCK as u64 {
+            let t = (block * BLOCK as u64) as f64 / f64::from(RATE);
+            let now = begun + Duration::from_secs_f64(t);
+            if let Some((_, change)) = script.next_if(|s| s.0 <= t) {
+                change(&mut first);
+            }
+            for (processor, late) in [(&mut one, 0), (&mut two, 700)] {
+                processor.now = Some(now + Duration::from_micros(late));
+                processor.render(&mut storage.buffers(BLOCK));
+            }
+            leader.step(now, &mut |_, m| follower.message(m, now));
+            // The interface looks sixty times a second.
+            if block % 6 == 0 {
+                let status = follower.status(now);
+                if let Some(line) = status.line {
+                    let seconds = match line.place {
+                        Place::Beat(beat) => second.tempo_map().beat_to_seconds(beat),
+                        Place::Seconds(s) => s,
+                    };
+                    second.chase(Some(Chase {
+                        position: seconds * f64::from(RATE),
+                        at: line.at,
+                        start: line.start,
+                        moved: 0,
+                    }));
+                } else if following {
+                    second.chase(None);
+                    second.stop();
+                }
+                following = status.line.is_some();
+            }
+            if t >= after && block % 38 == 0 {
+                assert_eq!(one.transport.playing, two.transport.playing, "at {t}");
+                if one.transport.playing {
+                    let samples = two.transport.position as f64 - one.transport.position as f64;
+                    apart.push(samples / f64::from(RATE) * 1000.0);
+                }
+            }
+        }
+        apart
+    }
+
+    #[test]
+    fn an_engine_follows_the_clock_of_another() {
+        let apart = led(
+            Source::Clock,
+            1.3,
+            &[(1.0, |e| {
+                e.locate(48_000);
+                e.play();
+            })],
+        );
+        assert!(apart.len() > 40);
+        assert!(apart.iter().all(|ms| ms.abs() < 8.0), "{apart:?}");
+    }
+
+    #[test]
+    fn an_engine_follows_the_timecode_of_another_through_a_jump() {
+        let apart = led(Source::Timecode, 1.4, &[(1.0, |e| e.play())]);
+        assert!(apart.len() > 40);
+        assert!(apart.iter().all(|ms| ms.abs() < 8.0), "{apart:?}");
+        // A jump ahead at 3 s: together again soon after.
+        let apart = led(
+            Source::Timecode,
+            3.5,
+            &[(1.0, |e| e.play()), (3.0, |e| e.locate(48_000 * 100))],
+        );
+        assert!(apart.iter().all(|ms| ms.abs() < 8.0), "{apart:?}");
+    }
+
+    #[test]
+    fn a_stop_by_hand_is_not_undone_by_the_leader() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let mut processor = engine.processor(RATE, BLOCK);
+        let mut storage = ChannelBuffers::new(0, 2, BLOCK);
+        let at = Instant::now();
+        let mut block = |engine: &mut Engine, start: u64| {
+            engine.chase(Some(Chase {
+                position: 0.0,
+                at,
+                start,
+                moved: 0,
+            }));
+            processor.now = Some(at);
+            processor.render(&mut storage.buffers(BLOCK));
+            processor.transport.playing
+        };
+        assert!(block(&mut engine, 1));
+        engine.stop();
+        assert!(!block(&mut engine, 1));
+        assert!(!block(&mut engine, 1));
+        assert!(block(&mut engine, 2), "its next start is obeyed");
+    }
+
+    /// Position, start and move of a chase.
+    type Led = Option<(f64, u64, u64)>;
+
+    /// A processor led by hand: each call renders a block and gives the position after it.
+    fn chased(engine: &mut Engine) -> impl FnMut(&mut Engine, Led) -> (bool, u64) + use<> {
+        let mut processor = engine.processor(RATE, BLOCK);
+        let mut storage = ChannelBuffers::new(0, 2, BLOCK);
+        let at = Instant::now();
+        move |engine, chase| {
+            engine.chase(chase.map(|(position, start, moved)| Chase {
+                position,
+                at,
+                start,
+                moved,
+            }));
+            processor.now = Some(at);
+            processor.render(&mut storage.buffers(BLOCK));
+            (processor.transport.playing, processor.transport.position)
+        }
+    }
+
+    #[test]
+    fn a_signal_back_after_a_gap_is_followed_again() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let mut block = chased(&mut engine);
+        assert!(block(&mut engine, Some((0.0, 7, 0))).0);
+        engine.stop();
+        assert!(!block(&mut engine, None).0);
+        assert!(block(&mut engine, Some((9_000.0, 7, 0))).0);
+    }
+
+    #[test]
+    fn played_again_by_hand_the_song_joins_its_leader_at_once() {
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let mut block = chased(&mut engine);
+        block(&mut engine, Some((0.0, 1, 0)));
+        engine.stop();
+        block(&mut engine, Some((0.0, 1, 0)));
+        engine.play();
+        let (_, position) = block(&mut engine, Some((90_000.0, 1, 0)));
+        assert!(position.abs_diff(90_000) < 1_000, "{position}");
+        // A new tempo moved the song: gone to at once too.
+        let (_, position) = block(&mut engine, Some((70_000.0, 1, 1)));
+        assert!(position.abs_diff(70_000) < 1_000, "{position}");
+    }
+
+    #[test]
+    fn a_take_is_not_moved_once_it_records_but_starts_with_the_leader() {
+        let dir = audiostrada_core::scratch::dir("led-take");
+        let mut engine = Engine::new(EngineConfig { workers: Some(0) });
+        let mut block = chased(&mut engine);
+        block(&mut engine, Some((0.0, 1, 0)));
+        engine.stop();
+        block(&mut engine, Some((0.0, 1, 0)));
+        let _recorder = engine.start_recording(Vec::new(), dir, None).unwrap();
+        engine.play();
+        let (_, position) = block(&mut engine, Some((90_000.0, 1, 0)));
+        assert!(position.abs_diff(90_000) < 1_000, "{position}");
+        // The leader goes round its loop.
+        let (_, position) = block(&mut engine, Some((0.0, 2, 0)));
+        assert!(position > 90_000, "{position}");
     }
 }

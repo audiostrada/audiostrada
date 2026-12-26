@@ -21,7 +21,7 @@ mod transport;
 
 pub use audiostrada_core::tempo;
 
-pub use engine::{Engine, EngineConfig, EngineProcessor};
+pub use engine::{Chase, Engine, EngineConfig, EngineProcessor};
 pub use graph::{Edge, Graph, GraphError, HARDWARE_CHANNELS, NodeId, NodeKind, Port};
 pub use param::{SharedParam, Smoothed};
 pub use processor::{BarPosition, ProcessContext, Processor, TransportInfo};

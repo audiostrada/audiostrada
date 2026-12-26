@@ -212,6 +212,8 @@ pub struct UiPrefs {
     pub export: crate::document::ExportSettings,
     /// MIDI inputs left closed.
     pub midi_disabled: Vec<String>,
+    /// Clock and timecode sent, and the device followed.
+    pub sync: crate::sync::SyncPrefs,
     /// Each plugin runs in its own process, so a crash cannot take AudioStrada down.
     pub plugin_sandbox: bool,
     /// Third-party plugins are neither scanned nor loaded, from the next start.
@@ -286,6 +288,7 @@ impl Default for UiPrefs {
             plugin_dirs: Vec::new(),
             export: crate::document::ExportSettings::default(),
             midi_disabled: Vec::new(),
+            sync: crate::sync::SyncPrefs::default(),
             plugin_sandbox: true,
             disable_plugins: false,
             auto_monitoring: false,

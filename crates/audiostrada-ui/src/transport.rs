@@ -246,6 +246,8 @@ pub struct Audio<'a> {
     pub health: Option<crate::recording::Health>,
     /// The audio buffer, in samples.
     pub buffer: u32,
+    /// Following another device, once one is chosen.
+    pub sync: Option<crate::sync::Light>,
 }
 
 pub fn show(
@@ -360,6 +362,22 @@ pub fn show(
                         }
                         if response.secondary_clicked() {
                             crate::reference_window::open(ui.ctx());
+                        }
+                        // Led by another device: lit, and in full once it is heard.
+                        if let Some(light) = &audio.sync {
+                            let text = RichText::new(tr("SYNC")).size(11.0 * k).strong();
+                            let button = match (light.on, light.alive) {
+                                (true, alive) => egui::Button::new(text.color(Color32::WHITE))
+                                    .fill(p.accent.gamma_multiply(if alive { 0.85 } else { 0.4 })),
+                                (false, _) => egui::Button::new(text),
+                            };
+                            let clicked = ui
+                                .add_sized([44.0 * k, 26.0 * k], button)
+                                .on_hover_text(&light.text)
+                                .clicked();
+                            if clicked {
+                                actions.push(Action::FollowSync);
+                            }
                         }
                         let low = doc.player().low_latency();
                         let bypassed = doc.player().low_latency_bypassed().len();
