@@ -72,6 +72,12 @@ impl AudioStradaApp {
             doc.notify(tr("Stop recording before changing tabs").to_owned());
             return false;
         }
+        if doc.hardware_busy() {
+            doc.notify(
+                tr("Wait until the hardware inserts are done with the audio device").to_owned(),
+            );
+            return false;
+        }
         true
     }
 

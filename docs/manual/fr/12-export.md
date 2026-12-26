@@ -24,6 +24,12 @@ La barre du bas résume ce qui sera écrit (format, fréquence, durée, nombre d
 *Exporter…*. Les exports vont plus vite que le temps réel, en arrière-plan. Le métronome et les effets d'écoute
 ne sont jamais exportés.
 
+Un projet avec un *Insert matériel* est rendu en temps réel, le son traversant l'appareil : le
+périphérique audio doit tourner, et rien d'autre ne joue pendant ce temps. S'il s'arrête ou si
+l'ordinateur ne suit pas, l'export échoue plutôt que de laisser un trou. Gelez les pistes qui
+utilisent un appareil pour retrouver des exports rapides. Les mesures et l'Express Mix entendent
+la piste sans son appareil.
+
 Quand des effets sont actifs sur le master, la fenêtre les nomme : les fichiers passent par eux.
 *Exporter sans eux* les laisse de côté pour cet export seulement ; *Mastering* le coche, car un
 ingénieur de mastering attend un mix sans limiteur. Un effet pour l'écoute seulement (correction
@@ -42,7 +48,7 @@ Le menu de l'en-tête de piste exporte une piste seule, après ses effets.
 ## Geler et bounce
 
 - **Geler** rend une piste avec ses effets et joue le résultat à la place, pour économiser du
-  calcul. Dégelez-la pour changer ses effets.
+  calcul, ou pour fixer le son d'un appareil externe. Dégelez-la pour changer ses effets.
 - **Bounce** rend une piste sur une nouvelle piste.
 
 ## Depuis un terminal

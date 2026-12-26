@@ -18093,5 +18093,78 @@
     "unit": ""
    }
   ]
+ },
+ {
+  "category": "Utility",
+  "description": "External gear on a track: sent to the interface's outputs, back through its inputs, in time with the other tracks.",
+  "id": "hardware",
+  "instrument": false,
+  "name": "Hardware insert",
+  "params": [
+   {
+    "default": 0,
+    "id": "output",
+    "max": 63,
+    "min": 0,
+    "name": "Output",
+    "unit": ""
+   },
+   {
+    "default": 0,
+    "id": "input",
+    "max": 63,
+    "min": 0,
+    "name": "Input",
+    "unit": ""
+   },
+   {
+    "default": 0,
+    "id": "mono",
+    "max": 1,
+    "min": 0,
+    "name": "Mono",
+    "unit": ""
+   },
+   {
+    "default": 0,
+    "id": "send",
+    "max": 24,
+    "min": -60,
+    "name": "Send",
+    "unit": "dB"
+   },
+   {
+    "default": 0,
+    "id": "return",
+    "max": 24,
+    "min": -60,
+    "name": "Return",
+    "unit": "dB"
+   },
+   {
+    "default": 100,
+    "id": "mix",
+    "max": 100,
+    "min": 0,
+    "name": "Mix",
+    "unit": "%"
+   },
+   {
+    "default": 0,
+    "id": "delay",
+    "max": 500,
+    "min": 0,
+    "name": "Round trip",
+    "unit": "ms"
+   },
+   {
+    "default": 0,
+    "id": "buffer",
+    "max": 1000,
+    "min": 0,
+    "name": "Measured with",
+    "unit": "ms"
+   }
+  ]
  }
 ]

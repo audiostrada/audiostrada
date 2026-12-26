@@ -114,6 +114,9 @@ impl Document {
         if self.recording.is_some() {
             return Ok(());
         }
+        if self.hardware_busy() {
+            return Err(tr("wait for the current export to finish").into());
+        }
         let project = self.history.project().clone();
         let armed_all: Vec<_> = project.tracks.iter().filter(|t| t.armed).collect();
         if armed_all.is_empty() {

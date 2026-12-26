@@ -29,6 +29,7 @@ mod archive;
 mod automation;
 mod controllers;
 mod export;
+mod hardware;
 mod import;
 mod matching;
 mod processing;
@@ -43,6 +44,7 @@ pub use processing::{Found, StripSettings};
 use recording::*;
 
 pub use export::{ExportRange, ExportSettings, Measuring, Normalize, Process};
+pub use hardware::StreamShape;
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -122,8 +124,8 @@ pub struct Document {
     was_playing: bool,
     exporting: Option<export::Exporting>,
     /// Inputs of the running audio stream, offered to tracks.
-    stream_inputs: usize,
     following: sync::Following,
+    hardware: hardware::Hardware,
     /// Selected tracks, shared by the views; the last one has the focus.
     track_selection: Vec<TrackId>,
     /// The master is selected, in place of any track.
@@ -209,8 +211,8 @@ impl Document {
             held: HashMap::new(),
             was_playing: false,
             exporting: None,
-            stream_inputs: 0,
             following: sync::Following::default(),
+            hardware: hardware::Hardware::default(),
             track_selection: Vec::new(),
             master_selected: false,
             focused_clip: None,
@@ -477,12 +479,8 @@ impl Document {
         }
     }
 
-    pub fn set_stream_inputs(&mut self, inputs: usize) {
-        self.stream_inputs = inputs;
-    }
-
     pub fn stream_inputs(&self) -> usize {
-        self.stream_inputs
+        self.stream().inputs
     }
 
     /// Shows a short message to the user.
@@ -706,6 +704,7 @@ impl Document {
         self.poll_preview();
         self.poll_automation();
         self.poll_export();
+        self.poll_hardware();
         self.poll_archive();
         self.update_reference();
         self.poll_recording();

@@ -7,6 +7,7 @@ use audiostrada_media::AudioData;
 use audiostrada_plugins::scan::Database;
 
 use crate::evaluation;
+use crate::hardware::{self, Bridge};
 use crate::loudness::LoudnessAnalyzer;
 use crate::media::MediaPool;
 use crate::project::ProjectPlayer;
@@ -14,6 +15,8 @@ use crate::{EngineConfig, EngineProcessor};
 
 /// Offline blocks are long: the workers then have enough to do to be worth waking.
 const BLOCK: usize = 4096;
+/// Shorter through the interface, which waits for them.
+const BRIDGED_BLOCK: usize = 1024;
 
 /// A render in progress.
 #[derive(Debug)]
@@ -47,6 +50,9 @@ pub struct RenderWorker {
     evaluated: bool,
     /// The transport's position at the start, engine samples.
     origin: u64,
+    /// The interface, lent for the hardware inserts.
+    bridge: Option<Bridge>,
+    broken: bool,
 }
 
 /// The rendered audio and its measurements.
@@ -79,7 +85,25 @@ impl OfflineRender {
             (paths, media, plugins),
             (start, end, tail),
             workers,
+            None,
         )
+    }
+
+    /// As [`OfflineRender::new`] over (start, end, tail), the hardware inserts of the project
+    /// played through the interface `bridge` is lent from, at the device's pace.
+    pub fn with_bridge(
+        project: &Project,
+        paths: Option<&ProjectPaths>,
+        media: &MediaPool,
+        plugins: Database,
+        range: (u64, u64, f64),
+        bridge: Option<Bridge>,
+    ) -> Self {
+        let workers = std::thread::available_parallelism()
+            .map_or(0, |n| n.get().saturating_sub(1))
+            .min(7);
+        let sources = (paths, media, plugins);
+        Self::with_workers(project, sources, range, workers, bridge)
     }
 
     /// A render measured while the music plays: one worker thread, behind the audio (the
@@ -92,7 +116,8 @@ impl OfflineRender {
         start: u64,
         end: u64,
     ) -> Self {
-        let render = Self::with_workers(project, (paths, media, plugins), (start, end, 0.0), 1);
+        let sources = (paths, media, plugins);
+        let render = Self::with_workers(project, sources, (start, end, 0.0), 1, None);
         render.worker.processor.lower_workers();
         render.measured_only()
     }
@@ -102,12 +127,16 @@ impl OfflineRender {
         (paths, media, plugins): (Option<&ProjectPaths>, &MediaPool, Database),
         (start, end, tail): (u64, u64, f64),
         workers: usize,
+        bridge: Option<Bridge>,
     ) -> Self {
         let rate = media.rate();
         let mut player = ProjectPlayer::new(EngineConfig {
             workers: Some(workers),
         });
         player.set_offline(true);
+        if bridge.is_some() {
+            player.set_bridged(hardware::hold(rate));
+        }
         player.set_plugins(plugins);
         let processor = player.processor(rate, BLOCK);
         let mut project = project.clone();
@@ -123,7 +152,10 @@ impl OfflineRender {
             player,
             worker: RenderWorker {
                 processor,
-                storage: ChannelBuffers::new(0, 2, BLOCK),
+                storage: {
+                    let (inputs, outputs) = bridge.as_ref().map_or((0, 2), Bridge::width);
+                    ChannelBuffers::new(inputs, outputs.max(2), BLOCK)
+                },
                 spans: if total > 0 {
                     vec![(0, total)]
                 } else {
@@ -139,6 +171,8 @@ impl OfflineRender {
                 rate,
                 evaluated: true,
                 origin,
+                bridge,
+                broken: false,
             },
             start,
         }
@@ -208,9 +242,30 @@ impl RenderWorker {
             let early = self.at < self.latency;
             let length = b - a + self.latency;
             let until = if early { self.latency } else { length };
-            let n = (until - self.at).min(left).min(BLOCK as u64) as usize;
-            let mut buffers = self.storage.buffers(n);
+            let block = if self.bridge.is_some() {
+                BRIDGED_BLOCK
+            } else {
+                BLOCK
+            };
+            let n = (until - self.at).min(left).min(block as u64) as usize;
+            let storage = &mut self.storage;
+            if let Some(bridge) = &mut self.bridge
+                && bridge
+                    .receive(n, |ch, i, x| storage.input_mut(ch)[i] = x)
+                    .is_err()
+            {
+                self.broken = true;
+                return true;
+            }
+            let mut buffers = storage.buffers(n);
             self.processor.render(&mut buffers);
+            if let Some(bridge) = &mut self.bridge
+                && bridge.send(n, |ch, i| storage.output(ch)[i]).is_err()
+            {
+                self.broken = true;
+                return true;
+            }
+            let mut buffers = storage.buffers(n);
             if !early {
                 let time = (a + self.at - self.latency) as f64 / f64::from(self.rate);
                 if self.evaluated
@@ -233,6 +288,12 @@ impl RenderWorker {
             }
         }
         self.span >= self.spans.len()
+    }
+
+    /// The interface stopped, or the render could not keep up with it: what was rendered is
+    /// not to be kept.
+    pub fn broken(&self) -> bool {
+        self.broken
     }
 
     /// Fraction rendered, 0 to 1.

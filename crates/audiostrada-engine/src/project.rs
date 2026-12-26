@@ -22,10 +22,12 @@ use audiostrada_core::{
     ClipId, Insert as InsertModel, InsertId, Monitoring, Project, ProjectPaths, TrackId, TrackKind,
 };
 use audiostrada_dsp::db_to_gain;
+use audiostrada_dsp::hardware::{self, Route};
 use audiostrada_plugins::PluginInstance;
 use audiostrada_plugins::scan::Database;
 
 use crate::automation::{AutomationSet, Conversion, Lane as AutomationLane};
+use crate::hardware::{HardwareReturn, HardwareSend};
 use crate::loudness::{LoudnessMeter, LoudnessReadout};
 use crate::media::MediaPool;
 use crate::meter::MeterReadout;
@@ -104,6 +106,17 @@ struct InsertNodes {
     declared: u32,
     /// Inputs 2 and 3 take a sidechain key.
     sidechain: bool,
+    /// Where a hardware insert that is on goes and comes back.
+    route: Option<Route>,
+}
+
+/// The ends of a hardware insert in the graph.
+#[derive(Debug)]
+struct HardwareNodes {
+    send: NodeId,
+    back: NodeId,
+    gain: SharedParam,
+    route: Route,
 }
 
 /// Plugin instances and what they need besides the graph.
@@ -127,6 +140,11 @@ struct Plugins {
     resync: bool,
     /// Rendering faster or slower than real time (export).
     offline: bool,
+    /// Delay added to the hardware inserts of a render lent the interface; without it, they
+    /// let the track through.
+    bridged: Option<u32>,
+    /// The hardware inserts that get their gear.
+    wired: Vec<InsertId>,
     /// Where relative effect files are found.
     paths: Option<ProjectPaths>,
     /// What each built-in effect file turned out to be, or why it failed.
@@ -216,7 +234,8 @@ impl Plugins {
         }
         let (rate, max) = self.format;
         let mut processor = instance.activate(rate, max)?;
-        processor.set_offline(self.offline);
+        // Through the bridge, the render keeps the pace of the device.
+        processor.set_offline(self.offline && self.bridged.is_none());
         let latency = instance.latency();
         let (node, controls) = PluginNode::new(processor);
         let first = midi.is_some();
@@ -238,6 +257,7 @@ impl Plugins {
             latency,
             declared: latency,
             sidechain,
+            route: None,
             kind: InsertKind::Plugin(PluginSlot {
                 instance,
                 controls,
@@ -400,6 +420,8 @@ pub struct ProjectPlayer {
     plugins: Plugins,
     /// Override flags of the automated controls, kept across automation updates.
     overrides: HashMap<(Channel, AutomationTarget), Arc<AtomicBool>>,
+    /// The ends of the hardware inserts that are on.
+    hardware: HashMap<InsertId, HardwareNodes>,
     /// Live MIDI input, read by the instruments of armed tracks.
     live: LiveMidi,
     /// Every console color off, shared by the input stages.
@@ -726,7 +748,7 @@ enum LowLatency {
 }
 
 /// Parameter values of an insert in its effect's order.
-fn param_values(insert: &InsertModel, info: &audiostrada_dsp::EffectInfo) -> Vec<f32> {
+pub(crate) fn param_values(insert: &InsertModel, info: &audiostrada_dsp::EffectInfo) -> Vec<f32> {
     info.params
         .iter()
         .map(|p| insert.params.get(p.id).copied().unwrap_or(p.default))
@@ -788,6 +810,8 @@ impl ProjectPlayer {
                 failed: HashMap::new(),
                 keys: Vec::new(),
                 offline: false,
+                bridged: None,
+                wired: Vec::new(),
                 paths: None,
                 files: HashMap::new(),
                 recordings: HashMap::new(),
@@ -799,6 +823,7 @@ impl ProjectPlayer {
                 forced: Vec::new(),
             },
             overrides: HashMap::new(),
+            hardware: HashMap::new(),
             live: LiveMidi::default(),
             console_off,
         }
@@ -870,6 +895,16 @@ impl ProjectPlayer {
         let mut changed = false;
         changed |= Self::sync_parallels(engine, nodes, inserts, removed);
         let mut old = std::mem::take(&mut nodes.inserts);
+        let bridged = plugins.bridged.map_or(0.0, |samples| {
+            samples as f32 * 1000.0 / engine.sample_rate().max(1) as f32
+        });
+        let insert_values = |insert: &InsertModel, info: &audiostrada_dsp::EffectInfo| {
+            let mut values = insert_values(insert, info, character, fast);
+            if info.id == hardware::ID {
+                values[hardware::DELAY] += bridged;
+            }
+            values
+        };
         if inserts.is_empty() {
             nodes.midi = None;
             nodes.midi_share = None;
@@ -916,7 +951,7 @@ impl ProjectPlayer {
                         && audiostrada_dsp::info(&insert.effect).is_none_or(|info| {
                             audiostrada_dsp::declared_latency(
                                 info.id,
-                                &insert_values(insert, info, character, fast),
+                                &insert_values(insert, info),
                                 engine.sample_rate(),
                             )
                             .is_none_or(|l| l == n.latency)
@@ -966,22 +1001,20 @@ impl ProjectPlayer {
                             .insert(insert.id, Arc::downgrade(&recording));
                     }
                     // Its delay depends on its settings: apply them first.
-                    for (i, v) in insert_values(insert, info, character, fast)
-                        .into_iter()
-                        .enumerate()
-                    {
+                    for (i, v) in insert_values(insert, info).into_iter().enumerate() {
                         effect.set_param(i, v);
                     }
                     let latency = effect.latency();
                     let (node, controls) = Insert::new(
                         effect,
                         info.params,
-                        &insert_values(insert, info, character, fast),
+                        &insert_values(insert, info),
                         info.meters.len(),
                     );
                     // Effects with a sidechain get two key inputs.
                     let sidechain = audiostrada_dsp::supports_sidechain(info.id);
-                    let inputs = if sidechain { 4 } else { 2 };
+                    let keyed = sidechain || info.id == hardware::ID;
+                    let inputs = if keyed { 4 } else { 2 };
                     let node = engine.add_node(
                         info.name,
                         node.with_midi(midi.take()).with_layer(layer_midi.take()),
@@ -1000,6 +1033,7 @@ impl ProjectPlayer {
                         latency,
                         declared: latency,
                         sidechain,
+                        route: None,
                     }
                 }
                 (None, None) => {
@@ -1045,11 +1079,14 @@ impl ProjectPlayer {
             }
             match &mut slot.kind {
                 InsertKind::Builtin(controls) => {
-                    controls
-                        .keyed
-                        .store(insert.sidechain.is_some(), Ordering::Relaxed);
+                    let mut keyed = insert.sidechain.is_some();
                     if let Some(info) = builtin {
-                        let values = insert_values(insert, info, character, fast);
+                        let values = insert_values(insert, info);
+                        if info.id == hardware::ID {
+                            slot.route = hardware::route(&values)
+                                .filter(|_| plugins.wired.contains(&insert.id) && !bypass);
+                            keyed = slot.route.is_some();
+                        }
                         for ((param, value), p) in
                             controls.params.iter().zip(values).zip(info.params)
                         {
@@ -1058,6 +1095,7 @@ impl ProjectPlayer {
                             }
                         }
                     }
+                    controls.keyed.store(keyed, Ordering::Relaxed);
                     controls.set_bypass(bypass);
                     controls.levels.gain_db.set(insert.gain_db);
                 }
@@ -1208,6 +1246,11 @@ impl ProjectPlayer {
         self.console_off.set_off(project.console_off);
         self.plugins.paths = paths.cloned();
         self.plugins.forced.clear();
+        self.plugins.wired = if self.plugins.offline && self.plugins.bridged.is_none() {
+            Vec::new()
+        } else {
+            crate::hardware::wired(project, self.plugins.offline)
+        };
         let click = &project.metronome;
         self.click = (click.enabled && !self.plugins.offline, click.recording_only);
         self.apply_click();
@@ -1761,6 +1804,7 @@ impl ProjectPlayer {
                 topology |= self.engine.set_live(id, live);
             }
         }
+        topology |= self.sync_hardware();
         topology |= self.sync_edges(project);
         self.sync_automation(project, &automated);
         self.apply_monitoring();
@@ -1908,7 +1952,84 @@ impl ProjectPlayer {
             }
         }
         edges.extend(keys);
+        let (to_inputs, to_outputs) = (
+            self.engine.graph().hardware_input(),
+            self.engine.graph().hardware_output(),
+        );
+        let slots = std::iter::once(&self.master)
+            .chain([&self.monitor])
+            .chain(self.tracks.values().flat_map(|t| {
+                std::iter::once(&t.channel).chain(t.clips.values().map(|c| &c.channel))
+            }))
+            .flat_map(|c| &c.inserts);
+        for slot in slots {
+            let Some(h) = self.hardware.get(&slot.id) else {
+                continue;
+            };
+            // What goes into the insert goes out to the gear.
+            let sent: Vec<(Port, Port)> = edges
+                .iter()
+                .filter(|(_, to)| to.node == slot.node && to.channel < 2)
+                .map(|&(from, to)| (from, Port::new(h.send, to.channel)))
+                .collect();
+            edges.extend(sent);
+            for ch in 0..if h.route.mono { 1 } else { 2 } {
+                let (out, back) = (h.route.output + ch, h.route.input + ch);
+                edges.insert((Port::new(h.send, ch), Port::new(to_outputs, out)));
+                edges.insert((Port::new(to_inputs, back), Port::new(h.back, ch)));
+                edges.insert((Port::new(h.back, ch), Port::new(slot.node, ch + 2)));
+            }
+        }
         edges
+    }
+
+    /// Makes the ends of the hardware inserts that are on; true if the graph changed.
+    fn sync_hardware(&mut self) -> bool {
+        let mut wanted: Vec<(InsertId, Route)> = Vec::new();
+        for (_, nodes) in chains(&mut self.master, &mut self.monitor, &mut self.tracks) {
+            wanted.extend(nodes.inserts.iter().filter_map(|n| Some((n.id, n.route?))));
+        }
+        let same =
+            |a: &Route, b: &Route| (a.output, a.input, a.mono) == (b.output, b.input, b.mono);
+        let gone: Vec<InsertId> = self
+            .hardware
+            .iter()
+            .filter(|(id, h)| !wanted.iter().any(|(w, r)| w == *id && same(r, &h.route)))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut changed = !gone.is_empty();
+        for id in gone {
+            if let Some(h) = self.hardware.remove(&id) {
+                self.remove_node(h.send);
+                self.remove_node(h.back);
+            }
+        }
+        for (id, route) in wanted {
+            if let Some(h) = self.hardware.get(&id) {
+                h.gain.set(route.send);
+                continue;
+            }
+            let (send, gain) = HardwareSend::new(route.mono, route.send);
+            let outputs = if route.mono { 1 } else { 2 };
+            let send = self.engine.add_node("Hardware send", send, 2, outputs);
+            let back = self
+                .engine
+                .add_node("Hardware return", HardwareReturn, 2, 2);
+            // Both ends go as they come: the insert declares the round trip.
+            self.engine.set_unaligned(send);
+            self.engine.set_unaligned(back);
+            self.hardware.insert(
+                id,
+                HardwareNodes {
+                    send,
+                    back,
+                    gain,
+                    route,
+                },
+            );
+            changed = true;
+        }
+        changed
     }
 
     /// Applies the routing edges; true if the graph changed.
@@ -2029,6 +2150,7 @@ impl ProjectPlayer {
         let input = !self.auto_monitoring || self.recording || !self.engine.playing();
         for nodes in self.tracks.values() {
             let on = !nodes.instrument
+                && !self.plugins.offline
                 && match nodes.monitoring {
                     Monitoring::Auto => nodes.armed && input,
                     Monitoring::Input => true,
@@ -2490,9 +2612,15 @@ impl ProjectPlayer {
         self.metronome.enabled.set(f32::from(u8::from(enabled)));
     }
 
+    /// The hardware inserts of this render go through a bridge that adds `delay` samples.
+    pub fn set_bridged(&mut self, delay: u32) {
+        self.plugins.bridged = Some(delay);
+    }
+
     /// Lets plugins take longer than real time (offline rendering).
     pub fn set_offline(&mut self, offline: bool) {
         self.plugins.offline = offline;
+        self.plugins.resync = true;
     }
 
     /// Plugin database used to resolve plugin inserts.

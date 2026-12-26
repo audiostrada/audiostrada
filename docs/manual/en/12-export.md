@@ -23,6 +23,11 @@ The bar at the bottom sums up what will be written (format, rate, length, number
 before *Export…*. Exports run faster than real time, in the background. The metronome and the monitoring effects
 are never exported.
 
+A project using a *Hardware insert* is rendered in real time, its sound going through the gear:
+the audio device must run, and nothing else plays meanwhile. If the device stops or the computer
+cannot keep up, the export fails rather than leave a hole. Freeze the tracks that use gear to
+export fast again. Measurements and Express Mix hear the track without its gear.
+
 When effects are active on the master, the window names them: the files go through them. *Export
 without them* leaves them out of this export only; *Mastering* ticks it, since a mastering
 engineer expects a mix without a limiter. An effect meant only for listening (headphone or room
@@ -40,7 +45,7 @@ The track header's menu exports a track alone, after its effects.
 ## Freeze and bounce
 
 - **Freeze** renders a track with its effects and plays the result instead, to save processing
-  power. Unfreeze it to change its effects.
+  power, or to print the sound of external gear. Unfreeze it to change its effects.
 - **Bounce** renders a track onto a new track.
 
 ## From a terminal

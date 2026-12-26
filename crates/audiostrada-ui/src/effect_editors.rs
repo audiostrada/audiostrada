@@ -348,6 +348,7 @@ pub fn show(ui: &mut Ui, params: &mut Params, meters: &[f32], state: &mut Editor
         "amp_rig" => crate::rig_editor::show(ui, params, meters, &mut state.rig),
         "synth" => crate::synth_editor::show(ui, params, meters, &mut state.synth),
         "drums" => crate::drums_editor::show(ui, params, meters, &mut state.drums),
+        "hardware" => crate::hardware_editor::show(ui, params, meters),
         "trigger" => crate::trigger_editor::show(ui, params, meters, &mut state.trigger),
         _ => audiostrada_editors::effects::show(ui, params, meters, &mut state.effects),
     }
@@ -369,6 +370,11 @@ pub(crate) fn automatable(
     }
     if matches!(effect, "maximizer" | "limiter") && id == "compare" {
         return false;
+    }
+    // Where the gear is plugged and how late it answers do not move with the song; nor does the
+    // level sent, applied on the way out.
+    if effect == "hardware" {
+        return matches!(id, "return" | "mix");
     }
     if effect != "eq" {
         return true;
@@ -827,6 +833,8 @@ mod tests {
                 ("channel", "character"),
                 // The cards of the drum chosen.
                 ("trigger", "snare"),
+                // Kept by the measurement.
+                ("hardware", "buffer"),
             ];
             for p in info.params {
                 // A chain's stages show in their own editors, opened from its knobs.

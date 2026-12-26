@@ -54,6 +54,7 @@ pub fn window_size(id: &str) -> [f32; 2] {
         "filter" => [1000.0, 600.0],
         "imager" => [900.0, 620.0],
         "utility" => [940.0, 480.0],
+        "hardware" => [860.0, 410.0],
         "drive" => [1000.0, 620.0],
         "pitch_correct" => [1000.0, 720.0],
         "reverb" => [980.0, 800.0],

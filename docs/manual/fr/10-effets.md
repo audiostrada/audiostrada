@@ -418,6 +418,31 @@ canaux, alignement temporel en millisecondes et rotation de phase.
 
 <!-- effect:utility -->
 
+### Insert matériel
+
+Un appareil externe sur une piste, un bus ou le master : un compresseur, un égaliseur, une pédale
+derrière un boîtier de reamp. Le son part par des sorties de l'interface audio, traverse
+l'appareil et revient par ses entrées ; les autres pistes l'attendent, tout reste calé.
+
+1. Dans *Préférences › Audio*, ouvrez assez de sorties et d'entrées. Les sorties 1-2 jouent le
+   mix : l'appareil prend les sorties à partir de la 3.
+2. Ajoutez l'insert, choisissez les sorties où il envoie et les entrées d'où il revient (*Mono*
+   pour un seul câble dans chaque sens).
+3. **Mesurer** : un bruit bref traverse l'appareil et son retour est chronométré. Coupez les
+   échos et réverbérations de l'appareil pendant la mesure. *Temps* se règle aussi à la main.
+
+*Send* et *Retour* règlent les niveaux dans chaque sens, *Mix* mélange le retour à la piste, déjà
+calée. Contourné, rien n'est envoyé. Mesurez à nouveau après un changement de tampon ou de
+fréquence audio : l'éditeur dit quand il le faut.
+
+Enregistrez un preset par appareil, branché là où il l'est toujours. Un appareil sert un insert à
+la fois : pour l'utiliser sur plusieurs pistes, gelez-les l'une après l'autre. Un insert dont
+l'appareil est déjà pris laisse passer le son et le dit, et un export refuse de démarrer. Un
+appareil ne se place pas sur un clip. Les exports, le gel et le bounce passent par l'appareil en
+temps réel.
+
+<!-- effect:hardware -->
+
 ### Strada-Correct
 
 La correction de hauteur automatique pour la voix, de la touche légère à la voix en paliers,

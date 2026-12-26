@@ -8,6 +8,7 @@ pub(crate) struct BypassFade {
     dry: [Vec<f32>; 2],
     /// The dry sound was kept for the block being processed.
     kept: bool,
+    started: bool,
 }
 
 impl BypassFade {
@@ -17,6 +18,7 @@ impl BypassFade {
             step: 1.0 / 480.0,
             dry: [Vec::new(), Vec::new()],
             kept: false,
+            started: false,
         }
     }
 
@@ -27,7 +29,11 @@ impl BypassFade {
     }
 
     /// Bypassed and faded out: the effect needs not run.
-    pub fn idle(&self, bypass: bool) -> bool {
+    pub fn idle(&mut self, bypass: bool) -> bool {
+        // Nothing to fade from at the first block: an effect that starts bypassed is never heard.
+        if !std::mem::replace(&mut self.started, true) && bypass {
+            self.mix = 0.0;
+        }
         bypass && self.mix == 0.0
     }
 
@@ -69,6 +75,14 @@ impl BypassFade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effect_bypassed_from_the_start_is_never_heard() {
+        let mut fade = BypassFade::new();
+        fade.prepare(48_000, 64);
+        assert!(fade.idle(true));
+        assert!(fade.waking(false), "on for the first time, it fades in");
+    }
 
     #[test]
     fn switching_an_effect_off_and_on_crossfades_with_its_input() {

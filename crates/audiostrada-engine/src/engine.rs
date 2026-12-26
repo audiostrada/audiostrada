@@ -16,6 +16,7 @@ use audiostrada_rt::{Receiver, Sender, channel, permit_alloc};
 
 use crate::automation::AutomationSet;
 use crate::graph::{Graph, GraphError, NodeId, NodeKind, Port};
+use crate::hardware::{self, Bridge, BridgeEnd};
 use crate::pool::WorkerPool;
 use crate::record::{self, Capture, Recorder, TakeTarget};
 use crate::schedule::{Schedule, compile};
@@ -43,6 +44,7 @@ enum Command {
     Chase(Option<Chase>),
     /// Ready to play, silent until a chase tells when.
     Hold,
+    Bridge(Option<Box<BridgeEnd>>),
 }
 
 /// Where another device leading the transport is, in engine samples, at an instant.
@@ -87,6 +89,7 @@ enum Garbage {
     Capture(Box<Capture>),
     Tap(Box<TapWriter>),
     Automation(Box<AutomationSet>),
+    Bridge(Box<BridgeEnd>),
     /// Final schedule of a dropped processor, with the processors to give back to the graph.
     Returned(Box<Schedule>),
 }
@@ -115,6 +118,8 @@ pub struct Engine {
     commands: Option<Sender<Command>>,
     /// Where the song is, for the MIDI thread, until it is taken.
     sync: Option<SyncFeed>,
+    /// The interface is lent to a render or a measurement: the transport waits.
+    lent: bool,
     garbage: Option<Receiver<Garbage>>,
     shared: Arc<EngineShared>,
     tempo: Arc<TempoMap>,
@@ -145,6 +150,7 @@ impl Engine {
             running: HashMap::new(),
             commands: None,
             sync: None,
+            lent: false,
             garbage: None,
             shared: Arc::new(EngineShared::default()),
             tempo: Arc::new(TempoMap::default()),
@@ -263,6 +269,9 @@ impl Engine {
     }
 
     pub fn play(&mut self) {
+        if self.lent {
+            return;
+        }
         // Asked for again while playing, as by a recording, it goes on.
         let on = self.playing() && self.transport.playing && !self.aside;
         self.aside = false;
@@ -274,6 +283,9 @@ impl Engine {
 
     /// Plays for the user alone, a passage to check: no wait, and not for others to follow.
     pub fn audition(&mut self) {
+        if self.lent {
+            return;
+        }
         self.aside = true;
         self.transport.playing = true;
         self.send(Command::Play);
@@ -322,6 +334,9 @@ impl Engine {
 
     /// Plays once the metronome has counted `frames` in, the position held meanwhile.
     pub fn play_after_count_in(&mut self, frames: u64) {
+        if self.lent {
+            return;
+        }
         self.transport.playing = true;
         if !self.hold(frames) {
             self.send(Command::CountIn(frames));
@@ -420,6 +435,28 @@ impl Engine {
         self.send(Command::Tap(None));
     }
 
+    /// Lends the interface to a render whose hardware inserts take `routes`, the transport
+    /// stopped: nothing else plays until [`Self::close_bridge`].
+    pub fn open_bridge(
+        &mut self,
+        routes: &[audiostrada_dsp::hardware::Route],
+    ) -> Result<Bridge, String> {
+        if self.commands.is_none() {
+            return Err("no audio stream is running".into());
+        }
+        self.stop();
+        let (end, bridge) = hardware::bridge(routes, self.sample_rate);
+        self.lent = true;
+        self.send(Command::Bridge(Some(end)));
+        Ok(bridge)
+    }
+
+    pub fn close_bridge(&mut self) {
+        self.lent = false;
+        self.stop();
+        self.send(Command::Bridge(None));
+    }
+
     /// Stops capturing; the recorder finishes once the capture comes back as garbage.
     pub fn stop_recording(&mut self) {
         self.send(Command::Capture(None));
@@ -465,6 +502,7 @@ impl Engine {
                 Garbage::Capture(capture) => drop(capture),
                 Garbage::Tap(tap) => drop(tap),
                 Garbage::Automation(set) => drop(set),
+                Garbage::Bridge(end) => drop(end),
                 Garbage::Returned(schedule) => returned.push(schedule),
             }
         }
@@ -534,6 +572,7 @@ impl Engine {
             chased: None,
             joining: false,
             astray: 0,
+            bridge: None,
             declick: Declick::new(sample_rate),
         }
     }
@@ -621,6 +660,8 @@ pub struct EngineProcessor {
     joining: bool,
     /// Frames spent away from the leader's place.
     astray: u64,
+    /// The interface is lent to a render: the project waits.
+    bridge: Option<Box<BridgeEnd>>,
     declick: Declick,
 }
 
@@ -636,6 +677,12 @@ impl EngineProcessor {
     /// Moves the transport at once, for an offline render skipping what it does not keep.
     pub fn locate(&mut self, position: u64) {
         self.transport.position = position;
+    }
+
+    /// The bridge has not got the next `frames` of the render yet.
+    #[cfg(test)]
+    pub(crate) fn bridge_starves(&self, frames: usize) -> bool {
+        self.bridge.as_ref().is_some_and(|b| b.starves(frames))
     }
 
     /// Puts the worker threads of a render behind everything else, the audio first.
@@ -669,7 +716,7 @@ impl EngineProcessor {
     fn handle_commands(&mut self) {
         // A graph waiting for the silence holds back the commands sent after it.
         if self.declick.pending.is_some() {
-            if self.declick.gain > 0.0 {
+            if self.declick.gain > 0.0 && self.bridge.is_none() {
                 return;
             }
             if let Some(schedule) = self.declick.pending.take() {
@@ -679,7 +726,11 @@ impl EngineProcessor {
         while let Some(command) = self.commands.try_recv() {
             match command {
                 Command::Schedule(schedule) => {
-                    if self.declick.live && self.declick.gain > 0.0 && self.schedule.is_some() {
+                    if self.declick.live
+                        && self.declick.gain > 0.0
+                        && self.schedule.is_some()
+                        && self.bridge.is_none()
+                    {
                         self.declick.pending = Some(schedule);
                         return;
                     }
@@ -734,6 +785,13 @@ impl EngineProcessor {
                     if chase.is_none() {
                         self.chased = None;
                         self.joining = false;
+                    }
+                }
+                Command::Bridge(end) => {
+                    // Back to the project from silence.
+                    self.declick.gain = 0.0;
+                    if let Some(old) = std::mem::replace(&mut self.bridge, end) {
+                        self.discard(Garbage::Bridge(old));
                     }
                 }
                 Command::Tap(tap) => {
@@ -815,6 +873,12 @@ impl EngineProcessor {
         self.handle_commands();
         buffers.clear_outputs();
         let now = self.now.take();
+        if let Some(bridge) = &mut self.bridge {
+            bridge.exchange(buffers);
+            self.shared
+                .publish(self.transport.playing, self.transport.position);
+            return;
+        }
         if let Some(now) = now {
             self.shared.set_block(buffers.frames() as u32);
             // Heard once the graph and the device's own block went through.
@@ -914,6 +978,9 @@ impl AudioCallback for EngineProcessor {
         self.declick.live = true;
         self.now = Some(Instant::now());
         self.render(buffers);
+        if self.bridge.is_some() {
+            return;
+        }
         self.declick.apply(buffers);
         if crate::evaluation::active() {
             let frames = buffers.frames();
