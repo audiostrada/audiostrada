@@ -15,6 +15,11 @@ pub fn set_x11(x11: bool) {
     X11.store(x11, Ordering::Relaxed);
 }
 
+#[cfg(target_os = "linux")]
+pub fn x11() -> bool {
+    X11.load(Ordering::Relaxed)
+}
+
 /// The command putting `window` in full screen (or back), on its own screen.
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn fullscreen(

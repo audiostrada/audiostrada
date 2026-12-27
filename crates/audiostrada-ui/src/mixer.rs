@@ -403,7 +403,7 @@ pub(crate) fn load_button(
     );
     let id = ("effect-file", channel, insert, slot.id);
     let Some(file) = crate::dialogs::ask(ui.ctx(), id, open, move || {
-        let dialog = rfd::FileDialog::new().set_title(tr(name));
+        let dialog = crate::dialogs::file_dialog().set_title(tr(name));
         let dialog = crate::dialogs::in_last_folder(dialog, "effect-file");
         if pack {
             crate::dialogs::remembered_dir("effect-file", dialog.pick_folder())

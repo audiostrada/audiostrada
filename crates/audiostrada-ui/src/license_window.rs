@@ -95,7 +95,7 @@ impl LicenseWindow {
                         }
                         let pick = ui.button(tr("Open a file…")).clicked();
                         if let Some(path) = crate::dialogs::ask(ui.ctx(), "license", pick, || {
-                            let dialog = rfd::FileDialog::new();
+                            let dialog = crate::dialogs::file_dialog();
                             crate::dialogs::remembered(
                                 "license",
                                 crate::dialogs::in_last_folder(dialog, "license").pick_file(),

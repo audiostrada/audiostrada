@@ -103,7 +103,7 @@ impl ExportWindow {
         let dialog = |title: &'static str| {
             let name = name.clone();
             move || {
-                let dialog = rfd::FileDialog::new()
+                let dialog = crate::dialogs::file_dialog()
                     .set_title(title)
                     .set_file_name(format!("{name}.{ext}"))
                     .add_filter(format, &[ext]);

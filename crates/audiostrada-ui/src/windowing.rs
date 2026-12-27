@@ -5,7 +5,10 @@
 //! The rules are kept apart from the systems' calls ([`stepping_aside`]) so that they are
 //! tested everywhere; each system applies them in its own way (see AGENTS.md, Windowing).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -24,8 +27,78 @@ pub(crate) struct Menus {
 
 static MENUS: Mutex<Vec<Menus>> = Mutex::new(Vec::new());
 
+/// A floating window's title as given to the system, which finds the window by it.
+struct Titled {
+    wanted: String,
+    title: String,
+    seen: Instant,
+}
+
+thread_local! {
+    static TITLES: RefCell<HashMap<egui::ViewportId, Titled>> = RefCell::new(HashMap::new());
+}
+
+/// The title of the window `id` asking for `wanted`: numbered while another open window has
+/// it (two equalizers on one track), as the system's windows are told apart by title. Kept as
+/// long as the window is open.
+pub(crate) fn give_title(ctx: &egui::Context, id: egui::ViewportId, wanted: &str) -> String {
+    let open: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+    TITLES.with(|t| {
+        let mut titles = t.borrow_mut();
+        // A window just opened is not in the list of viewports yet.
+        titles.retain(|v, t| {
+            *v == id || open.contains(v) || t.seen.elapsed() < Duration::from_secs(1)
+        });
+        let kept = titles
+            .get(&id)
+            .filter(|t| t.wanted == wanted)
+            .map(|t| t.title.clone());
+        let title = kept.unwrap_or_else(|| {
+            unique_title(wanted, |title| {
+                titles.iter().any(|(v, t)| *v != id && t.title == title)
+            })
+        });
+        titles.insert(
+            id,
+            Titled {
+                wanted: wanted.to_owned(),
+                title: title.clone(),
+                seen: Instant::now(),
+            },
+        );
+        title
+    })
+}
+
+/// `wanted`, or its first free number: "Bass: Strada-EQ (2) — AudioStrada".
+fn unique_title(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(wanted) {
+        return wanted.to_owned();
+    }
+    let (name, app) = wanted
+        .rfind(" — ")
+        .map_or((wanted, ""), |at| wanted.split_at(at));
+    (2..)
+        .map(|n| format!("{name} ({n}){app}"))
+        .find(|title| !taken(title))
+        .unwrap_or_else(|| wanted.to_owned())
+}
+
+/// The title of a window besides the main one, as given to the system. winit reports none on
+/// X11, where egui's own stays empty.
+pub(crate) fn title_of(ctx: &egui::Context, id: egui::ViewportId) -> Option<String> {
+    TITLES
+        .with(|t| t.borrow().get(&id).map(|t| t.title.clone()))
+        .or_else(|| ctx.input_for(id, |i| i.viewport().title.clone()))
+}
+
 /// Watches every window's passes for open menus (once, at startup).
 pub(crate) fn install(ctx: &egui::Context) {
+    crate::menu_windows::install(ctx);
+    // With windows of their own, menus are never covered: nothing steps aside.
+    if crate::menu_windows::enabled() {
+        return;
+    }
     ctx.on_end_pass(
         "audiostrada-menus",
         std::sync::Arc::new(|ui: &mut egui::Ui| note_menus(ui.ctx())),
@@ -49,7 +122,7 @@ fn note_menus(ctx: &egui::Context) {
         Vec::new()
     };
     let title = (viewport != egui::ViewportId::ROOT)
-        .then(|| ctx.input(|i| i.viewport().title.clone()))
+        .then(|| title_of(ctx, viewport))
         .flatten();
     let mut all = MENUS.lock().unwrap_or_else(|e| e.into_inner());
     let before = all.iter().position(|m| m.viewport == viewport);
@@ -85,7 +158,6 @@ fn menu_areas(ctx: &egui::Context) -> Vec<Area> {
     let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else {
         return Vec::new();
     };
-    let scale = native_scale(ctx);
     let layers: Vec<egui::LayerId> = ctx.memory(|m| {
         m.areas()
             .visible_layer_ids()
@@ -96,16 +168,15 @@ fn menu_areas(ctx: &egui::Context) -> Vec<Area> {
     layers
         .into_iter()
         .filter_map(|l| ctx.memory(|m| m.area_rect(l.id)))
-        .map(|r| {
-            let r = r.translate(inner.min.to_vec2());
-            [
-                r.min.x * scale,
-                r.min.y * scale,
-                r.max.x * scale,
-                r.max.y * scale,
-            ]
-        })
+        .map(|r| on_desktop(ctx, inner, r))
         .collect()
+}
+
+/// A rectangle of the current window, whose content is at `inner`, on the desktop.
+pub(crate) fn on_desktop(ctx: &egui::Context, inner: egui::Rect, rect: egui::Rect) -> Area {
+    let scale = native_scale(ctx);
+    let r = rect.translate(inner.min.to_vec2());
+    [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v * scale)
 }
 
 /// From egui's points to the system's units: pixels, or points with the interface's zoom on
@@ -164,6 +235,32 @@ pub(crate) fn stepping_aside<K: Copy + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_wanting_the_same_title_are_numbered() {
+        let open = [
+            "Bass: Strada-EQ — AudioStrada",
+            "Bass: Strada-EQ (2) — AudioStrada",
+        ];
+        let title = |wanted: &str, open: &[&str]| unique_title(wanted, |t| open.contains(&t));
+        assert_eq!(title(open[0], &[]), open[0]);
+        assert_eq!(title(open[0], &open[..1]), open[1]);
+        assert_eq!(title(open[0], &open), "Bass: Strada-EQ (3) — AudioStrada");
+        assert_eq!(title("About", &["About"]), "About (2)");
+    }
+
+    #[test]
+    fn a_window_keeps_its_title_while_it_is_open() {
+        let ctx = egui::Context::default();
+        let [first, second] = ["a", "b"].map(egui::ViewportId::from_hash_of);
+        let wanted = "Voice: Strada-Comp — AudioStrada";
+        let numbered = "Voice: Strada-Comp (2) — AudioStrada";
+        assert_eq!(give_title(&ctx, first, wanted), wanted);
+        assert_eq!(give_title(&ctx, second, wanted), numbered);
+        assert_eq!(give_title(&ctx, first, wanted), wanted);
+        assert_eq!(give_title(&ctx, second, wanted), numbered);
+        assert_eq!(title_of(&ctx, second).as_deref(), Some(numbered));
+    }
 
     #[test]
     fn only_the_windows_over_a_menu_step_aside_for_it() {
