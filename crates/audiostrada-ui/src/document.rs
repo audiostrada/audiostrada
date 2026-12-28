@@ -108,7 +108,11 @@ pub struct Document {
     /// Where the files being copied are, one after the other, until all are.
     copies: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     /// Files of the imports under way already added: one message once all are.
-    imported: Vec<String>,
+    imported: Vec<crate::import_rates::Imported>,
+    /// The project had no audio when the imports under way began.
+    import_fresh: bool,
+    /// What the last import says of its files' sample rates, for the window to show.
+    rate_report: Option<crate::import_rates::RateReport>,
     matching: matching::Matching,
     synced: Option<(u64, u64)>,
     messages: Vec<String>,
@@ -217,6 +221,8 @@ impl Document {
             imports: Vec::new(),
             copies: None,
             imported: Vec::new(),
+            import_fresh: false,
+            rate_report: None,
             matching: Default::default(),
             synced: None,
             messages: Vec::new(),
@@ -542,6 +548,10 @@ impl Document {
     /// Shows a short message to the user.
     pub fn notify(&mut self, message: String) {
         self.messages.push(message);
+    }
+
+    pub(crate) fn take_rate_report(&mut self) -> Option<crate::import_rates::RateReport> {
+        self.rate_report.take()
     }
 
     /// Takes the messages produced since the last call (import results, autosave errors).

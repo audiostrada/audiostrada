@@ -34,6 +34,7 @@ mod host;
 pub use audiostrada_editors::{i18n, trf};
 #[cfg(test)]
 mod i18n_check;
+mod import_rates;
 mod inspector;
 mod integrations;
 mod keymap;
@@ -461,6 +462,7 @@ pub struct AudioStradaApp {
     lent_keys: Option<egui::ViewportId>,
     /// Messages of the document shown in a corner, with when they came.
     toasts: Vec<(String, Instant)>,
+    import_rates: import_rates::ImportRates,
     midi_outputs: Option<audiostrada_midi::devices::MidiOutputs>,
     midi_routes: Vec<(String, audiostrada_midi::live::LiveMidi)>,
     sync: sync::Sync,
@@ -627,6 +629,7 @@ impl AudioStradaApp {
             pane_opened: HashMap::new(),
             last_selected: None,
             toasts: Vec::new(),
+            import_rates: import_rates::ImportRates::default(),
             midi_outputs: None,
             midi_routes: Vec::new(),
             sync: sync::Sync::default(),
@@ -1338,6 +1341,7 @@ impl AudioStradaApp {
     /// seconds whatever panels are shown, and an archive being written or a plugin scan while
     /// it runs.
     fn toasts(&mut self, ctx: &egui::Context) {
+        self.follow_import_rates();
         let now = Instant::now();
         let (new, archiving) = {
             let mut doc = self.doc.borrow_mut();
@@ -1353,15 +1357,18 @@ impl AudioStradaApp {
             .map(|s| &*s.1)
             .filter(|p| p.counts().is_some_and(|(done, total)| done < total))
             .map(effect_browser::scan_status);
-        if self.toasts.is_empty() && !archiving && scan.is_none() {
+        let offering = self.import_rates.offering();
+        if self.toasts.is_empty() && !archiving && scan.is_none() && !offering {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         let p = theme::current_for(ctx);
+        let recording = self.doc.borrow().recording().is_some();
+        let mut switch = None;
         egui::Area::new(egui::Id::unique("toasts"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
             .order(egui::Order::Foreground)
-            .interactable(false)
+            .interactable(offering)
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 // A dot of the accent (red for errors), fading out in its last second.
@@ -1398,6 +1405,11 @@ impl AudioStradaApp {
                         ui.label(scan);
                     });
                 }
+                if offering {
+                    toast(ui, p.accent, 1.0, &mut |ui| {
+                        switch = switch.or(self.import_rates.show(ui, !recording));
+                    });
+                }
                 for (message, at) in &self.toasts {
                     let error = i18n::is_error(message);
                     let color = if error { settings::ERROR } else { p.accent };
@@ -1407,6 +1419,9 @@ impl AudioStradaApp {
                     });
                 }
             });
+        if let Some(rate) = switch {
+            self.switch_rate(rate);
+        }
     }
 
     /// How soon to repaint: smoothly while something moves (playback, recording, sound

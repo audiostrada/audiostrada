@@ -242,3 +242,39 @@ Loudness de la référence
 
 This project's audio is larger than this computer can keep in memory: playback may stop for an instant when the system runs short of memory
 L'audio de ce projet dépasse ce que cet ordinateur peut garder en mémoire : la lecture peut s'interrompre un instant quand le système manque de mémoire
+
+{name} is at {rate}: converted to {current} while playing, the original kept
+{name} est en {rate} : converti en {current} pendant la lecture, l'original gardé
+
+{count} of {total} files are at another sample rate: converted to {current} while playing, the originals kept
+{count} fichiers sur {total} sont à une autre fréquence d'échantillonnage : convertis en {current} pendant la lecture, les originaux gardés
+
+{name} is at {rate}, the audio interface at {current}.
+{name} est en {rate}, l'interface audio en {current}.
+
+{count} of {total} files are at {rate}, the audio interface at {current}.
+{count} fichiers sur {total} sont en {rate}, l'interface audio en {current}.
+
+Files at another rate are converted while playing, the originals kept.
+Les fichiers à une autre fréquence sont convertis pendant la lecture, les originaux gardés.
+
+Switch to {rate}
+Passer à {rate}
+
+Stay at {rate}
+Rester à {rate}
+
+For every project; Preferences › Audio changes it back
+Pour tous les projets ; Préférences › Audio permet de revenir en arrière
+
+Not while recording
+Pas pendant un enregistrement
+
+The audio interface runs at {rate}
+L'interface audio fonctionne à {rate}
+
+The audio interface does not take this rate: it stays at {rate}
+L'interface audio n'accepte pas cette fréquence : elle reste à {rate}
+
+{rate}, converted to {current} while playing
+{rate}, converti en {current} pendant la lecture

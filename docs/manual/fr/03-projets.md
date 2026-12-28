@@ -55,6 +55,15 @@ donne une piste stéréo.
 AudioStrada lit le WAV, l'AIFF, le CAF, le FLAC, l'ALAC, le MP3, le MP2, l'AAC (`.m4a`,
 `.aac`), l'Ogg Vorbis, et l'audio des fichiers MP4, MOV, MKV et WebM.
 
+Un fichier garde sa fréquence d'échantillonnage : si elle n'est pas celle de l'interface audio, il
+est converti pendant la lecture et l'original est gardé ; changer plus tard la fréquence de
+l'interface ne fait donc rien perdre. Un message le dit après l'import. Pour le premier audio d'un
+projet, il propose de passer l'interface à la fréquence de la plus grande partie de cet audio, en
+durée (à égalité avec celle de l'interface, elle ne change pas). Si l'interface refuse cette
+fréquence, AudioStrada essaie sa moitié, puis revient à celle d'avant. La fréquence est la même
+pour tous les projets. Avec JACK et WASAPI, elle se règle hors d'AudioStrada : rien n'est
+proposé. L'Inspecteur montre la fréquence du fichier d'un clip.
+
 Le **Navigateur** ([[Alt+3]]) liste les fichiers audio de vos dossiers, avec un filtre. Avec
 *Lire à la sélection* coché, sélectionner un fichier le joue. Glissez un fichier sur la
 timeline, ou double-cliquez dessus pour l'ajouter sur une nouvelle piste.

@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::document::Document;
 use crate::i18n::tr;
+use crate::import_rates::khz;
 use crate::mixer::{end_gesture, format_time};
 use crate::trf;
 
@@ -281,6 +282,19 @@ fn clip(ui: &mut Ui, doc: &mut Document, project: &Project, id: ClipId) {
                         .weak()
                         .small(),
                 );
+                ui.end_row();
+                ui.label(tr("Sample rate"));
+                let own = khz(source.sample_rate);
+                let played = doc.player().engine().sample_rate();
+                ui.label(if source.sample_rate == played {
+                    own
+                } else {
+                    trf!(
+                        "{rate}, converted to {current} while playing",
+                        rate = own,
+                        current = khz(played)
+                    )
+                });
                 ui.end_row();
             }
         });

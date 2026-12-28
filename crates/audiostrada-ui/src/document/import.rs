@@ -64,6 +64,9 @@ impl Document {
     }
 
     fn import_to(&mut self, files: &[PathBuf], target: Option<(Option<TrackId>, u64)>) {
+        if self.imports.is_empty() {
+            self.import_fresh = self.project().sources.is_empty();
+        }
         for (i, file) in files.iter().enumerate() {
             let target = target.map(|(track, position)| (track.filter(|_| i == 0), position));
             let copy = if self.paths.is_some() {
@@ -179,6 +182,7 @@ impl Document {
                         .map_or_else(|| "Audio".to_owned(), |s| s.to_string_lossy().into_owned());
                     let target = import.target;
                     let source_channels = source.channels;
+                    let seconds = frames as f64 / f64::from(sample_rate.max(1));
                     self.history.edit(&trf!("Import {name}", name = name), |p| {
                         let source = p.add_source(source);
                         let (track, position) = match target {
@@ -199,7 +203,11 @@ impl Document {
                             edit::resolve_overlaps(p, track, &[clip]);
                         }
                     });
-                    self.imported.push(name);
+                    self.imported.push(crate::import_rates::Imported {
+                        name,
+                        rate: sample_rate,
+                        seconds,
+                    });
                 }
                 Some(MediaState::Failed(e)) => {
                     self.messages.push(trf!(
@@ -213,9 +221,15 @@ impl Document {
         }
         self.imports = pending;
         if self.imports.is_empty() {
-            match std::mem::take(&mut self.imported).as_slice() {
+            let imported = std::mem::take(&mut self.imported);
+            let report =
+                crate::import_rates::report(&imported, self.media.rate(), self.import_fresh);
+            self.rate_report = report.or(self.rate_report.take());
+            match imported.as_slice() {
                 [] => {}
-                [name] => self.messages.push(trf!("Imported {name}", name = name)),
+                [file] => self
+                    .messages
+                    .push(trf!("Imported {name}", name = file.name)),
                 names => self
                     .messages
                     .push(trf!("{count} files imported", count = names.len())),

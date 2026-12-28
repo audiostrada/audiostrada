@@ -49,6 +49,14 @@ named after it: the quickest way to bring in a set of stems. A stereo file makes
 AudioStrada reads WAV, AIFF, CAF, FLAC, ALAC, MP3, MP2, AAC (`.m4a`, `.aac`), Ogg Vorbis, and the
 audio of MP4, MOV, MKV and WebM files.
 
+A file keeps its own sample rate: at another one than the audio interface's, it is converted while
+playing and the original is kept, so changing the interface's rate later loses nothing. A message
+says so after the import. For the first audio of a project, it offers to switch the interface to
+the rate of most of that audio, counted in duration (as much at the interface's rate, it stays).
+If the interface refuses the rate, AudioStrada tries its half, then goes back to the one before.
+The rate is the same for every project. With JACK and WASAPI it is set outside AudioStrada, so
+nothing is offered. The Inspector shows the rate of a clip's file.
+
 The **Browser** ([[Alt+3]]) lists the audio files of your folders, with a filter. With *Play on
 select* ticked, selecting a file plays it. Drag a file onto the timeline, or double-click it to
 add it on a new track.
