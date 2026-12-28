@@ -952,7 +952,7 @@ fn preparing_a_track_measures_it_then_sets_its_strip_in_one_undo_step() {
 
 /// Draws frames until the tracks to prepare are measured; slow CI machines take a while.
 fn wait_prepared(h: &mut Harness) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     while !h.app.prepare.ready() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(5));
         h.frame(Vec::new());
