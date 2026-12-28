@@ -27,11 +27,13 @@ use crate::settings::WARN;
 use crate::theme::{self, Palette};
 use crate::trf;
 
+mod arrange;
 mod controls;
 mod proposal;
 mod strip_line;
 mod view;
 
+use arrange::*;
 use controls::*;
 use proposal::*;
 pub use strip_line::{Request, all_button, every_track, menu, run, strip_line, switch_button};
@@ -244,12 +246,16 @@ pub struct PrepareWindow {
     flavor: Flavor,
     /// The project's console color and switch when the window opened.
     project_console: (Console, bool),
-    /// Tracks grouped into buses by family, in this order of the groups.
+    /// Tracks grouped into buses by family, and as arranged by hand.
     grouping: bool,
-    group_order: Vec<&'static str>,
+    arranged: Arranged,
+    /// The bus being renamed, and the text typed.
+    renaming: Option<(&'static str, String)>,
     /// The buses made for the preview, and for which groups.
     made: Vec<(&'static str, TrackId)>,
     made_for: Groups,
+    /// The order the preview gave the project.
+    made_order: Vec<Item>,
     /// The tracks' order when the window opened.
     structure: Vec<TrackId>,
     /// Room kept before the master's processing when the mix peaks too high: asked, and
@@ -361,9 +367,11 @@ impl Default for PrepareWindow {
             },
             project_console: (Console::default(), false),
             grouping: false,
-            group_order: rules::GROUPS.iter().map(|g| g.0).collect(),
+            arranged: Arranged::default(),
+            renaming: None,
             made: Vec::new(),
             made_for: Vec::new(),
+            made_order: Vec::new(),
             structure: Vec::new(),
             headroom: true,
             room_possible: false,
@@ -578,6 +586,9 @@ impl PrepareWindow {
         self.structure = doc.project().tracks.iter().map(|t| t.id).collect();
         self.made.clear();
         self.made_for.clear();
+        self.made_order.clear();
+        self.arranged = Arranged::default();
+        self.renaming = None;
         self.mix = None;
         self.mix_peak = None;
         self.mix_stale = true;

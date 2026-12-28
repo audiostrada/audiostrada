@@ -1888,8 +1888,8 @@ Ce que contient le bus
 {count} de ses {total} pistes ont leur Express Mix : le bus reçoit une touche plus légère et un peu de colle
 
 
-Drag to change the order of the buses; click to see its proposal
-Glisser pour changer l'ordre des bus ; cliquer pour voir sa proposition
+Drag to move the bus; click to see its proposal, double-click to rename it
+Glisser pour déplacer le bus ; cliquer pour voir sa proposition, double-cliquer pour le renommer
 
 Drums and guitars forward, punch and bite
 Batterie et guitares en avant, du punch et du mordant
@@ -2005,8 +2005,14 @@ Balanced
 Dry and close, a small room
 Sec et proche, une petite pièce
 
-Each family of two tracks or more in a bus of its own, shown below: drag the buses to change their order
-Chaque famille de deux pistes ou plus dans un bus à elle, montré ci-dessous : faites glisser les bus pour changer leur ordre
+Each family of two tracks or more in a bus of its own, shown below: drag the buses and the tracks to arrange them, double-click a bus to rename it
+Chaque famille de deux pistes ou plus dans un bus à elle, montré ci-dessous : faites glisser les bus et les pistes pour les ranger, double-cliquez sur un bus pour le renommer
+
+Empty: drop a track here
+Vide : déposez une piste ici
+
+Out of the buses
+Hors des bus
 
 Each instrument's tone, an even level
 Le son de chaque instrument, un niveau régulier

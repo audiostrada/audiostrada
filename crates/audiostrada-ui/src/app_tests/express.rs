@@ -89,6 +89,209 @@ fn a_band_is_checked_grouped_and_applied() {
     assert_eq!(h.project(), project);
 }
 
+/// The band in its list of tracks, grouped: drums (kick, snare) and guitars (left, right).
+fn grouped_band(name: &str) -> (Harness, Vec<audiostrada_core::TrackId>) {
+    let (mut h, tracks) = band(name);
+    if h.find("The tracks stay where they are.").is_some() {
+        h.click("Group into buses");
+    }
+    h.click("Continue");
+    h.click("Tracks");
+    wait_prepared(&mut h);
+    h.settle();
+    assert!(h.find("2 bus(es): Drums, Guitars").is_some());
+    (h, tracks)
+}
+
+/// The place of a track or a bus in the list.
+fn listed(h: &Harness, name: &str) -> Pos2 {
+    let top = h.find("6 of 6 included").unwrap();
+    let list = Rect::from_x_y_ranges(0.0..=top.right() + 8.0, top.bottom()..=f32::INFINITY);
+    h.find_in(name, list).expect(name).center()
+}
+
+/// The names of a bus's tracks, in the project's order.
+fn held(h: &Harness, bus: &str) -> Vec<String> {
+    let project = h.project();
+    let within = |t: &audiostrada_core::Track| {
+        let parent = t.parent.and_then(|id| project.track(id));
+        parent.is_some_and(|b| b.name == bus)
+    };
+    let tracks = project.tracks.iter().filter(|t| within(t));
+    tracks.map(|t| t.name.clone()).collect()
+}
+
+#[test]
+fn tracks_are_dragged_from_a_bus_to_another_and_applied() {
+    let (mut h, tracks) = grouped_band("express-drag");
+    assert_eq!(held(&h, "Drums"), ["Kick", "Snare"]);
+
+    // Above the snare, then above the kick, in the same bus.
+    h.drag(listed(&h, "Guitar R"), listed(&h, "Snare"));
+    wait_prepared(&mut h);
+    h.settle();
+    assert_eq!(held(&h, "Drums"), ["Kick", "Guitar R", "Snare"]);
+    assert_eq!(held(&h, "Guitars"), ["Guitar L"], "kept with one track");
+    h.drag(listed(&h, "Snare"), listed(&h, "Kick"));
+    wait_prepared(&mut h);
+    h.settle();
+    assert_eq!(held(&h, "Drums"), ["Snare", "Kick", "Guitar R"]);
+
+    // A track alone, on the bottom of a bus's name: first in it.
+    h.drag(listed(&h, "Vocals"), listed(&h, "Guitars") + vec2(0.0, 6.0));
+    wait_prepared(&mut h);
+    h.settle();
+    assert_eq!(held(&h, "Guitars"), ["Vocals", "Guitar L"]);
+
+    let label = format!("Apply to {} tracks", tracks.len());
+    h.click(&label);
+    h.settle();
+    assert_eq!(h.last_step().as_deref(), Some("Express Mix"));
+    assert_eq!(held(&h, "Drums"), ["Snare", "Kick", "Guitar R"]);
+    assert_eq!(held(&h, "Guitars"), ["Vocals", "Guitar L"]);
+    let project = h.project();
+    let bus = project.tracks.iter().find(|t| t.name == "Guitars").unwrap();
+    assert_eq!(
+        bus.prepared.as_ref().unwrap().instrument,
+        "electric_guitar",
+        "prepared as guitars, whatever its first track"
+    );
+}
+
+#[test]
+fn a_bus_emptied_by_hand_takes_tracks_again() {
+    let (mut h, tracks) = grouped_band("express-drag-out");
+    let before = h.project();
+    for name in ["Guitar L", "Guitar R"] {
+        h.drag(listed(&h, name), listed(&h, "Thing"));
+        wait_prepared(&mut h);
+        h.settle();
+    }
+    assert!(h.find("1 bus(es): Drums").is_some());
+    assert!(h.find("Empty: drop a track here").is_some());
+    let project = h.project();
+    assert!(project.tracks.iter().all(|t| t.name != "Guitars"));
+    assert_eq!(project.track(tracks[3]).unwrap().parent, None);
+
+    h.drag(
+        listed(&h, "Guitar R"),
+        listed(&h, "Guitars") + vec2(0.0, 6.0),
+    );
+    wait_prepared(&mut h);
+    h.settle();
+    assert_eq!(held(&h, "Guitars"), ["Guitar R"]);
+    h.drag(listed(&h, "Guitar L"), listed(&h, "Guitar R"));
+    wait_prepared(&mut h);
+    h.settle();
+    assert_eq!(held(&h, "Guitars").len(), 2);
+
+    // Dropped outside the list, nothing moves.
+    let there = h.project();
+    h.drag(listed(&h, "Kick"), h.place("Cancel"));
+    h.settle();
+    assert_eq!(held(&h, "Drums"), ["Kick", "Snare"]);
+    assert_eq!(h.project().tracks.len(), there.tracks.len());
+    assert_eq!(there.tracks.len(), before.tracks.len());
+    h.click("Cancel");
+    assert!(held(&h, "Drums").is_empty(), "as it was");
+}
+
+/// The band's tracks out of the buses and its buses, in the project's order.
+fn on_top(h: &Harness, tracks: &[audiostrada_core::TrackId]) -> Vec<String> {
+    let project = h.project();
+    let ours = |t: &audiostrada_core::Track| {
+        let holds = |id: &audiostrada_core::TrackId| {
+            project.track(*id).is_some_and(|c| c.parent == Some(t.id))
+        };
+        t.parent.is_none() && (tracks.contains(&t.id) || tracks.iter().any(holds))
+    };
+    let top = project.tracks.iter().filter(|t| ours(t));
+    top.map(|t| t.name.clone()).collect()
+}
+
+#[test]
+fn tracks_out_of_the_buses_and_buses_are_dragged_into_any_order() {
+    let (mut h, tracks) = grouped_band("express-drag-top");
+    let before = h.project();
+    assert_eq!(on_top(&h, &tracks), ["Thing", "Drums", "Guitars", "Vocals"]);
+    let go = |h: &mut Harness, from: &str, to: &str, down: f32| {
+        h.drag(listed(h, from), listed(h, to) + vec2(0.0, down));
+        wait_prepared(h);
+        h.settle();
+    };
+    // Under the vocals, then between the two buses: on the top of the second one's name.
+    go(&mut h, "Thing", "Vocals", 24.0);
+    assert_eq!(on_top(&h, &tracks), ["Drums", "Guitars", "Vocals", "Thing"]);
+    go(&mut h, "Thing", "Guitars", -6.0);
+    assert_eq!(on_top(&h, &tracks), ["Drums", "Thing", "Guitars", "Vocals"]);
+    // A track taken out of its bus, right there.
+    go(&mut h, "Kick", "Thing", 0.0);
+    assert_eq!(
+        on_top(&h, &tracks),
+        ["Drums", "Kick", "Thing", "Guitars", "Vocals"]
+    );
+    assert_eq!(held(&h, "Drums"), ["Snare"]);
+    // A bus, with its tracks, above a track.
+    go(&mut h, "Guitars", "Kick", 0.0);
+    let last = ["Drums", "Guitars", "Kick", "Thing", "Vocals"];
+    assert_eq!(on_top(&h, &tracks), last);
+
+    h.click("Apply to 6 tracks");
+    h.settle();
+    assert_eq!(on_top(&h, &tracks), last);
+    h.app.doc.borrow_mut().history_mut().undo();
+    let order = |p: &audiostrada_core::Project| -> Vec<_> {
+        let ours = p.tracks.iter().filter(|t| tracks.contains(&t.id));
+        ours.map(|t| t.name.clone()).collect()
+    };
+    let names = order(&h.project());
+    assert_eq!(
+        names,
+        ["Thing", "Guitar R", "Guitar L", "Vocals", "Snare", "Kick"]
+    );
+    assert_ne!(names, order(&before), "the preview had its own order");
+}
+
+#[test]
+fn a_bus_proposed_is_renamed_in_the_list() {
+    let (mut h, tracks) = grouped_band("express-rename");
+    let bus = |h: &Harness| {
+        let project = h.project();
+        let parent = project.track(tracks[0]).unwrap().parent.unwrap();
+        project.track(parent).unwrap().name.clone()
+    };
+    h.double_click_at(listed(&h, "Drums"));
+    h.settle();
+    h.write("Batterie live");
+    h.press(egui::Key::Enter);
+    h.settle();
+    assert_eq!(bus(&h), "Batterie live");
+    assert!(h.find("2 bus(es): Batterie live, Guitars").is_some());
+
+    // Escape keeps the name, nothing typed gives the family's back.
+    h.double_click_at(listed(&h, "Guitars"));
+    h.settle();
+    h.write("No");
+    h.press(egui::Key::Escape);
+    h.settle();
+    assert!(h.find("2 bus(es): Batterie live, Guitars").is_some());
+    h.double_click_at(listed(&h, "Batterie live"));
+    h.settle();
+    h.write(" ");
+    h.press(egui::Key::Enter);
+    h.settle();
+    assert_eq!(bus(&h), "Drums");
+    h.double_click_at(listed(&h, "Drums"));
+    h.settle();
+    h.write("Batterie live");
+    h.press(egui::Key::Enter);
+    h.settle();
+
+    h.click("Apply to 6 tracks");
+    h.settle();
+    assert_eq!(bus(&h), "Batterie live");
+}
+
 #[test]
 fn every_control_of_the_check_of_the_tracks_answers() {
     let (mut h, _) = band("express-check-sweep");

@@ -270,10 +270,15 @@ style, then **Clean up**, **Bring out**, **Space** and, while the project has no
 console nor the buses, and there is no balance, width or headroom for the master.
 
 **Tracks** lists the tracks, under the buses they go into, with the **Group into buses** switch
-at the top: drag a bus to change their order. Each track has a switch (off, it is left as it is),
-its mute and solo, and its instrument. Click one to see what is proposed for it: where it goes in
-the mix (input gain, bus, space, echo, pan), its spectrum before and after, and the steps of each
-part, each with its switch and its amount (50 % is what is proposed).
+at the top: drag the buses and the tracks to arrange them, the project taking the order of the
+list. A track goes elsewhere in its bus, into another one (dropped on the bottom half of its
+name, it comes first) or out of the buses: above a bus (dropped on the top half of its name),
+below the last one, or beside a track that is in none. Double-click a bus to rename it. A bus you
+took tracks out of stays with a single one; emptied, it stays in the list to drop a track in
+again, but is not made. Each track has a switch (off, it is left as it is), its mute and solo,
+and its instrument. Click one to see what is proposed for it: where it goes in the mix (input
+gain, bus, space, echo, pan), its spectrum before and after, and the steps of each part, each
+with its switch and its amount (50 % is what is proposed).
 
 - **Gain staging**, always: each track's input gain first brings it to -18 dBFS where it plays,
   the level its console and its compressors expect; the thresholds proposed follow, and the level

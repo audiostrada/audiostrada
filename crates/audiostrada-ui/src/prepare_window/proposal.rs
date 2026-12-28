@@ -397,39 +397,48 @@ fn write_all(
     }
 }
 
-/// Makes the buses of `groups`; their keys and ids.
+/// Makes the buses of `groups`, named as arranged, and puts the tracks in `order`; the keys and
+/// ids of the buses.
 fn make(
     p: &mut Project,
     groups: &Groups,
-    instruments: &[(TrackId, Instrument)],
+    order: &[Item],
+    arranged: &Arranged,
 ) -> Vec<(&'static str, TrackId)> {
     let list: Vec<write::Group> = groups
         .iter()
         .map(|(key, tracks)| {
-            let family = tracks
-                .first()
-                .and_then(|t| instruments.iter().find(|i| i.0 == *t))
-                .map_or(Instrument::Other, |i| rules::bus_family(i.1));
-            let name = rules::GROUPS
-                .iter()
-                .find(|g| g.0 == *key)
-                .map_or("", |g| tr(g.1));
+            // By the bus, not by its tracks: any track can be dropped in it.
+            let family = Instrument::ALL
+                .into_iter()
+                .find(|i| rules::group(*i) == Some(*key))
+                .map_or(Instrument::Other, rules::bus_family);
             write::Group {
                 family: family.id().to_owned(),
-                name: name.to_owned(),
+                name: arranged.name(key).to_owned(),
                 tracks: tracks.clone(),
             }
         })
         .collect();
     let buses = write::make_groups(p, &list);
-    groups.iter().map(|g| g.0).zip(buses).collect()
+    let made: Vec<(&'static str, TrackId)> = groups.iter().map(|g| g.0).zip(buses).collect();
+    let ids: Vec<TrackId> = order
+        .iter()
+        .flat_map(|item| match item {
+            Item::Track(t) => vec![*t],
+            Item::Bus(key) => {
+                let bus = made.iter().filter(|m| m.0 == *key).map(|m| m.1);
+                let tracks = groups.iter().filter(|g| g.0 == *key).flat_map(|g| &g.1);
+                bus.chain(tracks.copied()).collect()
+            }
+        })
+        .collect();
+    write::order_tracks(p, &ids);
+    made
 }
 
 /// Takes the buses made back out: the tracks back where they were.
 fn unmake(p: &mut Project, made: &[(&'static str, TrackId)], rows: &[Row], structure: &[TrackId]) {
-    if made.is_empty() {
-        return;
-    }
     for (_, bus) in made {
         p.remove_track(*bus);
     }
@@ -514,6 +523,7 @@ impl PrepareWindow {
         let spaces_were = self.spaces_were.clone();
         let (console, off) = self.project_console;
         let (made, rows, structure) = (&self.made, &self.rows, &self.structure);
+        let arranged = !self.made_order.is_empty();
         let (spaces_saved, buses_were) = (&self.spaces_saved, &self.buses_were);
         let (switched, off_on) = &self.off_was;
         let master = self.master_saved.clone();
@@ -522,7 +532,9 @@ impl PrepareWindow {
             p.console = console;
             p.console_off = off;
             (p.master.inserts, p.master.headroom) = master;
-            unmake(p, made, rows, structure);
+            if arranged {
+                unmake(p, made, rows, structure);
+            }
             for row in rows.iter().filter(|r| r.group.is_none()) {
                 put_back(p, row);
             }
@@ -555,6 +567,7 @@ impl PrepareWindow {
         });
         self.made.clear();
         self.made_for.clear();
+        self.made_order.clear();
     }
 
     /// Before: what an earlier Express Mix applied is heard off too, the hand's changes kept.
@@ -581,48 +594,6 @@ impl PrepareWindow {
         r.console
     }
 
-    /// The instruments of the tracks measured.
-    pub(super) fn instruments(&self) -> Vec<(TrackId, Instrument)> {
-        self.rows
-            .iter()
-            .filter_map(|row| match &row.state {
-                State::Ready(r) => Some((row.track, r.instrument)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The buses proposed: the groups of at least two tracks kept that are in no bus yet, in
-    /// the order set, each with its tracks in the usual order of their instruments.
-    pub(super) fn groups(&self) -> Groups {
-        if !self.grouping {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for &key in &self.group_order {
-            let mut tracks: Vec<(usize, TrackId)> = self
-                .rows
-                .iter()
-                .filter_map(|row| {
-                    let State::Ready(r) = &row.state else {
-                        return None;
-                    };
-                    let place = Instrument::ALL.iter().position(|i| *i == r.instrument)?;
-                    (row.included
-                        && row.bus.is_none()
-                        && row.saved.parent.is_none()
-                        && rules::group(r.instrument) == Some(key))
-                    .then_some((place, row.track))
-                })
-                .collect();
-            if tracks.len() >= 2 {
-                tracks.sort_by_key(|t| t.0);
-                out.push((key, tracks.into_iter().map(|t| t.1).collect()));
-            }
-        }
-        out
-    }
-
     /// Keeps a row for each bus made, measured once its tracks are heard: a new row, or the
     /// same one with the bus's new id (measured again if it holds other tracks).
     fn sync_groups(&mut self, doc: &Document) {
@@ -642,7 +613,11 @@ impl PrepareWindow {
                 .unwrap_or_default();
             if let Some(row) = self.rows.iter_mut().find(|r| r.group == Some(key)) {
                 row.track = bus;
-                if row.bus.as_ref().is_none_or(|b| b.members != members) {
+                let same = |b: &Bus| {
+                    b.members.len() == members.len()
+                        && members.iter().all(|t| b.members.contains(t))
+                };
+                if !row.bus.as_ref().is_some_and(same) {
                     row.state = State::Queued;
                     row.heard = false;
                     row.level_of.clear();
@@ -810,8 +785,9 @@ impl PrepareWindow {
             return true;
         }
         let groups = self.groups();
-        let rebuild = groups != self.made_for;
-        let instruments = self.instruments();
+        let order = self.order(&groups);
+        let rebuild = groups != self.made_for || order != self.made_order;
+        let arranged = &self.arranged;
         let plan = self.plan(doc, mode);
         let console = self.written_console(mode);
         let (rows, structure) = (&self.rows, &self.structure);
@@ -824,7 +800,13 @@ impl PrepareWindow {
         doc.history_mut().modify_unrecorded(|p| {
             if rebuild {
                 unmake(p, &made, rows, structure);
-                made = make(p, &groups, &instruments);
+                made = make(p, &groups, &order, arranged);
+            }
+            for (key, bus) in &made {
+                let name = arranged.name(key);
+                if let Some(t) = p.track_mut(*bus).filter(|t| t.name != name) {
+                    name.clone_into(&mut t.name);
+                }
             }
             for row in rows.iter().filter(|r| r.group.is_none()) {
                 if !plan.iter().any(|x| x.0 == row.track) {
@@ -867,6 +849,7 @@ impl PrepareWindow {
         if rebuild {
             self.made = made;
             self.made_for = groups;
+            self.made_order = order;
             self.sync_groups(doc);
             self.dirty = true;
         }
@@ -876,7 +859,7 @@ impl PrepareWindow {
     /// Writes every track's ticked steps, and the buses grouping them, in one undo step.
     pub(super) fn apply(&mut self, doc: &mut Document, mode: Mode) {
         let groups = self.groups();
-        let instruments = self.instruments();
+        let order = self.order(&groups);
         let plan = self.plan(doc, mode);
         let console = self.written_console(mode);
         let lowered = self.lowered();
@@ -895,11 +878,12 @@ impl PrepareWindow {
         let remembered = self.remembered(doc.project());
         self.restore(doc);
         let off = self.off_was.0.is_some();
+        let arranged = &self.arranged;
         doc.history_mut().edit(tr("Express Mix"), |p| {
             if off {
                 write::switch(p, true);
             }
-            let made = make(p, &groups, &instruments);
+            let made = make(p, &groups, &order, arranged);
             // The buses made again have new ids.
             let plan: Vec<_> = plan
                 .into_iter()

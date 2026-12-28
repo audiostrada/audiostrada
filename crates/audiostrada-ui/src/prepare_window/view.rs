@@ -394,7 +394,7 @@ impl PrepareWindow {
 
     /// The overview's entry, then every track: whether it is prepared, its mute and solo, its
     /// instrument; a click shows what is proposed for it. Grouped, the buses proposed head
-    /// their tracks, and are dragged to change their order.
+    /// their tracks; both are dragged to be arranged.
     pub(super) fn list(&mut self, ui: &mut Ui, p: &Palette, doc: &mut Document, mode: Mode) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if mode.brings_out() {
@@ -409,7 +409,7 @@ impl PrepareWindow {
                 ui.label(RichText::new(tr("Group into buses")).font(theme::strong(12.0)))
                     .on_hover_text(tr(
                         "Each family of two tracks or more in a bus of its own, shown below: \
-                         drag the buses to change their order",
+                         drag the buses and the tracks to arrange them, double-click a bus to rename it",
                     ));
             });
             ui.add_space(4.0);
@@ -447,39 +447,79 @@ impl PrepareWindow {
         );
         ui.add_space(4.0);
         let strengths = (self.clean, self.bring, self.flavor);
-        let groups = self.groups();
-        let grouped: Vec<TrackId> = groups.iter().flat_map(|g| g.1.clone()).collect();
+        let groups = self.listed();
+        let top = self.top();
         let mut opened = None;
         let mut changed = false;
-        let mut moved = None;
+        let mut dropped = None;
+        let mut renamed = None;
+        let movable: Vec<bool> = self.rows.iter().map(|r| self.can_move(r)).collect();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                for (key, tracks) in &groups {
-                    let row = self.rows.iter().position(|r| r.group == Some(*key));
-                    let from = self.group_order.iter().position(|k| k == key).unwrap_or(0);
+                let mut zones = Vec::new();
+                for (at, item) in top.iter().enumerate() {
+                    let key = match *item {
+                        Item::Bus(key) => key,
+                        Item::Track(track) => {
+                            let Some(k) = self.rows.iter().position(|r| r.track == track) else {
+                                continue;
+                            };
+                            let shown = (self.view == View::Track(k), movable[k]);
+                            let row = &mut self.rows[k];
+                            let line = ui.vertical(|ui| {
+                                track_row(ui, p, doc, row, k, shown, mode, strengths)
+                            });
+                            zones.push(Zone {
+                                rect: line.response.rect,
+                                on: Spot::Alone { at },
+                            });
+                            if line.inner.0 {
+                                opened = Some(k);
+                            }
+                            changed |= line.inner.1;
+                            continue;
+                        }
+                    };
+                    let tracks = groups
+                        .iter()
+                        .find(|g| g.0 == key)
+                        .map_or(&[][..], |g| g.1.as_slice());
+                    let row = self.rows.iter().position(|r| r.group == Some(key));
                     let busy = row.is_some_and(|k| {
                         !matches!(self.rows[k].state, State::Ready(_) | State::Failed(_))
                     });
                     let shown = row.is_some_and(|k| self.view == View::Track(k));
-                    let header = group_header(ui, p, key, from, shown, busy);
-                    if header.clicked
-                        && let Some(k) = row
+                    let note = if tracks.is_empty() {
+                        Some(tr("Empty: drop a track here"))
+                    } else {
+                        busy.then(|| tr("Listening…"))
+                    };
+                    let name = self.arranged.name(key);
+                    let header = group_header(ui, p, key, name, shown, note);
+                    zones.push(Zone {
+                        rect: header.rect,
+                        on: Spot::Header { key, at },
+                    });
+                    if header.double_clicked() {
+                        self.renaming = Some((key, name.to_owned()));
+                    } else if header.clicked() && row.is_some() {
+                        opened = row;
+                    }
+                    if let Some((_, text)) = self.renaming.as_mut().filter(|r| r.0 == key)
+                        && let Some(name) = rename_bus(ui, header.rect, key, text)
                     {
-                        opened = Some(k);
+                        renamed = Some((key, name));
                     }
-                    if let Some(dragged) = header.dropped {
-                        moved = Some((dragged, from));
-                    }
-                    for t in tracks {
+                    for (place, t) in tracks.iter().enumerate() {
                         let Some(k) = self.rows.iter().position(|r| r.track == *t) else {
                             continue;
                         };
-                        let shown = self.view == View::Track(k);
+                        let shown = (self.view == View::Track(k), movable[k]);
                         let row = &mut self.rows[k];
-                        ui.horizontal(|ui| {
-                            ui.add_space(16.0);
+                        let line = ui.horizontal(|ui| {
+                            ui.add_space(INDENT);
                             let (open, edit) =
                                 track_row(ui, p, doc, row, k, shown, mode, strengths);
                             if open {
@@ -487,28 +527,35 @@ impl PrepareWindow {
                             }
                             changed |= edit;
                         });
+                        zones.push(Zone {
+                            rect: line.response.rect,
+                            on: Spot::Track { key, place, at },
+                        });
                     }
                     ui.add_space(4.0);
                 }
-                for (k, row) in self.rows.iter_mut().enumerate() {
-                    if row.group.is_some() || grouped.contains(&row.track) {
-                        continue;
-                    }
-                    let shown = self.view == View::Track(k);
-                    let (open, edit) = track_row(ui, p, doc, row, k, shown, mode, strengths);
-                    if open {
-                        opened = Some(k);
-                    }
-                    changed |= edit;
+                if matches!(top.last(), Some(Item::Bus(_)))
+                    && egui::DragAndDrop::has_payload_of_type::<Item>(ui.ctx())
+                {
+                    zones.push(Zone {
+                        rect: loose_strip(ui, p),
+                        on: Spot::End { at: top.len() },
+                    });
                 }
+                dropped = self.follow_drag(ui, p, &zones);
             });
-        if let Some((from, to)) = moved
-            && from != to
-            && from < self.group_order.len()
-        {
-            let key = self.group_order.remove(from);
-            self.group_order.insert(to.min(self.group_order.len()), key);
-            changed = true;
+        if let Some((item, to)) = dropped {
+            changed |= self.arrange(item, to);
+        }
+        if let Some((key, name)) = renamed {
+            self.renaming = None;
+            if let Some(name) = name {
+                self.arranged.rename(key, &name);
+                if let Some(row) = self.rows.iter_mut().find(|r| r.group == Some(key)) {
+                    self.arranged.name(key).clone_into(&mut row.name);
+                }
+                changed = true;
+            }
         }
         if let Some(k) = opened {
             self.view = View::Track(k);
@@ -532,10 +579,7 @@ impl PrepareWindow {
         let names: Vec<String> = groups
             .iter()
             .map(|(key, members)| {
-                let name = rules::GROUPS
-                    .iter()
-                    .find(|g| g.0 == *key)
-                    .map_or("", |g| tr(g.1));
+                let name = self.arranged.name(key);
                 if !tracks {
                     return name.to_owned();
                 }
@@ -711,8 +755,7 @@ impl PrepareWindow {
             self.made_for
                 .iter()
                 .find(|g| g.1.contains(&row.track))
-                .and_then(|g| rules::GROUPS.iter().find(|x| x.0 == g.0))
-                .map(|g| tr(g.1))
+                .map(|g| self.arranged.name(g.0).to_owned())
         });
         let mut changed = false;
         let Some(row) = self.rows.get_mut(k) else {
@@ -762,7 +805,7 @@ impl PrepareWindow {
                                 &mut c[1],
                                 p,
                                 (planned.as_ref(), shift),
-                                group,
+                                group.as_deref(),
                                 bus.is_some(),
                             );
                         });

@@ -86,13 +86,23 @@ pub(super) fn track_row(
     doc: &mut Document,
     row: &mut Row,
     k: usize,
-    shown: bool,
+    (shown, movable): (bool, bool),
     mode: Mode,
     strengths: Doses,
 ) -> (bool, bool) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    let sense = if movable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), sense);
+    if movable {
+        response.dnd_set_drag_payload(Item::Track(row.track));
+    }
     let painter = ui.painter().clone();
-    let fill = if shown {
+    let fill = if response.dragged() {
+        theme::mix(p.surface, row.color, 0.3)
+    } else if shown {
         theme::mix(p.surface, row.color, 0.22)
     } else if response.hovered() {
         p.hover
@@ -670,25 +680,18 @@ pub(super) fn style_tiles(ui: &mut Ui, p: &Palette, current: Character) -> Optio
     picked
 }
 
-/// A bus proposed, heading its tracks in the list: what was clicked, and the bus dropped on it.
-pub(super) struct Header {
-    pub(super) clicked: bool,
-    pub(super) dropped: Option<usize>,
-}
-
-/// A bus proposed in the list: its grip, its name, its place `index` in the order (carried
-/// when it is dragged onto another).
+/// A bus proposed, heading its tracks in the list: its grip and its name, `note` at its right.
 pub(super) fn group_header(
     ui: &mut Ui,
     p: &Palette,
-    key: &str,
-    index: usize,
+    key: &'static str,
+    name: &str,
     shown: bool,
-    busy: bool,
-) -> Header {
+    note: Option<&str>,
+) -> Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
-    response.dnd_set_drag_payload(index);
+    response.dnd_set_drag_payload(Item::Bus(key));
     let painter = ui.painter_at(rect);
     let fill = if response.dragged() {
         theme::mix(p.surface, p.accent, 0.25)
@@ -720,11 +723,8 @@ pub(super) fn group_header(
             p.weak,
         );
     }
-    let name = rules::GROUPS
-        .iter()
-        .find(|g| g.0 == key)
-        .map_or("", |g| tr(g.1));
-    let title = painter.text(
+    let room = rect.with_max_x(rect.right() - if note.is_some() { 160.0 } else { 40.0 });
+    let title = painter.with_clip_rect(room).text(
         pos2(rect.left() + 24.0, rect.center().y),
         Align2::LEFT_CENTER,
         name,
@@ -732,36 +732,63 @@ pub(super) fn group_header(
         p.text,
     );
     painter.text(
-        pos2(title.right() + 8.0, rect.center().y),
+        pos2(title.right().min(room.right()) + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         tr("BUS"),
         theme::strong(9.0),
         p.weak,
     );
-    if busy {
+    if let Some(note) = note {
         painter.text(
             rect.right_center() - vec2(10.0, 0.0),
             Align2::RIGHT_CENTER,
-            tr("Listening…"),
+            note,
             FontId::proportional(10.0),
             p.weak,
         );
     }
-    if response.dnd_hover_payload::<usize>().is_some() {
-        painter.line_segment(
-            [rect.left_top(), rect.right_top()],
-            Stroke::new(2.0, p.accent),
-        );
-    }
-    let dropped = response.dnd_release_payload::<usize>().map(|d| *d);
-    let response = response
+    response
         .on_hover_text(tr(
-            "Drag to change the order of the buses; click to see its proposal",
+            "Drag to move the bus; click to see its proposal, double-click to rename it",
         ))
-        .on_hover_cursor(egui::CursorIcon::Grab);
-    Header {
-        clicked: response.clicked(),
-        dropped,
+        .on_hover_cursor(egui::CursorIcon::Grab)
+}
+
+/// The field over a bus's name while it is renamed: Enter or a click elsewhere keeps the text,
+/// Escape leaves the name as it was. Once done, the name to give, if any.
+pub(super) fn rename_bus(
+    ui: &mut Ui,
+    header: Rect,
+    key: &str,
+    text: &mut String,
+) -> Option<Option<String>> {
+    let id = ui.scope_id().with(("rename-bus", key));
+    let field = Rect::from_min_max(
+        header.left_top() + vec2(20.0, 3.0),
+        header.right_bottom() - vec2(6.0, 3.0),
+    );
+    // A child of its own: the rows under it stay where they are.
+    let response = ui
+        .new_child(egui::UiBuilder::new().max_rect(field))
+        .add_sized(
+            field.size(),
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .font(theme::strong(12.0)),
+        );
+    if !response.has_focus() && !response.lost_focus() {
+        response.request_focus();
+        // The whole name selected, to type a new one.
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let ends = [0, text.chars().count()].map(egui::text::CCursor::new);
+        let range = egui::text::CCursorRange::two(ends[0], ends[1]);
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), id);
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        Some(None)
+    } else {
+        response.lost_focus().then(|| Some(text.clone()))
     }
 }
 

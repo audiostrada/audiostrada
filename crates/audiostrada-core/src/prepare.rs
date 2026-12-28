@@ -235,6 +235,28 @@ pub fn make_groups(project: &mut Project, groups: &[Group]) -> Vec<TrackId> {
     buses
 }
 
+/// Puts the tracks of `order` in that order, in the places they hold together: the others stay
+/// where they are.
+pub fn order_tracks(project: &mut Project, order: &[TrackId]) {
+    let place = |id: TrackId| order.iter().position(|t| *t == id);
+    let tracks = std::mem::take(&mut project.tracks);
+    let mut sorted: Vec<_> = tracks
+        .iter()
+        .filter(|t| place(t.id).is_some())
+        .cloned()
+        .collect();
+    sorted.sort_by_key(|t| place(t.id));
+    let mut sorted = sorted.into_iter();
+    project.tracks = tracks
+        .into_iter()
+        .map(|t| match place(t.id) {
+            Some(_) => sorted.next().unwrap_or(t),
+            None => t,
+        })
+        .collect();
+    routing::normalize_order(project);
+}
+
 /// The channel strip modules a preparation sets.
 pub const MODULES: [&str; 4] = ["filters", "gate", "eq", "comp"];
 
@@ -1443,6 +1465,27 @@ mod tests {
         let bus = p.track(buses[0]).unwrap();
         assert_eq!(bus.kind, TrackKind::Bus);
         assert_eq!(bus.prepared.as_ref().unwrap().instrument, "drums");
+    }
+
+    #[test]
+    fn tracks_put_in_order_leave_the_others_in_place() {
+        let mut p = Project::new("t", 48_000);
+        let bass = p.add_track("Bass");
+        let midi = p.add_track("Midi");
+        let kick = p.add_track("Kick");
+        let snare = p.add_track("Snare");
+        let vox = p.add_track("Vox");
+        let groups = [Group {
+            family: "drums".into(),
+            name: "Drums".into(),
+            tracks: vec![kick, snare],
+        }];
+        let bus = make_groups(&mut p, &groups)[0];
+        let ids = |p: &Project| p.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&p), [bass, midi, bus, kick, snare, vox]);
+        order_tracks(&mut p, &[vox, bus, kick, snare, bass]);
+        assert_eq!(ids(&p), [vox, midi, bus, kick, snare, bass]);
+        assert_eq!(p.track(kick).unwrap().parent, Some(bus));
     }
 
     #[test]

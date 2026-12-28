@@ -285,11 +285,16 @@ change ni la console du projet ni les bus, et il n'y a ni balance, ni largeur, n
 master.
 
 **Pistes** liste les pistes, sous les bus où elles vont, avec l'interrupteur **Regrouper en bus**
-en haut : faites glisser un bus pour changer leur ordre. Chaque piste a son interrupteur (coupé,
-elle reste comme elle est), son mute et son solo, et son instrument. Cliquez sur l'une pour voir
-ce qui lui est proposé : sa place dans le mix (gain d'entrée, bus, espace, écho, pan), son spectre
-avant et après, et les étapes de chaque partie, chacune avec son interrupteur et son dosage (50 %
-est ce qui est proposé).
+en haut : faites glisser les bus et les pistes pour les ranger, le projet prenant l'ordre de la
+liste. Une piste va ailleurs dans son bus, dans un autre (déposée sur la moitié basse de son nom,
+elle y est la première) ou hors des bus : au-dessus d'un bus (déposée sur la moitié haute de son
+nom), sous le dernier, ou à côté d'une piste qui n'est dans aucun. Double-cliquez sur un bus pour
+le renommer. Un bus dont vous avez retiré des pistes reste avec une seule ; vidé, il reste dans
+la liste pour y déposer une piste à nouveau, mais n'est pas créé. Chaque piste a son interrupteur
+(coupé, elle reste comme elle est), son mute et son solo, et son instrument. Cliquez sur l'une
+pour voir ce qui lui est proposé : sa place dans le mix (gain d'entrée, bus, espace, écho, pan),
+son spectre avant et après, et les étapes de chaque partie, chacune avec son interrupteur et son
+dosage (50 % est ce qui est proposé).
 
 - **Gain staging**, toujours : le gain d'entrée de chaque piste l'amène d'abord à -18 dBFS là où
   elle joue, le niveau qu'attendent sa console et ses compresseurs ; les seuils proposés suivent,
