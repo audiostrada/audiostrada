@@ -1,5 +1,8 @@
 [advisories]
-ignore = []
+ignore = [
+    # zbus 5, only used for accessibility on Linux: remove once accesskit_unix takes zbus 6.9.
+    "RUSTSEC-2026-0724",
+]
 # Unmaintained crates only matter among our own dependencies, not deep in egui or winit.
 unmaintained = "workspace"
 
