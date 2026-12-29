@@ -564,10 +564,7 @@ fn exports_without_the_master_effects_when_asked_and_leaves_them_in_the_project(
             ..ExportSettings::default()
         };
         doc.start_export(settings, &dir.join(name)).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-            doc.update();
-        }
+        finish_renders(&mut doc);
         let mix = audiostrada_media::load(&dir.join(name)).unwrap();
         mix.channel(0).iter().fold(0.0f32, |p, s| p.max(s.abs()))
     };
@@ -597,10 +594,7 @@ fn exports_mix_and_stems_then_freezes() {
         ..ExportSettings::default()
     };
     doc.start_export(settings, &dir.join("Song.wav")).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     let mix = audiostrada_media::load(&dir.join("Song.flac")).unwrap();
     assert_eq!(mix.frames(), 9600 + 4800);
     let peak = mix.channel(0).iter().fold(0.0f32, |p, s| p.max(s.abs()));
@@ -614,10 +608,7 @@ fn exports_mix_and_stems_then_freezes() {
 
     let t = doc.project().tracks[0].id;
     doc.freeze(t).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     let frozen = doc.project().tracks[0].frozen.expect("frozen");
     assert!(doc.project().sources.contains_key(&frozen.source));
     assert_eq!(doc.history().undo_label(), Some("Freeze track"));
@@ -651,10 +642,7 @@ fn render_queue_keeps_the_project_as_queued() {
     assert_eq!(doc.queued_exports().len(), 2);
     doc.render_queue().unwrap();
     assert!(doc.queued_exports().is_empty());
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     let peak = |name: &str| {
         let audio = audiostrada_media::load(&dir.join(name)).unwrap();
         audio.channel(0).iter().fold(0.0f32, |p, s| p.max(s.abs()))
@@ -1083,19 +1071,13 @@ fn normalizes_bounces_and_exports_one_track() {
     doc.normalize_clips(&[clip], -6.0206);
     let gain = doc.project().tracks[0].clips[0].gain_db;
     assert!((gain - 6.0206).abs() < 0.01, "0.25 peak up to 0.5: {gain}");
-    let run = |doc: &mut Document| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-            doc.update();
-        }
-    };
     let t = doc.project().tracks[0].id;
     let settings = ExportSettings {
         tail: 0.0,
         ..ExportSettings::default()
     };
     doc.export_track(t, settings, &dir.join("one.wav")).unwrap();
-    run(&mut doc);
+    finish_renders(&mut doc);
     let one = audiostrada_media::load(&dir.join("one.wav")).unwrap();
     let peak = one.channel(0).iter().fold(0.0f32, |p, s| p.max(s.abs()));
     assert!(
@@ -1104,7 +1086,7 @@ fn normalizes_bounces_and_exports_one_track() {
     );
 
     doc.bounce(t).unwrap();
-    run(&mut doc);
+    finish_renders(&mut doc);
     let tracks = &doc.project().tracks;
     assert_eq!(tracks.len(), 3);
     assert!(tracks[0].mute, "original muted");
@@ -1141,17 +1123,11 @@ fn strips_heals_consolidates_and_reverses() {
     assert_eq!(doc.heal(&[t], 0, 19_200), 1);
     assert_eq!(doc.project().tracks[0].clips[0].length, 19_200);
 
-    let run = |doc: &mut Document| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-            doc.update();
-        }
-    };
     doc.history_mut().edit("Split", |p| {
         audiostrada_core::edit::split(p, 9600, &[]);
     });
     doc.consolidate(&[(t, 0, 19_200)]).unwrap();
-    run(&mut doc);
+    finish_renders(&mut doc);
     let clips = &doc.project().tracks[0].clips;
     assert_eq!(clips.len(), 1, "one clip in place of two");
     assert_eq!((clips[0].start, clips[0].length), (0, 19_200));
@@ -1165,7 +1141,7 @@ fn strips_heals_consolidates_and_reverses() {
     );
 
     doc.process_clips(&[id], &Process::Reverse).unwrap();
-    run(&mut doc);
+    finish_renders(&mut doc);
     let c = &doc.project().tracks[0].clips[0];
     assert_ne!(c.source, source);
     let path = doc.project().sources[&c.source].path.clone();
@@ -1194,10 +1170,7 @@ fn two_mono_tracks_become_one_stereo_track() {
     assert!(doc.wait_loaded(Duration::from_secs(10)));
     let ids: Vec<TrackId> = doc.project().tracks.iter().map(|t| t.id).collect();
     doc.make_stereo(ids[0], ids[1]).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     let tracks = &doc.project().tracks;
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].name, "OH");
@@ -1289,10 +1262,7 @@ fn folders_freeze_with_their_content() {
     });
     let folder = folder.unwrap();
     doc.freeze(folder).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     let frozen = doc
         .project()
         .track(folder)
@@ -1592,10 +1562,7 @@ fn stems_of_tracks_with_one_name_get_a_file_each() {
         ..ExportSettings::default()
     };
     doc.start_export(settings, &dir.join("Song.wav")).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
-        doc.update();
-    }
+    finish_renders(&mut doc);
     assert!(dir.join("Song - take.wav").exists());
     assert!(dir.join("Song - take (2).wav").exists());
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1843,12 +1810,14 @@ fn with_plugin_outputs(name: &str) -> (PathBuf, Document, [TrackId; 3]) {
     (dir, doc, ids)
 }
 
+/// Updates until every render is written, leaving the processor to them meanwhile.
 fn finish_renders(doc: &mut Document) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while doc.export_progress().is_some() && std::time::Instant::now() < deadline {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while doc.export_progress().is_some() {
+        assert!(std::time::Instant::now() < deadline, "still rendering");
         doc.update();
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(doc.export_progress().is_none());
 }
 
 #[test]
