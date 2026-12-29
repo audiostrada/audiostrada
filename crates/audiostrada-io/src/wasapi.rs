@@ -245,7 +245,7 @@ fn audio_thread(
     ready: &mpsc::Sender<Result<StreamInfo, IoError>>,
     callback: &mpsc::Receiver<Box<dyn AudioCallback>>,
 ) {
-    let _ = wasapi::initialize_mta();
+    let com = wasapi::initialize_mta().is_ok();
     if let Err(e) =
         audiostrada_rt::thread::promote_current_thread(audiostrada_rt::thread::AUDIO_PRIORITY)
     {
@@ -254,22 +254,23 @@ fn audio_thread(
     match Session::open(config, Arc::clone(&status)) {
         Ok(mut session) => {
             let _ = ready.send(Ok(session.info.clone()));
-            let Ok(callback) = callback.recv() else {
-                wasapi::deinitialize();
-                return;
-            };
-            session.runner.set_callback(callback);
-            if let Err(e) = session.run(running) {
-                tracing::error!("WASAPI stream stopped: {e}");
-                status.set_failed();
+            if let Ok(callback) = callback.recv() {
+                session.runner.set_callback(callback);
+                if let Err(e) = session.run(running) {
+                    tracing::error!("WASAPI stream stopped: {e}");
+                    status.set_failed();
+                }
+                session.stop();
             }
-            session.stop();
         }
         Err(e) => {
             let _ = ready.send(Err(e));
         }
     }
-    wasapi::deinitialize();
+    if com {
+        // SAFETY: balances the initialization above; the session and its objects are dropped.
+        unsafe { wasapi::deinitialize() };
+    }
 }
 
 struct Session {
