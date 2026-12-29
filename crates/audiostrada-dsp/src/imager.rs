@@ -207,6 +207,7 @@ impl Effect for Imager {
         self.side_hp = [Biquad::default(); 2];
         self.sums = [0.0; 3];
         self.haas.fill(0.0);
+        self.haas_at = 0;
     }
 
     fn meters(&self, out: &mut [f32]) {

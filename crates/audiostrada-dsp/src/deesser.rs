@@ -231,6 +231,7 @@ impl Effect for DeEsser {
         for line in &mut self.delay {
             line.fill(0.0);
         }
+        self.at = 0;
     }
 
     fn latency(&self) -> u32 {

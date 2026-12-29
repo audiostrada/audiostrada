@@ -583,6 +583,30 @@ mod tests {
     }
 
     #[test]
+    fn every_effect_survives_a_lower_sample_rate() {
+        // By share of each parameter's range: its default, then both ends.
+        for (info, share) in EFFECTS
+            .iter()
+            .flat_map(|info| [None, Some(0.0), Some(1.0)].map(|share| (info, share)))
+        {
+            let mut effect = create(info.id).unwrap();
+            for (i, p) in info.params.iter().enumerate() {
+                let value = share.map_or(p.default, |s: f32| p.min + (p.max - p.min) * s);
+                effect.set_param(i, value);
+            }
+            for rate in [192_000, 96_000, 44_100] {
+                effect.prepare(rate, 512);
+                effect.midi(&MidiEvent::note_on(0, 0, 60, 100));
+                // Long enough for positions beyond the end of the next, shorter lines.
+                for _ in 0..rate / 512 / 5 {
+                    let (mut l, mut r) = ([0.25; 512], [-0.25; 512]);
+                    effect.process(&mut l, &mut r);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_effect_has_a_family_and_a_description() {
         for info in EFFECTS.iter() {
             // The channel strip lives on the strips, not in the browser.
