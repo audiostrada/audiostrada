@@ -424,3 +424,18 @@ fn a_midi_device_unplugged_is_told_once() {
     let count = h.texts.iter().filter(|t| t.0 == said).count();
     assert_eq!(count, 1, "its input and its output share a name");
 }
+
+#[test]
+fn floating_windows_step_behind_the_main_one_for_a_dialog_but_not_for_a_clips_editor() {
+    let mut h = Harness::with_song("editor-under-windows");
+    let keys = named(&h.app.doc.borrow(), &["Keys"])[0];
+    let clip = h.project().track(keys).unwrap().clips[0].id;
+    h.app.views.borrow_mut().timeline.selection = vec![clip];
+    h.act(Action::NoteEditor);
+    h.settle();
+    assert!(h.app.views.borrow().timeline.note_editor_open());
+    assert!(!crate::covered_by_dialog(&h.ctx));
+    h.act(Action::CommandPalette);
+    h.settle();
+    assert!(crate::covered_by_dialog(&h.ctx));
+}

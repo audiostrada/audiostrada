@@ -2147,8 +2147,8 @@ pub(crate) enum Floating {
     Dialog,
 }
 
-/// Whether the main window shows a menu, a popup or a dialog that floating windows must not
-/// cover, as of its last frame.
+/// Whether the main window shows a dialog that floating windows must not cover, as of its last
+/// frame.
 static MAIN_COVERED: AtomicBool = AtomicBool::new(false);
 
 /// Linux: whether AudioStrada or one of its plugin windows is the active window.
@@ -2160,6 +2160,12 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+/// The main window shows a dialog drawn inside it. A clip's editor is not one: the floating
+/// windows stay over it.
+fn covered_by_dialog(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// Lowers the floating windows under a window showing a menu or a dialog (Linux): those over
 /// one of its menus (see [`windowing::stepping_aside`]) or, for a dialog drawn inside the main
 /// window, all of them drop to the normal level, then that window comes to the front once. On
@@ -2168,13 +2174,7 @@ fn uncover_main(ctx: &egui::Context) {
     if cfg!(windows) {
         return;
     }
-    let dialog = ctx.memory(|m| {
-        m.top_modal_layer().is_some()
-            || m.areas()
-                .visible_layer_ids()
-                .iter()
-                .any(|l| l.order == egui::Order::Middle)
-    });
+    let dialog = covered_by_dialog(ctx);
     if cfg!(target_os = "macos") {
         if MAIN_COVERED.swap(dialog, Ordering::Relaxed) != dialog {
             ctx.request_repaint();
