@@ -269,7 +269,8 @@ fn captures_are_browsed_downloaded_and_loaded_where_they_belong() {
     h.wait("an answer", |h| {
         h.texts
             .iter()
-            .any(|t| t.0.contains("127.0.0.1") || t.0.contains("proxy") || t.0.contains("refused"))
+            // The system tells why in its own language.
+            .any(|t| t.0.contains("127.0.0.1") || t.0.contains("proxy") || t.0.contains("os error"))
     });
     h.click("Sign out");
     assert!(h.find("Sign in to TONE3000…").is_some());
