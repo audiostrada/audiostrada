@@ -225,6 +225,11 @@ fn group(entries: Vec<Entry>, root: Option<&Path>) -> Vec<Pack> {
     packs
 }
 
+/// The library, read now (for a program that waits for it; the window uses `packs`).
+pub(crate) fn library() -> Vec<Pack> {
+    scan(crate::nam_library::load_dirs())
+}
+
 fn scan(dirs: Vec<PathBuf>) -> Vec<Pack> {
     let root = crate::nam_library::library_root();
     let mut packs = group(crate::nam_library::scan(dirs), root.as_deref());
@@ -287,6 +292,19 @@ pub fn category_of(folder: &Path) -> Option<Category> {
         let text = std::fs::read_to_string(f).ok()?;
         crate::nam_library::describe(f, &text).map(|e| Category::from_family(e.family))
     })
+}
+
+/// Whether a capture, or a folder of them, was made with its cabinet.
+pub(crate) fn has_cab(path: &Path) -> bool {
+    let category = if path.is_dir() {
+        category_of(path)
+    } else {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| crate::nam_library::describe(path, &text))
+            .map(|e| Category::from_family(e.family))
+    };
+    category == Some(Category::FullRig)
 }
 
 /// The library as last scanned, without starting a scan.

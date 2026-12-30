@@ -41,6 +41,10 @@ of a Strada-Drums track), `write_midi_clip` replaces or adds notes, `add_midi_cl
 clip, and `export_midi_file` / `import_midi_file` go through standard MIDI files. Ask it to vary
 a drum pattern from section to section, write a bass line or a chord progression.
 
+It sets up a rig to play live: `load_insert_file` loads an amp capture or an impulse response
+into Strada-Amp (`list_captures` lists the library, TONE3000 downloads included), and
+`set_track` chooses a track's hardware input, arms it and sets when it is heard.
+
 It arranges as you would on the timeline: `move_clips` (in time or to another track),
 `trim_clip`, `duplicate_clips`, `delete_clips` (with ripple), `set_clip` (gain, fades and their
 shape, mute, name, stretch, pitch) and `set_crossfade`. Each call is one undo step, and the audio

@@ -265,8 +265,22 @@ pub const CABS: [&str; 11] = [
     "Direct",
     "Impulse response",
 ];
-const DIRECT: usize = 9;
+/// The cabinet that lets the amp through as it is.
+pub const DIRECT: usize = 9;
 const IMPULSE: usize = 10;
+
+/// The parameters that make the rig play through the file of a slot.
+pub fn file_params(slot: &str) -> Vec<(String, f32)> {
+    match slot {
+        "amp" => vec![("amp".into(), 0.0)],
+        "ir" => vec![("cab".into(), IMPULSE as f32)],
+        _ if slot.starts_with("pedal") => {
+            let n = &slot["pedal".len()..];
+            vec![(format!("p{n}_type"), 12.0), (format!("p{n}_on"), 1.0)]
+        }
+        _ => Vec::new(),
+    }
+}
 
 /// Amp models: the loaded captures, then the built-in amps of `amp::MODELS`.
 pub const AMPS: [&str; 14] = [
