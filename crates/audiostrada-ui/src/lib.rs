@@ -1605,6 +1605,12 @@ impl AudioStradaApp {
     /// panel stays. Windows and macOS also ask the system (see `keep_windows_above`): egui
     /// may not have seen the minimize there.
     fn dock_minimized_panels(&mut self, ctx: &egui::Context) {
+        // Under X11 the window manager tells it (see `keep_windows_above`): egui still has a
+        // panel minimized for a while once it is back with the main window.
+        #[cfg(target_os = "linux")]
+        if screens::x11() {
+            return;
+        }
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             return;
         }
@@ -1932,6 +1938,9 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
     });
     if back {
         audiostrada_plugins::window::window_back_from_aside();
+    }
+    if ctx.input(|i| i.viewport().minimized == Some(true)) {
+        audiostrada_plugins::window::main_window_minimized();
     }
     let behind: Vec<String> = ASIDE.with(|a| {
         let a = a.borrow();

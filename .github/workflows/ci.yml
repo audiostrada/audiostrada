@@ -69,7 +69,7 @@ jobs:
         run: >
           sudo apt-get install -y xvfb &&
           xvfb-run -a -s "-noreset" cargo test --workspace --lib --locked --
-          --test-threads=1 plugin_windows_ floating_windows_stay_transient
+          --test-threads=1 plugin_windows_ floating_windows_stay_transient the_window_used_before
 
   # Optimized code paths (no debug assertions) and the benches, beside the builds.
   optimized:

@@ -272,9 +272,17 @@ mod imp {
         /// Titles of the windows maximized: the window manager forgets it while they are
         /// unmapped with the main window minimized.
         maximized: std::collections::HashSet<String>,
-        /// When the main window was last seen minimized: windows mapped again with it are
-        /// not brought to the front, as a window just opened is.
-        hidden_at: Option<std::time::Instant>,
+        /// The main window was last seen minimized, and when it was seen back: windows mapped
+        /// again with it are not brought to the front, as a window just opened is.
+        main_hidden: bool,
+        returned: Option<std::time::Instant>,
+        /// The panels seen minimized without the main window, and since when: those coming back
+        /// with it stay so for an instant.
+        alone: std::collections::HashMap<u32, std::time::Instant>,
+        /// AudioStrada's windows from the least to the most recently used, and the last one used
+        /// when a window just closed, which keeps the focus.
+        used: Vec<u32>,
+        before: Option<(std::time::Instant, u32)>,
         /// The last answer, given again for 100 ms while `behind` stays the same.
         last: Option<(std::time::Instant, Vec<String>, Followed)>,
         /// The menu last published (see [`publish_menu`]).
@@ -306,6 +314,11 @@ mod imp {
     /// opened from that menu, which [`follow_main`] brings to the front again on its next call.
     pub fn window_back_from_aside() {
         with_follower(|f| f.back = true);
+    }
+
+    /// The main window is minimized, which [`follow_main`] may not see if it comes back at once.
+    pub fn main_window_minimized() {
+        with_follower(|f| f.main_hidden = true);
     }
 
     /// A compositor runs: windows may be transparent.
@@ -387,7 +400,11 @@ mod imp {
                     reraise: false,
                     back: false,
                     maximized: Default::default(),
-                    hidden_at: None,
+                    main_hidden: false,
+                    returned: None,
+                    alone: Default::default(),
+                    used: Vec::new(),
+                    before: None,
                     last: None,
                     published: None,
                     dialog: false,
@@ -454,7 +471,10 @@ mod imp {
             let pid = std::process::id();
             let clients = cardinals(c, self.root, b"_NET_CLIENT_LIST");
             self.ours.retain(|w, _| clients.contains(w));
+            self.alone.retain(|w, _| clients.contains(w));
             self.transient.retain(|w, _| clients.contains(w));
+            let closed = self.skipped.iter().chain(self.used.last());
+            let closed = closed.copied().any(|w| !clients.contains(&w));
             self.skipped.retain(|w| clients.contains(w));
             let mut windows = Vec::new();
             for &w in &clients {
@@ -472,12 +492,11 @@ mod imp {
                 return Followed::default();
             };
             let main_hidden = cardinals(c, main, b"_NET_WM_STATE").contains(&hidden);
-            if main_hidden {
-                self.hidden_at = Some(std::time::Instant::now());
+            if std::mem::replace(&mut self.main_hidden, main_hidden) && !main_hidden {
+                self.returned = Some(std::time::Instant::now());
             }
-            let restoring = self
-                .hidden_at
-                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+            let returned = self.returned.map(|at| at.elapsed());
+            let restoring = returned.is_some_and(|t| t < std::time::Duration::from_secs(2));
             let mut opened = None;
             let skipped: Vec<u32> = SKIPPED.iter().filter_map(|n| atom(c, n)).collect();
             let maximize: Vec<u32> = [
@@ -511,7 +530,9 @@ mod imp {
                 }
                 let states = cardinals(c, w, b"_NET_WM_STATE");
                 let full = maximize.iter().all(|m| states.contains(m));
-                if self.skipped.insert(w) {
+                // Unmapped for a moment only: its states are lost all the same.
+                let lost = restoring && skipped.iter().any(|s| !states.contains(s));
+                if self.skipped.insert(w) || lost {
                     opened = Some(w);
                     let mut added: Vec<u32> = skipped
                         .iter()
@@ -537,7 +558,12 @@ mod imp {
                     self.maximized.remove(&name);
                 }
                 if !main_hidden && states.contains(&hidden) && panels.contains(&name) {
-                    minimized.push(name);
+                    let since = *self.alone.entry(w).or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= std::time::Duration::from_millis(300) {
+                        minimized.push(name);
+                    }
+                } else {
+                    self.alone.remove(&w);
                 }
             }
             let active_window = cardinals(c, self.root, b"_NET_ACTIVE_WINDOW")
@@ -562,6 +588,36 @@ mod imp {
                 && !behind.contains(&name_of(c, w).unwrap_or_default())
             {
                 activate(c, self.root, w);
+            }
+            // The windows mapped again with the main one take the focus it has just got back.
+            if returned.is_some_and(|t| t < std::time::Duration::from_millis(600))
+                && active
+                && active_window != main
+                && !main_hidden
+            {
+                activate(c, self.root, main);
+            }
+            // Mutter gives the focus to the main window when another one closes, whichever was
+            // used before.
+            self.used.retain(|w| clients.contains(w));
+            if closed && !main_hidden {
+                let before = self.used.last().filter(|&&w| w != main);
+                self.before = before.map(|&w| (std::time::Instant::now(), w));
+            }
+            if opened.is_some() {
+                self.before = None;
+            }
+            let before = self
+                .before
+                .filter(|(at, _)| at.elapsed() < std::time::Duration::from_millis(400));
+            if let Some((_, w)) = before {
+                if active_window == main {
+                    activate(c, self.root, w);
+                    self.before = None;
+                }
+            } else if active {
+                self.used.retain(|&w| w != active_window);
+                self.used.push(active_window);
             }
             self.reraise = lifted || std::mem::take(&mut self.back);
             let _ = c.flush();
@@ -606,6 +662,30 @@ mod imp {
         })
     }
 
+    /// The place of a window of that size centered on the active window, when it is one of
+    /// AudioStrada's besides the main one, on which the window manager centers it by itself.
+    fn over_opener(
+        connection: &RustConnection,
+        root: u32,
+        [width, height]: [u32; 2],
+    ) -> Option<[i32; 2]> {
+        let parent = u32::try_from(super::parent()).ok().filter(|&p| p != 0)?;
+        let opener = *cardinals(connection, root, b"_NET_ACTIVE_WINDOW").first()?;
+        let ours = |w| cardinals(connection, w, b"WM_TRANSIENT_FOR").first() == Some(&parent);
+        if opener == 0 || !ours(opener) {
+            return None;
+        }
+        let [left, top] = corner(connection, opener, root)?;
+        let size = connection.get_geometry(opener).ok()?.reply().ok()?;
+        let middle = |start: i32, room: u16, taken: u32| {
+            start + (i32::from(room) - i32::try_from(taken).unwrap_or(0)).max(0) / 2
+        };
+        Some([
+            middle(left, size.width, width),
+            middle(top, size.height, height),
+        ])
+    }
+
     /// Asks the window manager to map `window` with its frame's corner at `place` rather than
     /// where it would put a new window.
     fn keep_place(connection: &RustConnection, window: u32, place: [i32; 2]) {
@@ -648,8 +728,9 @@ mod imp {
                 root.black_pixel,
             );
             let window = connection.generate_id().map_err(|x| e(&x))?;
-            let place =
-                super::places::last(title).filter(|&p| on_screen(&connection, root_window, p));
+            let place = super::places::last(title)
+                .filter(|&p| on_screen(&connection, root_window, p))
+                .or_else(|| over_opener(&connection, root_window, [width, height]));
             let [x, y] = place.unwrap_or_default();
             connection
                 .create_window(
@@ -909,6 +990,17 @@ mod imp {
                                 state,
                                 AtomEnum::ATOM,
                                 &skipped,
+                            );
+                        }
+                        // Nobody used it since: the main window keeps the focus.
+                        if let Some(time) = atom(c, b"_NET_WM_USER_TIME") {
+                            let kind = AtomEnum::CARDINAL;
+                            let _ = c.change_property32(
+                                PropMode::REPLACE,
+                                self.window,
+                                time,
+                                kind,
+                                &[0],
                             );
                         }
                         self.above = false;
@@ -2753,8 +2845,8 @@ pub fn allow_foreground(pid: u32) {
 }
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
-    Followed, composited, follow_main, publish_dialog, publish_menu, raise_parent, raise_titled,
-    window_back_from_aside, window_titled,
+    Followed, composited, follow_main, main_window_minimized, publish_dialog, publish_menu,
+    raise_parent, raise_titled, window_back_from_aside, window_titled,
 };
 #[cfg(windows)]
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
@@ -3082,6 +3174,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(150));
         let followed = follow_main(u64::from(main), &[], &panels);
         assert!(!followed.active, "another application is active");
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let followed = follow_main(u64::from(main), &[], &panels);
         assert_eq!(followed.minimized, panels, "a panel minimized docks back");
         set(main, b"_NET_WM_STATE", AtomEnum::ATOM, &[hidden]);
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -3090,12 +3184,89 @@ mod tests {
             followed.minimized.is_empty(),
             "hidden with the main window: it stays"
         );
+        set(main, b"_NET_WM_STATE", AtomEnum::ATOM, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let followed = follow_main(u64::from(main), &[], &panels);
+        assert!(
+            followed.minimized.is_empty(),
+            "still hidden as the main window comes back: it stays"
+        );
         for w in [main, mixer, editor, other] {
             c.destroy_window(w).unwrap();
         }
         c.delete_property(root, atom(b"_NET_CLIENT_LIST")).unwrap();
         c.delete_property(root, atom(b"_NET_ACTIVE_WINDOW"))
             .unwrap();
+        c.sync().unwrap();
+    }
+
+    /// The window used before the one that closes gets the focus the window manager gives to
+    /// the main one. The test stands in for the window manager. Needs
+    /// AUDIOSTRADA_TEST_X11_KEYS and a display (Xvfb).
+    #[test]
+    fn the_window_used_before_the_one_closed_gets_the_focus_back() {
+        use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, PropMode};
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
+        let (pid, clients, active) = (
+            atom(b"_NET_WM_PID"),
+            atom(b"_NET_CLIENT_LIST"),
+            atom(b"_NET_ACTIVE_WINDOW"),
+        );
+        let [main, mixer, export] = [(); 3].map(|()| {
+            let w = c.generate_id().unwrap();
+            let aux = CreateWindowAux::new();
+            let (depth, visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+            let class = WindowClass::INPUT_OUTPUT;
+            c.create_window(depth, w, root, 0, 0, 100, 100, 0, class, visual, &aux)
+                .unwrap();
+            let own = [std::process::id()];
+            c.change_property32(PropMode::REPLACE, w, pid, AtomEnum::CARDINAL, &own)
+                .unwrap();
+            w
+        });
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        c.change_window_attributes(root, &aux).unwrap();
+        // The windows open and the one in use, then the window asked to the front since.
+        let asked = |open: &[u32], used: u32| {
+            for (property, windows) in [(clients, open), (active, &[used][..])] {
+                c.change_property32(PropMode::REPLACE, root, property, AtomEnum::WINDOW, windows)
+                    .unwrap();
+            }
+            c.sync().unwrap();
+            while c.poll_for_event().unwrap().is_some() {}
+            // Its answers hold for 100 ms.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            follow_main(u64::from(main), &[], &[]);
+            c.sync().unwrap();
+            let mut last = None;
+            while let Some(event) = c.poll_for_event().unwrap() {
+                if let Event::ClientMessage(e) = event
+                    && e.type_ == active
+                {
+                    last = Some(e.window);
+                }
+            }
+            last
+        };
+        asked(&[main, mixer], mixer);
+        asked(&[main, mixer, export], export);
+        assert_eq!(asked(&[main, mixer], main), Some(mixer), "used before");
+        asked(&[main, mixer, export], mixer);
+        let kept = asked(&[main, mixer], main);
+        assert_eq!(kept, Some(mixer), "the one closed never had the focus");
+        assert_eq!(asked(&[main, mixer], mixer), None, "nothing more to ask");
+        assert_eq!(asked(&[main], main), None, "the main one was used before");
+        for w in [main, mixer, export] {
+            c.destroy_window(w).unwrap();
+        }
+        c.delete_property(root, clients).unwrap();
+        c.delete_property(root, active).unwrap();
         c.sync().unwrap();
     }
 
