@@ -186,7 +186,7 @@ impl Harness {
                 after(app, ui.ctx());
             }
         });
-        self.texts = hands::painted(&output.shapes);
+        self.texts = crate::probe::painted(&output.shapes);
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::OpenUrl(page) = command {
                 self.opened = Some(page.url.clone());

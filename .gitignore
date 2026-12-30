@@ -5,3 +5,4 @@
 /.claude/worktrees
 /docs/manual/dist
 /untracked
+__pycache__/

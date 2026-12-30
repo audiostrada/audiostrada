@@ -359,6 +359,8 @@ pub(super) struct AudioEditor {
     /// The selection as last seen, and the loop it set (see `link_loop`).
     seen: Option<(u64, u64)>,
     linked: Option<(u64, u64)>,
+    /// Where the waveform was last drawn.
+    lane: Rect,
 }
 
 /// What the profile gives at a threshold.
@@ -371,6 +373,20 @@ struct Parts {
 }
 
 impl AudioEditor {
+    fn scale(&self) -> Scale {
+        Scale {
+            left: self.lane.left(),
+            scroll: self.scroll,
+            zoom: self.zoom,
+        }
+    }
+
+    /// A time on the waveform, at a height from its top (0) to its bottom (1).
+    pub(super) fn place(&self, time: u64, height: f32) -> Pos2 {
+        let y = self.lane.top() + height * self.lane.height();
+        pos2(self.scale().x(time), y)
+    }
+
     fn new(clip: ClipId) -> Self {
         Self {
             clip,
@@ -380,6 +396,7 @@ impl AudioEditor {
             selection: None,
             seen: None,
             linked: None,
+            lane: Rect::NOTHING,
             drag: None,
             zoom_from: None,
             fit_asked: false,
@@ -1800,20 +1817,9 @@ impl TimelineView {
                 editor.scroll -= f64::from(wheel.x + wheel.y) * editor.zoom;
             }
         }
-        // TEMP-SHOT-BEGIN
-        if let Ok(v) = std::env::var("AE_VIEW") {
-            let v: Vec<f64> = v.split(',').filter_map(|t| t.parse().ok()).collect();
-            let rate = f64::from(project.sample_rate);
-            editor.scroll = v[0] * rate;
-            editor.zoom = v[1] * rate / f64::from(lane.width());
-        }
-        // TEMP-SHOT-END
         editor.scroll = editor.scroll.max(0.0);
-        let scale = Scale {
-            left: lane.left(),
-            scroll: editor.scroll,
-            zoom: editor.zoom,
-        };
+        editor.lane = lane;
+        let scale = editor.scale();
         let painter = ui.painter().with_clip_rect(canvas);
         self.draw_ruler(
             &painter.with_clip_rect(ruler),

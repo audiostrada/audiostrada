@@ -132,6 +132,12 @@ comments on public items and modules, in the same plain style. No emojis, no em 
   in the process of the tests, and one of them can crash it.
 - Test names are sentences saying what must hold
   (`takes_land_where_the_delayed_playback_was_heard`).
+- **The acceptance suite** ([scripts/uitest](scripts/uitest/README.md)) uses a real AudioStrada
+  with the mouse and the keyboard, as a user does. A new feature, command, panel or window comes
+  with its scenario, written from its section of the manual, and a bug found by hand with the
+  scenario that shows it. It takes the mouse and the keyboard for minutes: run it only when the
+  user agrees, `python scripts/uitest/run.py <words>` for what you changed, everything before a
+  release. `AUDIOSTRADA_PROBE=1` turns on what it sees with, `probe.rs`.
 
 ## Looking at the interface
 
@@ -218,6 +224,10 @@ Test any windowing change with two screens and the mixer detached and maximized 
 second one. Open the browser and a third-party plugin from the mixer, move them over it,
 click the mixer, then open them again. Open Preferences over a plugin window, open a menu
 under a plugin window, minimize the main window, minimize the mixer.
+
+The acceptance suite plays much of this on the real windows, the plugin's being that of
+`audiostrada-test-plugin` in the sandbox: `python scripts/uitest/run.py windows: floating:`. It
+does not see what is brief (a flash, a slide) nor how a window looks.
 
 When driving the real windows from a script (`SetCursorPos`, `mouse_event`), move the mouse
 a few pixels before clicking: egui-winit drops a click whose window has had no cursor

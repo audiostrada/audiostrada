@@ -36,6 +36,7 @@ mod master;
 mod menus;
 mod note_editor;
 mod processing;
+mod spots;
 mod tempo;
 pub(crate) mod toolbar;
 mod view;
@@ -213,7 +214,7 @@ pub struct TimelineView {
     /// Lane, point and position of the last right click on an automation lane.
     lane_menu: Option<(automation::LaneKey, Option<u64>, Pos2)>,
     /// Automation lanes on screen in the last frame.
-    lane_rects: Vec<(automation::LaneKey, Rect)>,
+    lane_rects: Vec<(automation::LaneKey, Rect, headers::LaneInfo)>,
     /// Clip or lane under the last right click.
     menu: Option<menus::Menu>,
     /// The tempo lane is shown, where it was drawn, and what is dragged, typed or right-clicked
@@ -909,6 +910,7 @@ impl TimelineView {
     }
 
     pub fn show(&mut self, ui: &mut Ui, settings: &mut EditSettings) {
+        crate::probe::canvas(ui.ctx(), "timeline");
         self.show_timeline(ui, settings);
         // The drum machine's pattern follows the clip chosen here.
         let chosen = self.selection.clone();
@@ -1408,10 +1410,10 @@ impl TimelineView {
                     continue;
                 };
                 // Shown here, drawn in the editor: a click opens it on this curve.
-                let _ = &info;
                 self.lane_rects.push((
                     automation::LaneKey::Track(track.id, lane.target.clone()),
                     rect,
+                    info,
                 ));
                 let response = ui
                     .interact(
@@ -1637,38 +1639,22 @@ mod tests {
 
     /// Where the tests press.
     impl TimelineView {
-        pub(super) fn scale(&self) -> Scale {
-            Scale {
-                left: self.lanes_rect.left(),
-                scroll: self.scroll,
-                zoom: self.zoom,
-            }
-        }
-
         /// A time on a track's clips, at a height from 0 (their top) to 1.
         pub(crate) fn spot(&self, track: TrackId, time: u64, height: f32) -> Pos2 {
-            let (top, clips) = self.row(track);
-            pos2(self.scale().x(time), top + clips * height)
+            let clips = self
+                .clips_area(track, time, time)
+                .expect("the track is shown");
+            pos2(clips.left(), clips.top() + clips.height() * height)
         }
 
         /// A time on one of a track's takes.
         pub(crate) fn take_spot(&self, track: TrackId, take: usize, time: u64) -> Pos2 {
-            let (top, clips) = self.row(track);
-            let below = (take as f32 + 0.5) * TAKE_HEIGHT;
-            pos2(self.scale().x(time), top + clips + below)
+            self.take_place(track, take, time)
+                .expect("the track is shown")
         }
 
         pub(crate) fn ruler_spot(&self, time: u64) -> Pos2 {
-            pos2(self.scale().x(time), self.ruler_rect.bottom() - 6.0)
-        }
-
-        fn row(&self, track: TrackId) -> (f32, f32) {
-            let doc = self.doc.borrow();
-            let tracks = &doc.project().tracks;
-            let row = self.rows.iter().position(|r| tracks[r.0].id == track);
-            let row = row.expect("the track is shown");
-            let top = self.lanes_rect.top() + self.tops[row] - self.scroll_y;
-            (top, self.heights[row])
+            self.ruler_at(time)
         }
     }
 

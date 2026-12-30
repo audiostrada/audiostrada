@@ -1551,8 +1551,9 @@ pub struct Request {
 
 /// Where the control channel's token is kept (readable by the user only).
 fn token_file() -> Option<PathBuf> {
-    // The user's own folder, whatever the profile: `audiostrada mcp --connect` looks there.
-    let dir = if cfg!(test) {
+    // The user's own folder, whatever the profile: `audiostrada mcp --connect` looks there. The
+    // acceptance suite looks in its profile, and leaves the token of the user's window alone.
+    let dir = if cfg!(test) || crate::probe::enabled() {
         crate::config_dir()
     } else {
         audiostrada_core::profile::user_config_dir()

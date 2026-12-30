@@ -48,6 +48,15 @@ impl AutoEditor {
             fit_asked: false,
         }
     }
+
+    /// Its view of time, from the left edge of its lanes.
+    pub(super) fn scale(&self, left: f32) -> Scale {
+        Scale {
+            left,
+            scroll: self.scroll,
+            zoom: self.zoom,
+        }
+    }
 }
 
 impl TimelineView {
@@ -190,11 +199,7 @@ impl TimelineView {
         editor.scroll = editor.scroll.max(0.0);
         editor.scroll_y = editor.scroll_y.clamp(0.0, overflow);
         let scroll_y = editor.scroll_y;
-        let scale = Scale {
-            left: lanes.left(),
-            scroll: editor.scroll,
-            zoom: editor.zoom,
-        };
+        let scale = editor.scale(lanes.left());
         // The clips and their waveforms are drawn at the editor's zoom.
         let timeline_zoom = std::mem::replace(&mut self.zoom, scale.zoom);
         let painter = ui.painter().with_clip_rect(all);

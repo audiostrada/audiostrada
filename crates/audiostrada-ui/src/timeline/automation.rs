@@ -289,7 +289,8 @@ impl TimelineView {
         if area.height() <= 0.0 || area.width() <= 0.0 {
             return;
         }
-        self.lane_rects.push((view.key.clone(), view.rect));
+        self.lane_rects
+            .push((view.key.clone(), view.rect, view.info.clone()));
         let key = view.key.clone();
         // Over a clip, the lane takes the pointer only near its points and curve.
         if view.overlay {

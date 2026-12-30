@@ -3,30 +3,9 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{Key, Modifiers, Order, PointerButton, Sense, Shape, epaint::ClippedShape};
+use eframe::egui::{Key, Modifiers, Order, PointerButton, Sense};
 
 use super::*;
-
-/// The texts painted, from the back to the front, each with the part of it not cut off.
-pub(super) fn painted(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
-    fn add(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
-        match shape {
-            Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, clip, out)),
-            Shape::Text(text) => {
-                let rect = text.visual_bounding_rect().intersect(clip);
-                if rect.is_positive() {
-                    out.push((text.galley.text().to_owned(), rect));
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    for s in shapes {
-        add(&s.shape, s.clip_rect, &mut out);
-    }
-    out
-}
 
 /// A control on the screen.
 #[derive(Clone, Copy, Debug)]

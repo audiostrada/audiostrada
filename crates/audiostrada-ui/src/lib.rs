@@ -60,6 +60,7 @@ mod plugin_categories;
 mod preferences;
 mod prepare_window;
 mod presets;
+mod probe;
 mod recording;
 mod reference_window;
 mod report;
@@ -564,7 +565,9 @@ impl AudioStradaApp {
         }
         // Tests keep it at the start, as they expect.
         let delay = std::time::Duration::from_secs(if cfg!(test) { 0 } else { 3 });
-        let scan_at = audiostrada_plugins::enabled().then(|| std::time::Instant::now() + delay);
+        // The acceptance suite gives its own list, which a scan would replace.
+        let scan_at = (audiostrada_plugins::enabled() && !probe::enabled())
+            .then(|| std::time::Instant::now() + delay);
         // AI assistants switched on in a previous session listen again.
         let control = if prefs.assistants {
             control::listen(prefs.assistants_port)
@@ -1214,6 +1217,12 @@ impl AudioStradaApp {
             self.control_log.truncate(8);
             let answer = match request.tool.as_str() {
                 "list_actions" => Ok(control::actions()),
+                "ui_ping" if probe::enabled() => Ok(serde_json::json!(true)),
+                "ui_look" if probe::enabled() => Ok(probe::look(ctx)),
+                "ui_spot" if probe::enabled() => {
+                    let doc = self.doc.borrow();
+                    probe::spot(ctx, &mut self.views.borrow_mut(), &doc, &request.args)
+                }
                 "show" => self.show_for_agent(&request.args),
                 "run_action" => {
                     let name = request
@@ -1258,6 +1267,7 @@ impl AudioStradaApp {
         let opened = effect_browser::take_opened();
         // Tests set their own plugin list, which a scan would replace.
         if cfg!(test)
+            || probe::enabled()
             || !(came_back || opened)
             || self.plugin_scan.is_some()
             || self.scan_at.is_some()
@@ -2345,6 +2355,7 @@ impl eframe::App for AudioStradaApp {
         if !self.prefs_applied {
             set_plugin_window_parent(frame);
             windowing::install(ctx);
+            probe::install(ctx);
             self.prefs.keymap.upgrade();
             self.prefs.apply(ctx);
             self.prefs_applied = true;
