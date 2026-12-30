@@ -46,7 +46,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows takes 50 minutes, an hour when everything is compiled again.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       # The runner's preinstalled SDKs fill the disk the builds need; they go while the build runs.
