@@ -53,6 +53,12 @@ The toolchain is pinned in `rust-toolchain.toml`. Edition 2024, `rustfmt` at 100
   pool, the audio backends and the plugin hosts' audio threads are promoted; renders (exports,
   tests) never are. `forbid_realtime()` or `AUDIOSTRADA_NO_REALTIME` turns promotion off, and
   a document under `cfg(test)` has no worker threads.
+- **No render makes the interface wait for its plugins**: some take seconds each to load. A
+  render (export, Express Mix, matched bypass) starts from `KeptRender::loading`, polled until
+  `loaded()`, then `OfflineRender::ready`; a render made again keeps the same plugins. A
+  project's own plugins load several at a time during `ProjectPlayer::sync`. A plugin whose
+  place changes keeps its instance (`Plugins::set_aside`): loaded again, it would lose what its
+  window changed since the last save.
 - CI builds and tests on Linux, Windows and macOS. Code under `cfg(windows)` or
   `cfg(target_os = "macos")` is only checked there: read the APIs you call from the crate
   sources in `~/.cargo/registry` rather than from memory.
@@ -121,7 +127,9 @@ comments on public items and modules, in the same plain style. No emojis, no em 
 - Tests never touch the user's files: `config_dir()` points to a temporary folder under
   `cfg(test)`, file dialogs are cancelled, the network is not reached. Temporary files go in
   `audiostrada_core::scratch::dir(name)`, under one folder per process that the next run sweeps;
-  never write directly into the system's temporary folder.
+  never write directly into the system's temporary folder. Plugins are found with
+  `Database::of_folder`: a scan of the system's folders would load every plugin of the machine
+  in the process of the tests, and one of them can crash it.
 - Test names are sentences saying what must hold
   (`takes_land_where_the_delayed_playback_was_heard`).
 

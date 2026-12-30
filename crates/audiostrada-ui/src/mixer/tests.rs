@@ -191,8 +191,7 @@ fn a_plugin_window_answers_a_user_trying_everything() {
     let dir = audiostrada_core::scratch::dir("ui-clap");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
-    let mut database = audiostrada_plugins::scan::Database::default();
-    database.refresh(std::slice::from_ref(&dir), audiostrada_plugins::scan_file);
+    let database = audiostrada_plugins::scan::Database::of_folder(&dir);
     let plugin = database
         .plugins()
         .find(|p| p.id == "com.audiostrada.test-gain")

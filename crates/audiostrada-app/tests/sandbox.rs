@@ -289,3 +289,95 @@ fn a_sandboxed_vst2_plugin_sounds_and_saves_as_in_process() {
     assert!(other.load_state(&state));
     assert_eq!(other.param_value(0), Some(0.5));
 }
+
+/// The gain of the test plugin, as its state.
+fn gain_state(db: f64) -> Vec<u8> {
+    db.to_le_bytes().to_vec()
+}
+
+#[test]
+fn plugins_load_on_other_threads_in_the_order_asked_and_renders_go_on_from_them() {
+    use audiostrada_core::routing::{self, Channel};
+    use audiostrada_core::{Project, Source, base64};
+    use audiostrada_engine::export::{KeptRender, OfflineRender};
+    use audiostrada_engine::media::MediaPool;
+
+    let dir = test_plugin_dir();
+    let database = scan::Database::of_folder(&dir);
+    let plugin = database
+        .plugins()
+        .find(|p| p.id == "com.audiostrada.test-gain" && p.format == Format::Clap)
+        .cloned()
+        .expect("the test plugin");
+    let missing = audiostrada_plugins::PluginDescriptor {
+        path: dir.join("missing.clap"),
+        ..plugin.clone()
+    };
+    audiostrada_plugins::set_sandbox(Some(exe().to_path_buf()));
+    let mut wanted: Vec<_> = (1..=6)
+        .map(|n| (plugin.clone(), Some(gain_state(-f64::from(n)))))
+        .collect();
+    wanted.insert(2, (missing, None));
+    let mut loaded = audiostrada_plugins::load_apart(wanted).unwrap().finish();
+    assert!(loaded.remove(2).is_err(), "the missing one, in its place");
+    let states: Vec<_> = loaded
+        .into_iter()
+        .map(|i| i.unwrap().save_state().unwrap())
+        .collect();
+    let expected: Vec<_> = (1..=6).map(|n| gain_state(-f64::from(n))).collect();
+    assert_eq!(states, expected);
+
+    // A render whose plugins load ahead, then another from it, an effect gone before them.
+    let file = dir.join("half.wav");
+    let half = audiostrada_media::AudioData::new(vec![vec![0.5; 48_000]], 48_000);
+    audiostrada_media::write_wav(&file, &half).unwrap();
+    let mut project = Project::new("Test", 48_000);
+    let source = project.add_source(Source {
+        path: file,
+        channels: 1,
+        sample_rate: 48_000,
+        frames: 48_000,
+    });
+    let track = project.add_track("a");
+    project.add_clip(track, source, 0);
+    let channel = Channel::Track(track);
+    for _ in 0..2 {
+        routing::add_insert(&mut project, channel, &plugin.key(), Default::default());
+    }
+    for insert in &mut project.track_mut(track).unwrap().inserts {
+        insert.state = Some(base64::encode(&gain_state(-6.0206)));
+    }
+    let mut media = MediaPool::new(48_000, None);
+    media.retain(&audiostrada_engine::project::media_paths(&project, None));
+    assert!(media.wait(Duration::from_secs(10)));
+    let render = |kept: KeptRender, project: &Project| {
+        let range = (0, 48_000, 0.0);
+        let render = OfflineRender::ready(kept, project, (None, &media), range, None);
+        let (mut player, mut worker) = render.split();
+        while !worker.render(4096) {
+            player.update();
+        }
+        let (rendered, idle) = worker.finish_keeping();
+        let middle = rendered.audio.channel(0)[24_000];
+        (middle, KeptRender::new(player, idle, project))
+    };
+    let kept = KeptRender::loading(&project, 48_000, database, true);
+    let started = std::time::Instant::now();
+    while !kept.loaded() {
+        assert!(started.elapsed() < Duration::from_secs(60), "never loaded");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (level, kept) = render(kept, &project);
+    assert!((level - 0.125).abs() < 1e-3, "through both: {level}");
+    let before = routing::add_insert(&mut project, channel, "gate", Default::default());
+    routing::set_bypass(&mut project, channel, before.unwrap(), true);
+    let inserts = &mut project.track_mut(track).unwrap().inserts;
+    inserts.rotate_right(1);
+    inserts[1].state = Some(base64::encode(&gain_state(0.0)));
+    let (level, _) = render(kept, &project);
+    assert!(
+        (level - 0.25).abs() < 1e-3,
+        "activated again, one changed: {level}"
+    );
+    audiostrada_plugins::set_sandbox(None);
+}

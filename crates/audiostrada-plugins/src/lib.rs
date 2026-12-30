@@ -20,8 +20,9 @@ pub mod window;
 pub use outputs::OutputDesc;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 pub use audiostrada_midi::MidiEvent;
 use serde::{Deserialize, Serialize};
@@ -386,6 +387,110 @@ pub fn instantiate(descriptor: &PluginDescriptor) -> Result<Box<dyn PluginInstan
                 .into(),
         ),
         None => instantiate_in_process(descriptor),
+    }
+}
+
+/// How many plugins load at once: they share the disk, and what their maker's plugins keep.
+const LOADS_AT_ONCE: usize = 4;
+
+/// Whether plugins can load on other threads: in the sandbox only, in this process they load
+/// on the main thread.
+pub fn loads_apart() -> bool {
+    enabled() && sandbox_host().is_some()
+}
+
+/// Plugins loading on threads of their own, several at a time: a project waits for its slowest
+/// ones rather than for all of them in turn, and nothing waits for a render's. Dropped, those
+/// not started yet are left out.
+#[derive(Debug)]
+pub struct Loading {
+    threads: Vec<JoinHandle<Loaded>>,
+    count: usize,
+    stopped: Arc<AtomicBool>,
+}
+
+/// Each plugin loaded by a thread, with its place among those asked for.
+type Loaded = Vec<(usize, Result<sandbox::SandboxInstance, String>)>;
+
+/// Starts loading plugins, each with the state it is given; `None` where they cannot load on
+/// other threads (see [`loads_apart`]).
+pub fn load_apart(wanted: Vec<(PluginDescriptor, Option<Vec<u8>>)>) -> Option<Loading> {
+    let exe = sandbox_host().filter(|_| enabled())?;
+    let count = wanted.len();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new((wanted, AtomicUsize::new(0)));
+    let threads = (0..LOADS_AT_ONCE.min(count))
+        .filter_map(|_| {
+            let (exe, shared, stopped) = (exe.clone(), Arc::clone(&shared), Arc::clone(&stopped));
+            std::thread::Builder::new()
+                .name("plugin-load".into())
+                .spawn(move || {
+                    let (wanted, next) = &*shared;
+                    let mut loaded = Vec::new();
+                    while !stopped.load(Ordering::Relaxed) {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((descriptor, state)) = wanted.get(at) else {
+                            break;
+                        };
+                        loaded.push((at, load_sandboxed(&exe, descriptor, state.as_deref())));
+                    }
+                    loaded
+                })
+                .ok()
+        })
+        .collect();
+    Some(Loading {
+        threads,
+        count,
+        stopped,
+    })
+}
+
+fn load_sandboxed(
+    exe: &Path,
+    descriptor: &PluginDescriptor,
+    state: Option<&[u8]>,
+) -> Result<sandbox::SandboxInstance, String> {
+    let started = std::time::Instant::now();
+    let mut instance = sandbox::SandboxInstance::new(exe, descriptor)?;
+    let created = started.elapsed();
+    if let Some(state) = state {
+        instance.load_state(state);
+    }
+    let all = started.elapsed();
+    if all.as_millis() >= 1000 {
+        tracing::info!(
+            "{} took {} ms to load, {} of them for its state",
+            descriptor.name,
+            all.as_millis(),
+            (all - created).as_millis()
+        );
+    }
+    Ok(instance)
+}
+
+impl Loading {
+    pub fn finished(&self) -> bool {
+        self.threads.iter().all(JoinHandle::is_finished)
+    }
+
+    /// Waits for the plugins, given in the order they were asked for.
+    pub fn finish(mut self) -> Vec<Result<Box<dyn PluginInstance>, String>> {
+        let mut all: Vec<_> = (0..self.count)
+            .map(|_| Err("the plugin could not be loaded".to_owned()))
+            .collect();
+        for thread in std::mem::take(&mut self.threads) {
+            for (at, loaded) in thread.join().unwrap_or_default() {
+                all[at] = loaded.map(|i| Box::new(i) as Box<dyn PluginInstance>);
+            }
+        }
+        all
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 }
 

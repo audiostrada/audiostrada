@@ -922,6 +922,7 @@ impl PrepareWindow {
         }
         self.mode = None;
         self.mix = None;
+        self.mix_kept = None;
         self.rows.clear();
     }
 
@@ -954,6 +955,7 @@ impl PrepareWindow {
     /// Closes without keeping anything.
     pub(super) fn cancel(&mut self, doc: &mut Document) {
         self.mix = None;
+        self.mix_kept = None;
         if self.mode.take().is_some() {
             self.restore(doc);
             self.rows.clear();

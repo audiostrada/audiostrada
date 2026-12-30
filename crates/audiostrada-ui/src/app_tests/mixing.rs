@@ -316,8 +316,7 @@ pub(super) fn test_plugin(
     let library =
         audiostrada_test_plugin::built_library().expect("the test plugin is built with the tests");
     std::fs::copy(library, h.dir.join("test-gain.clap")).unwrap();
-    let mut database = audiostrada_plugins::scan::Database::default();
-    database.refresh(std::slice::from_ref(&h.dir), audiostrada_plugins::scan_file);
+    let database = audiostrada_plugins::scan::Database::of_folder(&h.dir);
     let mut plugin = None;
     {
         let mut doc = h.app.doc.borrow_mut();
@@ -678,4 +677,33 @@ fn plugins_are_filtered_filed_and_starred_in_the_effect_browser() {
     h.settle();
     assert_eq!(filed().get(key).map(String::as_str), Some("Stereo"));
     h.press(egui::Key::Escape);
+}
+
+#[test]
+fn the_global_bypass_is_heard_as_loud_as_the_mix_and_follows_it() {
+    let mut h = Harness::with_song("matched-bypass");
+    let gap = |h: &Harness| h.app.doc.borrow().matched_bypass().0;
+    let song = |p: &audiostrada_core::Project| Some(p.tracks.iter().find(|t| t.name == "tone")?.id);
+    h.wait("the song imported", |h| song(&h.project()).is_some());
+    let edit = |h: &Harness, gain: f32| {
+        h.app.doc.borrow_mut().history_mut().edit("Setup", |p| {
+            // The imported song alone, then louder through its effect.
+            let song = song(p).unwrap();
+            p.tracks.retain(|t| t.id == song);
+            p.all_fx_matched = true;
+            let channel = Channel::Track(song);
+            p.track_mut(song).unwrap().inserts.clear();
+            let effect = routing::add_insert(p, channel, "utility", Default::default());
+            routing::set_insert_param(p, channel, effect.unwrap(), "gain", gain);
+        });
+    };
+    edit(&h, 6.0);
+    h.wait("the two measures", |h| gap(h).is_some());
+    let first = gap(&h).unwrap();
+    assert!((first - 6.0).abs() < 0.3, "{first}");
+    // Measured again, from the renders before.
+    edit(&h, -4.0);
+    h.wait("the new measures", |h| {
+        gap(h).is_some_and(|g| (g + 4.0).abs() < 0.3)
+    });
 }

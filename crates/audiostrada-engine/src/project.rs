@@ -24,7 +24,7 @@ use audiostrada_core::{
 use audiostrada_dsp::db_to_gain;
 use audiostrada_dsp::hardware::{self, Route};
 use audiostrada_plugins::scan::Database;
-use audiostrada_plugins::{OutputDesc, PluginInstance};
+use audiostrada_plugins::{OutputDesc, PluginDescriptor, PluginInstance};
 
 use crate::automation::{AutomationSet, Conversion, Lane as AutomationLane};
 use crate::hardware::{HardwareReturn, HardwareSend};
@@ -132,6 +132,10 @@ struct Plugins {
     /// State to restore when an instance is recreated (restart, format change).
     pending_state: HashMap<InsertId, Vec<u8>>,
     failed: HashMap<InsertId, String>,
+    /// Instances loaded together before a sync, their state set, for `create`.
+    loaded: HashMap<InsertId, Result<Box<dyn PluginInstance>, String>>,
+    /// Those loading ahead of the next sync (see [`ProjectPlayer::load_ahead`]).
+    coming: Option<Coming>,
     /// AudioStrada's shortcuts pressed in plugin windows (X keysym, modifiers).
     keys: Vec<(u32, u16)>,
     /// Instances waiting for their audio side to be dropped before deactivation.
@@ -161,6 +165,13 @@ struct Plugins {
     forced: Vec<InsertId>,
     /// Plugins with outputs heard on strips of their own.
     split: HashSet<InsertId>,
+}
+
+/// Plugins loading on other threads, for these inserts.
+#[derive(Debug)]
+struct Coming {
+    ids: Vec<InsertId>,
+    loading: audiostrada_plugins::Loading,
 }
 
 /// A plugin instance between its deactivation and its activation again (see
@@ -201,6 +212,71 @@ impl Plugins {
         slot.node
     }
 
+    /// The state a new instance starts from: its last one's, or the project's.
+    fn take_state(&mut self, insert: &InsertModel) -> Option<Vec<u8>> {
+        self.pending_state
+            .remove(&insert.id)
+            .or_else(|| insert.state.as_deref().and_then(base64::decode))
+    }
+
+    /// Starts loading together the plugins of `inserts` that have no instance yet, on other
+    /// threads where they can.
+    fn load_apart(&mut self, inserts: &[&InsertModel]) -> Option<Coming> {
+        if !audiostrada_plugins::loads_apart() {
+            return None;
+        }
+        let new: Vec<(&InsertModel, PluginDescriptor)> = inserts
+            .iter()
+            .copied()
+            .filter(|i| {
+                !self.failed.contains_key(&i.id)
+                    && !self.loaded.contains_key(&i.id)
+                    && !self.restarting.iter().any(|r| r.id == i.id)
+            })
+            .filter_map(|i| Some((i, self.database.find(&i.effect)?.clone())))
+            .collect();
+        let (ids, wanted): (Vec<InsertId>, Vec<_>) = new
+            .into_iter()
+            .map(|(insert, descriptor)| (insert.id, (descriptor, self.take_state(insert))))
+            .unzip();
+        Some(Coming {
+            ids,
+            loading: audiostrada_plugins::load_apart(wanted)?,
+        })
+    }
+
+    /// Waits for the plugins of `coming`, which `create` then takes.
+    fn take_in(&mut self, coming: Coming) {
+        let started = std::time::Instant::now();
+        let count = coming.ids.len();
+        self.loaded
+            .extend(coming.ids.into_iter().zip(coming.loading.finish()));
+        if count > 0 {
+            tracing::info!(
+                "{count} plugins loaded, waited for {} ms",
+                started.elapsed().as_millis()
+            );
+        }
+    }
+
+    /// Sets the plugin of `slot` aside, to be activated again in place (see `restarting`):
+    /// its window stays open, its state as it is. Gives the node to remove.
+    fn set_aside(&mut self, slot: InsertNodes) -> NodeId {
+        if let InsertKind::Plugin(plugin) = slot.kind {
+            self.restarting.push(Restarting {
+                id: slot.id,
+                instance: plugin.instance,
+                known: plugin.known,
+                unsent: plugin.unsent,
+                outputs: plugin.outputs,
+                sidechain: slot.sidechain,
+                seen: true,
+            });
+            self.resync = true;
+        }
+        slot.node
+    }
+
     fn create(
         &mut self,
         engine: &mut Engine,
@@ -226,14 +302,16 @@ impl Plugins {
         let (mut instance, known, unsent) = match restarted {
             Some(r) => (r.instance, r.known, r.unsent),
             None => {
-                let mut instance = audiostrada_plugins::instantiate(&descriptor)?;
-                let state = self
-                    .pending_state
-                    .remove(&insert.id)
-                    .or_else(|| insert.state.as_deref().and_then(base64::decode));
-                if let Some(state) = state {
-                    instance.load_state(&state);
-                }
+                let instance = match self.loaded.remove(&insert.id) {
+                    Some(loaded) => loaded?,
+                    None => {
+                        let mut instance = audiostrada_plugins::instantiate(&descriptor)?;
+                        if let Some(state) = self.take_state(insert) {
+                            instance.load_state(&state);
+                        }
+                        instance
+                    }
+                };
                 (instance, HashMap::new(), Vec::new())
             }
         };
@@ -830,6 +908,8 @@ impl ProjectPlayer {
                 format: (48_000, 1024),
                 pending_state: HashMap::new(),
                 failed: HashMap::new(),
+                loaded: HashMap::new(),
+                coming: None,
                 keys: Vec::new(),
                 offline: false,
                 bridged: None,
@@ -981,6 +1061,17 @@ impl ProjectPlayer {
                         })
                 })
                 .map(|i| old.remove(i));
+            // A plugin that starts or stops leading its track takes its notes another way: the
+            // same instance is activated again, rather than the plugin loaded again.
+            if existing.is_none()
+                && let Some(i) = old.iter().position(|n| {
+                    n.id == insert.id
+                        && n.effect == insert.effect
+                        && matches!(n.kind, InsertKind::Plugin(_))
+                })
+            {
+                removed.push(plugins.set_aside(old.remove(i)));
+            }
             let mut midi = None;
             if existing.is_none()
                 && first
@@ -1265,6 +1356,54 @@ impl ProjectPlayer {
         }
     }
 
+    /// The plugins `project` plays that have no instance here yet.
+    fn new_plugins<'a>(&self, project: &'a Project) -> Vec<&'a InsertModel> {
+        let held: HashSet<InsertId> = self
+            .tracks
+            .values()
+            .flat_map(|t| std::iter::once(&t.channel).chain(t.clips.values().map(|c| &c.channel)))
+            .chain([&self.master, &self.monitor])
+            .flat_map(|c| c.inserts.iter().map(|i| i.id))
+            .collect();
+        let tracks = project
+            .tracks
+            .iter()
+            .filter(|t| t.kind.carries_audio() && t.frozen.is_none());
+        tracks
+            .flat_map(|t| std::iter::once(&t.inserts).chain(t.clips.iter().map(|c| &c.inserts)))
+            .chain([&project.master.inserts])
+            .flat_map(|inserts| routing::flatten(inserts))
+            .filter(|i| {
+                i.effect != routing::PARALLEL
+                    && audiostrada_dsp::info(&i.effect).is_none()
+                    && !(i.monitor && self.plugins.offline)
+                    && !held.contains(&i.id)
+            })
+            .collect()
+    }
+
+    /// Starts loading the plugins of `project` on other threads, for the next sync, which
+    /// waits for them unless [`ProjectPlayer::loading_ahead`] is over. Without the sandbox they
+    /// load during that sync.
+    pub(crate) fn load_ahead(&mut self, project: &Project) {
+        let new = self.new_plugins(project);
+        self.plugins.coming = self.plugins.load_apart(&new);
+    }
+
+    /// Whether plugins are still loading for the next sync.
+    pub(crate) fn loading_ahead(&self) -> bool {
+        self.plugins
+            .coming
+            .as_ref()
+            .is_some_and(|c| !c.loading.finished())
+    }
+
+    /// Whether plugins wait for the audio side to let go of them to be activated again, at a
+    /// next sync.
+    pub(crate) fn restarting(&self) -> bool {
+        !self.plugins.restarting.is_empty()
+    }
+
     /// Brings the graph up to date with `project`; cheap when nothing changed.
     pub fn sync(&mut self, project: &Project, paths: Option<&ProjectPaths>, media: &MediaPool) {
         self.sync_reference(project, paths, media);
@@ -1306,6 +1445,17 @@ impl ProjectPlayer {
         let rate = self.engine.sample_rate();
         let mut topology = false;
         let mut removed_nodes = Vec::new();
+        if let Some(coming) = self.plugins.coming.take() {
+            self.plugins.take_in(coming);
+        }
+        // Several (a project just opened) load together: one after the other, each slow one
+        // adds its seconds.
+        let new = self.new_plugins(project);
+        if new.len() > 1
+            && let Some(coming) = self.plugins.load_apart(&new)
+        {
+            self.plugins.take_in(coming);
+        }
 
         let audio = |id: TrackId| project.track(id).is_some_and(|t| t.kind.carries_audio());
         let removed: Vec<TrackId> = self
@@ -1867,6 +2017,7 @@ impl ProjectPlayer {
         if topology {
             self.engine.commit();
         }
+        self.plugins.loaded.clear();
         // A plugin restarting in place whose insert went away (or failed) goes with it.
         for mut r in std::mem::take(&mut self.plugins.restarting) {
             if std::mem::take(&mut r.seen) {
@@ -2406,20 +2557,8 @@ impl ProjectPlayer {
             return;
         };
         let slot = nodes.inserts.remove(index);
-        let InsertKind::Plugin(plugin) = slot.kind else {
-            return;
-        };
-        self.plugins.restarting.push(Restarting {
-            id,
-            instance: plugin.instance,
-            known: plugin.known,
-            unsent: plugin.unsent,
-            outputs: plugin.outputs,
-            sidechain: slot.sidechain,
-            seen: true,
-        });
-        self.remove_node(slot.node);
-        self.plugins.resync = true;
+        let node = self.plugins.set_aside(slot);
+        self.remove_node(node);
     }
 
     /// Recreates a plugin instance with its current state at the next sync.
@@ -3892,9 +4031,7 @@ mod tests {
         let dir = audiostrada_core::scratch::dir(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
-        let mut database = Database::default();
-        database.refresh(std::slice::from_ref(&dir), audiostrada_plugins::scan_file);
-        // The system's folders are scanned too: the test plugin by its id.
+        let database = Database::of_folder(&dir);
         let plugin = database
             .plugins()
             .find(|p| p.id == "com.audiostrada.test-gain")
@@ -4061,6 +4198,54 @@ mod tests {
         f.player.sync(f.history.project(), None, &f.media);
         render(&mut processor, 2);
         f.player.update();
+        drop(processor);
+        f.player.update();
+        std::fs::remove_dir_all(&f.dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_stays_loaded_when_an_effect_goes_before_it() {
+        let (dir, database, plugin) = test_plugin("engine-lead");
+        let mut f = fixture("plugin-lead", vec![0.5; 480_000]);
+        let t = f.history.project().tracks[0].id;
+        f.history.edit("Insert", |p| {
+            routing::add_insert(p, Channel::Track(t), &plugin.key(), Default::default());
+        });
+        let insert = f.history.project().tracks[0].inserts[0].id;
+        f.media.retain(&media_paths(f.history.project(), None));
+        assert!(f.media.wait(Duration::from_secs(10)));
+        f.player.set_plugins(database);
+        let mut processor = f.player.processor(48_000, 64);
+        f.player.sync(f.history.project(), None, &f.media);
+        f.player.engine_mut().play();
+        // Set in its own window: the project has not heard of it yet.
+        let state = (-6.0206f64).to_le_bytes();
+        let instance = f.player.plugin(Channel::Track(t), insert).unwrap();
+        assert!(instance.load_state(&state));
+        let mut heard = |f: &mut Fixture| {
+            for _ in 0..6 {
+                f.player.sync(f.history.project(), None, &f.media);
+                render(&mut processor, 10);
+                f.player.update();
+            }
+            let out = render(&mut processor, 20);
+            out[out.len() - 1]
+        };
+        assert!(close(heard(&mut f), 0.25));
+        f.history.edit("Before it", |p| {
+            let before = routing::add_insert(p, Channel::Track(t), "gate", Default::default());
+            routing::set_bypass(p, Channel::Track(t), before.unwrap(), true);
+            p.track_mut(t).unwrap().inserts.rotate_right(1);
+        });
+        let level = heard(&mut f);
+        assert!(close(level, 0.25), "loaded again after an effect: {level}");
+        assert!(f.player.plugin(Channel::Track(t), insert).is_some());
+        f.history.edit("First again", |p| {
+            p.track_mut(t).unwrap().inserts.remove(0);
+        });
+        let level = heard(&mut f);
+        assert!(close(level, 0.25), "loaded again, leading: {level}");
         drop(processor);
         f.player.update();
         std::fs::remove_dir_all(&f.dir).unwrap();

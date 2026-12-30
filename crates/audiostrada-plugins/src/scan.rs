@@ -264,6 +264,19 @@ impl Database {
         std::fs::write(path, json)
     }
 
+    /// The plugins of `dir` alone, for the tests: those of the system, loaded in the process
+    /// of the tests, would take minutes and could crash it.
+    pub fn of_folder(dir: &Path) -> Self {
+        let mut database = Self::default();
+        for format in Format::ALL {
+            for path in find_files(format, &[dir.to_path_buf()]) {
+                let found = crate::scan_file(format, &path);
+                database.record(format, path, found);
+            }
+        }
+        database
+    }
+
     pub fn plugins(&self) -> impl Iterator<Item = &PluginDescriptor> {
         self.files
             .values()

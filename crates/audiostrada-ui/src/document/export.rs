@@ -8,10 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
 use audiostrada_core::{
-    ClipId, Frozen, Project, Source, Track, TrackId, TrackKind, names, routing,
+    ClipId, Frozen, Project, ProjectPaths, Source, Track, TrackId, TrackKind, names, routing,
 };
-use audiostrada_engine::export::{OfflineRender, Rendered};
+use audiostrada_engine::export::{IdleWorker, KeptRender, OfflineRender, Rendered};
+use audiostrada_engine::media::MediaPool;
+use audiostrada_engine::project::ProjectPlayer;
 use audiostrada_media::{FileFormat, encode, resample};
+use audiostrada_plugins::scan::Database;
 use serde::{Deserialize, Serialize};
 
 use super::Document;
@@ -245,6 +248,8 @@ pub(super) struct QueuedExport {
 #[derive(Debug)]
 pub(super) struct Exporting {
     pending: VecDeque<Job>,
+    /// The next render, its plugins loading.
+    loading: Option<(KeptRender, Job)>,
     current: Option<Rendering>,
     writing: Vec<JoinHandle<Result<Finished, String>>>,
     total: usize,
@@ -259,17 +264,77 @@ pub(super) struct Exporting {
 /// Rendered audio: left, right, rate.
 pub type Audio = (Vec<f32>, Vec<f32>, u32);
 
-/// A track rendered on its own thread to be measured: (left, right, rate) once done.
+/// A render only measured, at low priority while the music plays: its plugins load on threads
+/// of their own, then it is computed on another. The interface never waits for it.
 #[derive(Debug)]
 pub struct Measuring {
-    player: audiostrada_engine::project::ProjectPlayer,
-    progress: Arc<AtomicU32>,
-    handle: Option<JoinHandle<Audio>>,
-    /// Where each span kept starts, in the audio and in the project (seconds).
+    stage: Stage,
+    project: Project,
+    /// The spans of the project kept (see [`played`]), and where each starts, in the audio and
+    /// in the project (seconds).
+    spans: Vec<(u64, u64)>,
     timeline: Vec<(f64, f64)>,
+    /// Fraction rendered, as the bits of an `f32`.
+    progress: Arc<AtomicU32>,
+}
+
+#[derive(Debug)]
+enum Stage {
+    /// Its plugins are loading.
+    Loading(Box<KeptRender>),
+    Rendering(
+        Box<ProjectPlayer>,
+        JoinHandle<(Audio, Option<f64>, IdleWorker)>,
+    ),
+    /// Done, its plugins still loaded.
+    Rendered(Box<KeptRender>),
+    Failed,
+}
+
+/// What a [`Measuring`] gives: the audio and its integrated loudness (`None` for silence).
+#[derive(Debug)]
+pub(super) struct Measured {
+    pub audio: Audio,
+    pub loudness: Option<f64>,
 }
 
 impl Measuring {
+    /// Starts measuring `project` over what it plays, from an `earlier` render of it when it
+    /// still fits.
+    pub(super) fn start(
+        project: Project,
+        earlier: Option<Box<KeptRender>>,
+        media: &MediaPool,
+        plugins: &Database,
+    ) -> Self {
+        let end = project.length();
+        let spans = played(&project);
+        let rate = f64::from(project.sample_rate.max(1));
+        let mut kept = 0.0;
+        let timeline = spans
+            .iter()
+            .map(|&(a, b)| {
+                let at = (kept, a as f64 / rate);
+                kept += b.min(end).saturating_sub(a) as f64 / rate;
+                at
+            })
+            .collect();
+        let from = match earlier.filter(|k| k.fits(media, plugins)) {
+            Some(mut kept) => {
+                kept.load_new(&project);
+                kept
+            }
+            None => load_to_measure(&project, media, plugins),
+        };
+        Self {
+            stage: Stage::Loading(from),
+            project,
+            spans,
+            timeline,
+            progress: Arc::default(),
+        }
+    }
+
     pub fn progress(&self) -> f32 {
         f32::from_bits(self.progress.load(Ordering::Relaxed))
     }
@@ -279,26 +344,105 @@ impl Measuring {
         self.timeline.clone()
     }
 
-    /// Keeps the render's plugins going; the audio once it is rendered.
-    pub fn poll(&mut self) -> Option<Result<Audio, String>> {
-        self.player.update();
-        if !self.handle.as_ref()?.is_finished() {
-            return None;
-        }
-        let handle = self.handle.take()?;
-        Some(
-            handle
-                .join()
-                .map_err(|_| tr("The analysis failed").to_owned()),
-        )
+    /// Moves the render on; the audio once it is rendered.
+    pub fn poll(&mut self, doc: &Document) -> Option<Result<Audio, String>> {
+        let measured = self.advance(doc.paths.as_ref(), &doc.media, doc.player.plugins())?;
+        Some(measured.map(|m| m.audio))
     }
+
+    /// Moves the render on, keeping its plugins going; what it measured, once.
+    pub(super) fn advance(
+        &mut self,
+        paths: Option<&ProjectPaths>,
+        media: &MediaPool,
+        plugins: &Database,
+    ) -> Option<Result<Measured, String>> {
+        match std::mem::replace(&mut self.stage, Stage::Failed) {
+            // The device or the plugins changed meanwhile.
+            Stage::Loading(kept) if !kept.fits(media, plugins) => {
+                self.stage = Stage::Loading(load_to_measure(&self.project, media, plugins));
+                None
+            }
+            Stage::Loading(kept) if !kept.loaded() => {
+                self.stage = Stage::Loading(kept);
+                None
+            }
+            Stage::Loading(kept) => {
+                self.stage = self.render(*kept, paths, media);
+                None
+            }
+            Stage::Rendering(mut player, handle) => {
+                player.update();
+                if !handle.is_finished() {
+                    self.stage = Stage::Rendering(player, handle);
+                    return None;
+                }
+                let Ok((audio, loudness, idle)) = handle.join() else {
+                    return Some(Err(tr("The analysis failed").to_owned()));
+                };
+                self.stage =
+                    Stage::Rendered(Box::new(KeptRender::new(*player, idle, &self.project)));
+                Some(Ok(Measured { audio, loudness }))
+            }
+            Stage::Rendered(mut kept) => {
+                kept.update();
+                self.stage = Stage::Rendered(kept);
+                None
+            }
+            Stage::Failed => None,
+        }
+    }
+
+    fn render(&self, from: KeptRender, paths: Option<&ProjectPaths>, media: &MediaPool) -> Stage {
+        let range = (0, self.project.length(), 0.0);
+        let (player, mut render) =
+            OfflineRender::ready(from, &self.project, (paths, media), range, None)
+                .measured_only()
+                .keeping(&self.spans)
+                .split();
+        let shared = Arc::clone(&self.progress);
+        let handle = std::thread::spawn(move || {
+            audiostrada_rt::thread::lower_current_thread();
+            // Alone to hold it: nobody waits for this render any more.
+            while Arc::strong_count(&shared) > 1 && !render.render(SLICE_FRAMES) {
+                shared.store(render.progress().to_bits(), Ordering::Relaxed);
+            }
+            let (rendered, idle) = render.finish_keeping();
+            let audio = rendered.audio;
+            let left = audio.channel(0).to_vec();
+            let right = if audio.channels() > 1 {
+                audio.channel(1).to_vec()
+            } else {
+                left.clone()
+            };
+            ((left, right, audio.sample_rate()), rendered.loudness, idle)
+        });
+        Stage::Rendering(Box::new(player), handle)
+    }
+
+    /// Once rendered, what the next render of the project goes on from.
+    pub fn keep(self) -> Option<Box<KeptRender>> {
+        match self.stage {
+            Stage::Rendered(kept) => Some(kept),
+            _ => None,
+        }
+    }
+}
+
+fn load_to_measure(project: &Project, media: &MediaPool, plugins: &Database) -> Box<KeptRender> {
+    Box::new(KeptRender::loading(
+        project,
+        media.rate(),
+        plugins.clone(),
+        true,
+    ))
 }
 
 /// A render running on its own thread, at full speed, then written to its file.
 #[derive(Debug)]
 struct Rendering {
     /// The player holding the render's plugins, updated here meanwhile.
-    player: audiostrada_engine::project::ProjectPlayer,
+    player: ProjectPlayer,
     path: PathBuf,
     /// Fraction rendered, as the bits of an `f32`.
     progress: Arc<AtomicU32>,
@@ -599,7 +743,7 @@ impl Document {
     /// Starts rendering `track` alone as it reaches its channel strip (its instrument kept,
     /// its effects and console color left out, at the input gain it had before a
     /// preparation), on its own thread, to be prepared.
-    pub fn start_source_render(&mut self, track: TrackId) -> Result<Measuring, String> {
+    pub fn start_source_render(&self, track: TrackId) -> Result<Measuring, String> {
         let mut project = isolate(self.project(), track).ok_or("no such track")?;
         let keep = usize::from(self.is_instrument_track(track));
         if let Some(t) = project.tracks.iter_mut().find(|t| t.id == track) {
@@ -614,12 +758,14 @@ impl Document {
         if project.length() == 0 {
             return Err(tr("The track plays nothing").into());
         }
-        Ok(self.start_render(&project))
+        let plugins = self.player.plugins();
+        Ok(Measuring::start(project, None, &self.media, plugins))
     }
 
     /// Starts rendering the whole mix as it reaches the master, before its effects and its
-    /// fader, on its own thread: what the headroom is measured on.
-    pub fn start_mix_render(&mut self) -> Result<Measuring, String> {
+    /// fader, on its own thread: what the headroom is measured on. It goes on from `kept`, an
+    /// earlier one, whose plugins need not be loaded again.
+    pub fn start_mix_render(&self, kept: Option<Box<KeptRender>>) -> Result<Measuring, String> {
         let mut project = self.project().clone();
         project.master.gain_db = 0.0;
         project.master.inserts.clear();
@@ -627,54 +773,8 @@ impl Document {
         if project.length() == 0 {
             return Err(tr("The track plays nothing").into());
         }
-        Ok(self.start_render(&project))
-    }
-
-    fn start_render(&mut self, project: &Project) -> Measuring {
-        let end = project.length();
-        let spans = played(project);
-        let rate = f64::from(project.sample_rate.max(1));
-        let mut kept = 0.0;
-        let timeline = spans
-            .iter()
-            .map(|&(a, b)| {
-                let at = (kept, a as f64 / rate);
-                kept += b.min(end).saturating_sub(a) as f64 / rate;
-                at
-            })
-            .collect();
-        let render = OfflineRender::in_background(
-            project,
-            self.paths.as_ref(),
-            &self.media,
-            self.player.plugins().clone(),
-            0,
-            end,
-        )
-        .keeping(&spans);
-        let (player, mut render) = render.split();
-        let progress = Arc::new(AtomicU32::new(0));
-        let shared = Arc::clone(&progress);
-        let handle = std::thread::spawn(move || {
-            audiostrada_rt::thread::lower_current_thread();
-            while !render.render(SLICE_FRAMES) {
-                shared.store(render.progress().to_bits(), Ordering::Relaxed);
-            }
-            let audio = render.finish().audio;
-            let left = audio.channel(0).to_vec();
-            let right = if audio.channels() > 1 {
-                audio.channel(1).to_vec()
-            } else {
-                left.clone()
-            };
-            (left, right, audio.sample_rate())
-        });
-        Measuring {
-            player,
-            progress,
-            handle: Some(handle),
-            timeline,
-        }
+        let plugins = self.player.plugins();
+        Ok(Measuring::start(project, kept, &self.media, plugins))
     }
 
     /// Starts exporting to `target` (the mix file; stems go next to it).
@@ -738,6 +838,7 @@ impl Document {
         self.exporting = Some(Exporting {
             total: pending.len(),
             pending,
+            loading: None,
             current: None,
             writing: Vec::new(),
             done: 0,
@@ -1176,8 +1277,9 @@ impl Document {
         let e = self.exporting.as_ref()?;
         let current = e.current.as_ref().map_or(0.0, Rendering::progress);
         let fraction = (e.done as f32 + current) / e.total.max(1) as f32;
-        let what = match &e.current {
-            Some(Rendering { path, .. }) => trf!(
+        let next = e.loading.as_ref().map(|(_, job)| &job.output);
+        let what = match e.current.as_ref().map(|r| &r.path).or(next) {
+            Some(path) => trf!(
                 "Rendering {file}",
                 file = path
                     .file_name()
@@ -1221,19 +1323,35 @@ impl Document {
             }
             e.done += 1;
         }
+        // The device or the plugins changed while they loaded.
+        if let Some((kept, _)) = &e.loading
+            && !kept.fits(&self.media, self.player.plugins())
+        {
+            e.pending.extend(e.loading.take().map(|(_, job)| job));
+            e.pending.rotate_right(1);
+        }
+        // The next one's plugins load while this one is rendered, unless it goes through the
+        // interface, in real time: it must not be disturbed.
+        if e.loading.is_none()
+            && !self.hardware.lent
+            && let Some(job) = e.pending.pop_front()
+        {
+            let plugins = self.player.plugins().clone();
+            let kept = KeptRender::loading(&job.project, self.media.rate(), plugins, false);
+            e.loading = Some((kept, job));
+        }
         // A render started while media decode would hear silence where they play.
         if e.current.is_none()
             && self.media.loading() == 0
-            && let Some(job) = e.pending.pop_front()
+            && let Some((kept, job)) = e.loading.take_if(|(kept, _)| kept.loaded())
         {
             match self.bridge_for(&job.project) {
                 Ok(bridge) => {
                     let real_time = bridge.is_some();
-                    let render = OfflineRender::with_bridge(
+                    let render = OfflineRender::ready(
+                        kept,
                         &job.project,
-                        self.paths.as_ref(),
-                        &self.media,
-                        self.player.plugins().clone(),
+                        (self.paths.as_ref(), &self.media),
                         (job.start, job.end, f64::from(job.settings.tail)),
                         bridge,
                     );
@@ -1274,7 +1392,11 @@ impl Document {
                 Err(_) => e.errors.push(tr("the export thread crashed").into()),
             }
         }
-        if e.current.is_some() || !e.pending.is_empty() || !e.writing.is_empty() {
+        if e.current.is_some()
+            || e.loading.is_some()
+            || !e.pending.is_empty()
+            || !e.writing.is_empty()
+        {
             self.exporting = Some(e);
             return;
         }

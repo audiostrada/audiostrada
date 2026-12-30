@@ -12,6 +12,7 @@ use audiostrada_core::{Insert, Prepared, Project, TrackId, TrackSend};
 use audiostrada_dsp::prepare::{
     self as rules, Ambience, Analysis, Character, Cut, Flavor, Instrument, Space, Step, Strength,
 };
+use audiostrada_engine::export::KeptRender;
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -274,6 +275,8 @@ pub struct PrepareWindow {
     master_dirty: bool,
     /// The mix being rendered to measure its peak, and that peak (dBFS) once known.
     mix: Option<Box<Measuring>>,
+    /// The last mix rendered, for the next one: its plugins stay loaded.
+    mix_kept: Option<Box<KeptRender>>,
     mix_peak: Option<f32>,
     /// The proposal heard changed since the mix was measured.
     mix_stale: bool,
@@ -380,6 +383,7 @@ impl Default for PrepareWindow {
             master_saved: (Vec::new(), None),
             master_dirty: false,
             mix: None,
+            mix_kept: None,
             mix_peak: None,
             mix_stale: true,
             spaces_were: Vec::new(),
@@ -590,6 +594,7 @@ impl PrepareWindow {
         self.arranged = Arranged::default();
         self.renaming = None;
         self.mix = None;
+        self.mix_kept = None;
         self.mix_peak = None;
         self.mix_stale = true;
         // One track: what is proposed for it first.
@@ -805,7 +810,7 @@ impl PrepareWindow {
         for row in &mut self.rows {
             let state = std::mem::replace(&mut row.state, State::Queued);
             row.state = match state {
-                State::Measuring(mut m) => match m.poll() {
+                State::Measuring(mut m) => match m.poll(doc) {
                     None => State::Measuring(m),
                     Some(Ok((left, right, rate))) => State::Analysing(
                         std::thread::spawn(move || {
@@ -951,7 +956,7 @@ impl PrepareWindow {
     /// track is ready; true while it is measured.
     fn measure_mix(&mut self, doc: &mut Document) -> bool {
         if let Some(m) = &mut self.mix {
-            match m.poll() {
+            match m.poll(doc) {
                 None => return true,
                 Some(Ok((left, right, _))) => {
                     let peak = left
@@ -963,7 +968,9 @@ impl PrepareWindow {
                 }
                 Some(Err(_)) => self.mix_peak = None,
             }
-            self.mix = None;
+            self.mix_kept = self.mix.take().and_then(|m| m.keep());
+        } else if let Some(kept) = &mut self.mix_kept {
+            kept.update();
         }
         let ready = self
             .rows
@@ -971,7 +978,8 @@ impl PrepareWindow {
             .all(|r| matches!(r.state, State::Ready(_) | State::Failed(_)));
         if self.mix_stale && ready && self.after && !self.dirty && !self.held {
             self.mix_stale = false;
-            self.mix = doc.start_mix_render().ok().map(Box::new);
+            let kept = self.mix_kept.take();
+            self.mix = doc.start_mix_render(kept).ok().map(Box::new);
         }
         self.mix.is_some()
     }

@@ -1779,8 +1779,7 @@ fn with_plugin_outputs(name: &str) -> (PathBuf, Document, [TrackId; 3]) {
     let library =
         audiostrada_test_plugin::built_library().expect("the test plugin is built with the tests");
     std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
-    let mut database = audiostrada_plugins::scan::Database::default();
-    database.refresh(std::slice::from_ref(&dir), audiostrada_plugins::scan_file);
+    let database = audiostrada_plugins::scan::Database::of_folder(&dir);
     let mut doc = Document::new(AppDirs {
         recordings: Some(dir.join("recordings")),
         ..AppDirs::default()

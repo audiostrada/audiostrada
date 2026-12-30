@@ -35,7 +35,7 @@ pub(super) struct Hardware {
     stream: StreamShape,
     measure: Option<Measure>,
     /// A render has the interface.
-    lent: bool,
+    pub(super) lent: bool,
     /// Of the bridge open: a dropout leaves a hole in what comes back.
     breaker: Option<Breaker>,
 }

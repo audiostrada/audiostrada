@@ -2,43 +2,34 @@
 //! with its effects and without them, and the main output makes up the difference while
 //! every effect is bypassed.
 
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use audiostrada_core::Project;
-use audiostrada_engine::export::OfflineRender;
-use audiostrada_engine::project::ProjectPlayer;
+use audiostrada_engine::export::KeptRender;
 
-use super::Document;
+use super::{Document, Measuring};
 
 /// Quiet time after a change before measuring again.
 const SETTLE: Duration = Duration::from_millis(1500);
 /// The difference made up at most (dB).
 const RANGE: f32 = 24.0;
 
-/// The integrated loudness of a mix rendered in the background.
+/// The mix measured in the background: with its effects, then without them.
 #[derive(Debug)]
-struct Loudness {
-    /// The player holding the render's plugins, updated meanwhile.
-    player: ProjectPlayer,
-    handle: Option<JoinHandle<Option<f64>>>,
-}
-
-impl Loudness {
-    /// The loudness once rendered (`None` for silence).
-    fn poll(&mut self) -> Option<Option<f64>> {
-        self.player.update();
-        if !self.handle.as_ref()?.is_finished() {
-            return None;
-        }
-        Some(self.handle.take()?.join().ok().flatten())
-    }
+struct Run {
+    render: Measuring,
+    /// The project without its effects, until it is its turn.
+    without: Option<Project>,
+    /// The loudness with the effects (`None` for silence).
+    with: Option<f64>,
+    revision: u64,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Matching {
-    /// With its effects, without, and the revision rendered.
-    measuring: Option<(Loudness, Loudness, u64)>,
+    run: Option<Run>,
+    /// What the last render leaves for the next one: its plugins stay loaded.
+    kept: Option<Box<KeptRender>>,
     /// What the mix loses without its effects (dB), and for which revision.
     gap: Option<(f32, u64)>,
     /// The revision last seen, and since when.
@@ -50,28 +41,11 @@ impl Document {
     /// effects is raised (dB), and whether it is being measured again.
     pub fn matched_bypass(&self) -> (Option<f32>, bool) {
         let m = &self.matching;
-        (m.gap.map(|g| g.0), m.measuring.is_some())
+        (m.gap.map(|g| g.0), m.run.is_some())
     }
 
-    fn start_loudness(&self, project: &Project) -> Loudness {
-        let render = OfflineRender::in_background(
-            project,
-            self.paths.as_ref(),
-            &self.media,
-            self.player.plugins().clone(),
-            0,
-            project.length(),
-        );
-        let (player, mut render) = render.split();
-        let handle = std::thread::spawn(move || {
-            audiostrada_rt::thread::lower_current_thread();
-            while !render.render(1 << 16) {}
-            render.finish().loudness
-        });
-        Loudness {
-            player,
-            handle: Some(handle),
-        }
+    fn measure_loudness(&self, project: Project, kept: Option<Box<KeptRender>>) -> Measuring {
+        Measuring::start(project, kept, &self.media, self.player.plugins())
     }
 
     /// Measures again once the project rests after a change, and sets the gain heard.
@@ -83,40 +57,64 @@ impl Document {
             return;
         }
         let revision = self.history.revision();
-        let m = &mut self.matching;
+        let mut m = std::mem::take(&mut self.matching);
         if m.seen.is_none_or(|s| s.0 != revision) {
             m.seen = Some((revision, Instant::now()));
         }
-        if let Some((with, without, measured)) = &mut m.measuring
-            && let (Some(with), Some(without)) = (with.poll(), without.poll())
-        {
-            let gap = match (with, without) {
-                (Some(a), Some(b)) => ((a - b) as f32).clamp(-RANGE, RANGE),
-                _ => 0.0,
-            };
-            m.gap = Some((gap, *measured));
-            m.measuring = None;
+        if let Some(run) = m.run.take() {
+            self.advance_matching(&mut m, run);
+        } else if let Some(kept) = &mut m.kept {
+            kept.update();
         }
         let stale = m.gap.is_none_or(|g| g.1 != revision);
         let rested = m.seen.is_some_and(|s| s.1.elapsed() >= SETTLE);
-        if m.measuring.is_none() && stale && rested {
+        if m.run.is_none() && stale && rested {
             let mut with = project.clone();
             with.all_fx_off = false;
             let mut without = project.clone();
             without.all_fx_off = true;
-            let measuring = (
-                self.start_loudness(&with),
-                self.start_loudness(&without),
+            m.run = Some(Run {
+                render: self.measure_loudness(with, m.kept.take()),
+                without: Some(without),
+                with: None,
                 revision,
-            );
-            self.matching.measuring = Some(measuring);
+            });
         }
-        let gap = self.matching.gap.map_or(0.0, |g| g.0);
+        let gap = m.gap.map_or(0.0, |g| g.0);
+        self.matching = m;
         let heard = if self.history.project().all_fx_off {
             gap
         } else {
             0.0
         };
         self.player.set_matched_gain(heard);
+    }
+
+    fn advance_matching(&self, m: &mut Matching, mut run: Run) {
+        let plugins = self.player.plugins();
+        let done = run
+            .render
+            .advance(self.paths.as_ref(), &self.media, plugins);
+        let Some(done) = done else {
+            m.run = Some(run);
+            return;
+        };
+        let loudness = done.ok().and_then(|d| d.loudness);
+        let kept = run.render.keep();
+        if let Some(without) = run.without {
+            m.run = Some(Run {
+                render: self.measure_loudness(without, kept),
+                without: None,
+                with: loudness,
+                revision: run.revision,
+            });
+            return;
+        }
+        m.kept = kept;
+        let gap = match (run.with, loudness) {
+            (Some(with), Some(without)) => ((with - without) as f32).clamp(-RANGE, RANGE),
+            _ => 0.0,
+        };
+        m.gap = Some((gap, run.revision));
     }
 }

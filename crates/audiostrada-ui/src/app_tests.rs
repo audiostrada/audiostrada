@@ -1183,7 +1183,7 @@ fn an_express_mix_measures_a_track_without_the_console_of_the_master() {
         });
         let mut render = doc.start_source_render(keys).unwrap();
         loop {
-            if let Some(audio) = render.poll() {
+            if let Some(audio) = render.poll(&doc) {
                 break audio.unwrap().0;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

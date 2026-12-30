@@ -954,8 +954,7 @@ fn the_parameters_of_a_plugin_are_turned_with_its_own_texts() {
         audiostrada_test_plugin::built_library().expect("the test plugin is built with the tests");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(library, dir.join("test-gain.clap")).unwrap();
-    let mut database = audiostrada_plugins::scan::Database::default();
-    database.refresh(std::slice::from_ref(&dir), audiostrada_plugins::scan_file);
+    let database = audiostrada_plugins::scan::Database::of_folder(&dir);
     let mut unit = Unit::new(1);
     let id = unit.doc.project().tracks[0].id;
     unit.doc.set_plugins(database);
