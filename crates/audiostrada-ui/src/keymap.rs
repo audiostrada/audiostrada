@@ -1,6 +1,6 @@
 //! Editable keyboard shortcuts, with presets modelled on other DAWs.
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Event, InputState, Key, Modifiers};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::Action;
@@ -54,6 +54,48 @@ pub fn keysym(key: Key) -> Option<u32> {
         _ => return None,
     };
     Some(named)
+}
+
+pub fn is_digit(key: Key) -> bool {
+    (Key::Num0..=Key::Num9).contains(&key)
+}
+
+/// Takes the presses of `key` with these modifiers and no other: egui's `consume_key` lets a
+/// Shift or an Alt pass. A digit is known by its key, as in [`Keymap::action_for_press`].
+pub fn take_press(i: &mut InputState, modifiers: Modifiers, key: Key) -> bool {
+    let before = i.events.len();
+    i.events.retain(|e| {
+        let Event::Key {
+            key: typed,
+            physical_key,
+            pressed: true,
+            modifiers: held,
+            ..
+        } = e
+        else {
+            return true;
+        };
+        let digit = is_digit(key) && *physical_key == Some(key) && *typed != Key::Minus;
+        !((*typed == key || digit) && held.matches_exact(modifiers))
+    });
+    i.events.len() != before
+}
+
+/// A sign some keyboards write with Shift.
+fn is_sign(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Plus
+            | Key::Minus
+            | Key::Equals
+            | Key::Period
+            | Key::Comma
+            | Key::Slash
+            | Key::Semicolon
+            | Key::Quote
+            | Key::OpenBracket
+            | Key::CloseBracket
+    )
 }
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -532,6 +574,30 @@ impl Keymap {
             .map(|(_, a)| *a)
     }
 
+    /// Action bound to a key pressed on any keyboard: `key` is what it types, `physical` the key
+    /// itself as a US keyboard names it. On an AZERTY keyboard the 4 types an apostrophe and the
+    /// dot needs Shift: a digit's key is that digit, and a sign is itself however it is typed.
+    pub fn action_for_press(
+        &self,
+        key: Key,
+        physical: Option<Key>,
+        modifiers: Modifiers,
+    ) -> Option<Action> {
+        self.action_for(key, modifiers)
+            .or_else(|| {
+                let place = physical.filter(|k| is_digit(*k) || *k == Key::Equals)?;
+                self.action_for(place, modifiers)
+            })
+            .or_else(|| {
+                let typed = modifiers.shift && is_sign(key) && physical.is_some_and(|k| k != key);
+                let without = Modifiers {
+                    shift: false,
+                    ..modifiers
+                };
+                typed.then(|| self.action_for(key, without))?
+            })
+    }
+
     pub fn shortcuts_for(&self, action: Action) -> impl Iterator<Item = &Shortcut> {
         self.bindings
             .iter()
@@ -596,6 +662,66 @@ mod tests {
             assert_eq!(action.category(), "Transport", "{sym:#x} {mods}");
         }
         assert_eq!(keymap.action_for_keysym(0x20, 0), Some(Action::PlayPause));
+    }
+
+    #[test]
+    fn digits_and_signs_work_on_every_keyboard() {
+        let keymap = Keymap::default();
+        let press = |key, physical, (command, shift, alt)| {
+            keymap.action_for_press(key, Some(physical), mods(command, shift, alt))
+        };
+        let (plain, alt, shift) = (
+            (false, false, false),
+            (false, false, true),
+            (false, true, false),
+        );
+        // AZERTY: the 4 types an apostrophe, the 6 a dash.
+        let erase = Some(Action::ToolErase);
+        assert_eq!(press(Key::Quote, Key::Num4, plain), erase);
+        assert_eq!(press(Key::Num4, Key::Num4, plain), erase);
+        let inspector = Some(Action::ShowInspector);
+        assert_eq!(press(Key::Quote, Key::Num4, alt), inspector);
+        assert_eq!(press(Key::Minus, Key::Num6, alt), Some(Action::ShowRack));
+        let out = Some(Action::ZoomOut);
+        assert_eq!(press(Key::Minus, Key::Num6, plain), out, "typed as such");
+        let next = Some(Action::NextMarker);
+        assert_eq!(press(Key::Period, Key::Comma, shift), next);
+        let help = Some(Action::KeyboardShortcuts);
+        assert_eq!(press(Key::Slash, Key::Period, (true, true, false)), help);
+        // QWERTY: plus is Shift and the equals key.
+        assert_eq!(press(Key::Plus, Key::Equals, shift), Some(Action::ZoomIn));
+        let finer = Some(Action::GridFiner);
+        assert_eq!(press(Key::Plus, Key::Equals, (true, true, false)), finer);
+        assert_eq!(press(Key::Period, Key::Period, shift), None);
+        // Letters are those typed, never those of another keyboard.
+        assert_eq!(
+            press(Key::Q, Key::A, (true, false, false)),
+            Some(Action::Quit)
+        );
+        assert_eq!(press(Key::W, Key::Z, plain), None);
+    }
+
+    #[test]
+    fn a_press_is_taken_with_its_own_modifiers_only() {
+        let press = |key, physical, modifiers| Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let mut input = InputState::default();
+        input.events = vec![
+            press(Key::ArrowDown, Key::ArrowDown, Modifiers::SHIFT),
+            press(Key::S, Key::S, Modifiers::ALT),
+            press(Key::Quote, Key::Num4, Modifiers::NONE),
+        ];
+        let mut taken = |modifiers, key| take_press(&mut input, modifiers, key);
+        assert!(!taken(Modifiers::NONE, Key::ArrowDown));
+        assert!(taken(Modifiers::SHIFT, Key::ArrowDown));
+        assert!(!taken(Modifiers::NONE, Key::S));
+        assert!(taken(Modifiers::NONE, Key::Num4), "on an AZERTY keyboard");
+        assert_eq!(input.events.len(), 1);
     }
 
     #[test]

@@ -41,11 +41,25 @@ impl Roll {
     }
 
     fn note(&self, time: u64, key: u8) -> Pos2 {
-        self.h.app.views.borrow().piano.spots(time, key, 0.0).0
+        self.h
+            .app
+            .views
+            .borrow()
+            .piano
+            .spots(time, key, 0.0)
+            .unwrap()
+            .0
     }
 
     fn value(&self, time: u64, value: f32) -> Pos2 {
-        self.h.app.views.borrow().piano.spots(time, 60, value).1
+        self.h
+            .app
+            .views
+            .borrow()
+            .piano
+            .spots(time, 60, value)
+            .unwrap()
+            .1
     }
 
     /// `items` of the menu at `at`: `check` gets the notes after, then it is undone.
@@ -113,6 +127,17 @@ fn the_menu_of_the_notes_edits_the_selected_ones() {
 }
 
 #[test]
+fn arrows_transpose_by_a_semitone_and_by_an_octave_with_shift() {
+    let mut r = Roll::new("roll-transpose");
+    let at = r.note(2_000, 60);
+    r.h.click_at(at);
+    r.h.press(Key::ArrowUp);
+    assert_eq!(r.notes()[0].key, 61);
+    r.h.holding(Modifiers::SHIFT, |h| h.press(Key::ArrowDown));
+    assert_eq!(r.notes()[0].key, 49);
+}
+
+#[test]
 fn a_chord_of_the_scale_is_chosen_then_drawn_at_once() {
     let mut r = Roll::new("roll-chord");
     r.h.app.doc.borrow_mut().history_mut().edit("Empty", |p| {
@@ -134,7 +159,12 @@ fn a_chord_of_the_scale_is_chosen_then_drawn_at_once() {
     r.h.press(Key::B);
     let at = {
         let mut views = r.h.app.views.borrow_mut();
-        views.timeline.note_piano_any().spots(12_000, 62, 0.0).0
+        views
+            .timeline
+            .note_piano_any()
+            .spots(12_000, 62, 0.0)
+            .unwrap()
+            .0
     };
     r.h.click_at(at);
     let mut keys: Vec<u8> = r.notes().iter().map(|n| n.key).collect();
@@ -205,8 +235,8 @@ fn a_controller_is_drawn_ramped_and_taken_off() {
         let (from, to) = {
             let views = h.app.views.borrow();
             (
-                views.piano.spots(0, 60, 0.0).1,
-                views.piano.spots(48_000, 60, 1.0).1,
+                views.piano.spots(0, 60, 0.0).unwrap().1,
+                views.piano.spots(48_000, 60, 1.0).unwrap().1,
             )
         };
         h.drag(from, to);

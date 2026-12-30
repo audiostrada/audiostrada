@@ -391,14 +391,16 @@ pub struct Feedback {
 }
 
 impl Feedback {
+    /// A message written and not sent is still there, its window closed by mistake.
     pub fn open(&mut self) {
-        if !self.open {
+        let written = !(self.title.is_empty() && self.text.is_empty());
+        if !self.open && (!written || matches!(self.sending, Sending::Done)) {
             *self = Feedback {
-                open: true,
                 log: true,
                 ..Default::default()
             };
         }
+        self.open = true;
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -409,7 +411,7 @@ impl Feedback {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let mut open = self.open;
-        let mut close = false;
+        let (mut close, mut cancel) = (false, false);
         let detail = tr("Straight to the people who make AudioStrada; we read everything");
         dialog::Dialog::new("feedback", tr("Report a bug or an idea"))
             .detail(detail)
@@ -444,11 +446,14 @@ impl Feedback {
                         if dialog::primary(ui, tr("Send the message"), ready && !busy).clicked() {
                             self.send();
                         }
-                        close = dialog::secondary(ui, tr("Cancel")).clicked();
+                        cancel = dialog::secondary(ui, tr("Cancel")).clicked();
                     });
                 }
             });
-        self.open = open && !close;
+        self.open = open && !close && !cancel;
+        if cancel {
+            *self = Self::default();
+        }
     }
 
     fn body(&mut self, ui: &mut Ui) {

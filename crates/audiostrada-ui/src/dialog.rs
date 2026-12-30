@@ -1,7 +1,7 @@
 //! The application's windows and dialogs, all alike: a title band with the logo, what the window
 //! is for and a close button; a body in sections of labelled fields; a band of actions at the
-//! bottom. They open centered, floating (moved by any empty part) or modal (the rest dimmed,
-//! Escape closes them).
+//! bottom. They open centered, floating (moved by any empty part) or modal (the rest dimmed).
+//! Escape closes the one it is pressed in, after its open menu or its field being typed in.
 
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Rect, Response, RichText, Sense, Stroke,
@@ -71,6 +71,7 @@ pub(crate) struct Dialog<'a> {
     width: f32,
     color: Option<Color32>,
     modal: bool,
+    keeps_escape: bool,
 }
 
 impl<'a> Dialog<'a> {
@@ -82,6 +83,7 @@ impl<'a> Dialog<'a> {
             width: 460.0,
             color: None,
             modal: false,
+            keeps_escape: false,
         }
     }
 
@@ -108,8 +110,25 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// While `kept`, Escape does not close it: its body reads the key, or what it does is too
+    /// long to lose for a key pressed by habit.
+    pub(crate) fn keeps_escape(mut self, kept: bool) -> Self {
+        self.keeps_escape = kept;
+        self
+    }
+
+    /// Whether Escape, taken here, closes it. A menu open in it or a field being typed in has
+    /// the key first; a modal one closes from its field, as the command palette.
+    fn escaped(&self, ctx: &egui::Context) -> bool {
+        let typing = crate::typing(ctx);
+        let taken = self.keeps_escape
+            || egui::Popup::is_any_open(ctx)
+            || !self.modal && (typing || ctx.memory(|m| m.top_modal_layer().is_some()));
+        !taken && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    }
+
     /// Shows it while `open`: `add` draws the body, then the actions band (its buttons usually
-    /// through [`buttons`]). The close button and Escape (for a modal) set `open` to false.
+    /// through [`buttons`]). The close button and Escape set `open` to false.
     pub(crate) fn show(
         self,
         ctx: &egui::Context,
@@ -138,7 +157,7 @@ impl<'a> Dialog<'a> {
             return;
         }
         let width = self.width.min(ctx.content_rect().width() - 32.0);
-        let mut closed = false;
+        let mut closed = !self.modal && self.escaped(ctx);
         let mut content = |ui: &mut Ui, closed: &mut bool| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -239,10 +258,11 @@ impl<'a> Dialog<'a> {
             let ctx = ui.ctx().clone();
             let mut closed = ctx.input(|i| i.viewport().close_requested());
             // Before the shortcuts, which may bind it.
-            if modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                closed = true;
+            closed |= self.escaped(&ctx);
+            // Escape left to the dialog is not the timeline's either.
+            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                crate::window_shortcuts(&ctx);
             }
-            crate::window_shortcuts(&ctx);
             let frame = egui::Frame::new()
                 .fill(p.panel)
                 .stroke(Stroke::new(BORDER, p.border));
@@ -383,18 +403,13 @@ pub(crate) fn buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The window's main action, in the accent color; disabled, it only shows its hint.
 pub(crate) fn primary(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    let p = theme::current(ui);
-    let face = if enabled {
-        Face::Lit(p.accent)
-    } else {
-        Face::Plain
-    };
-    let response = chip(ui, text, face);
     if enabled {
-        response
-    } else {
-        response.on_hover_cursor(egui::CursorIcon::NotAllowed)
+        let accent = theme::current(ui).accent;
+        return chip(ui, text, Face::Lit(accent));
     }
+    // Its clicks do nothing, whether or not the caller looks.
+    ui.add_enabled_ui(false, |ui| chip(ui, text, Face::Plain))
+        .inner
 }
 
 /// Another action.
@@ -534,4 +549,160 @@ pub(crate) fn well<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             add(ui)
         })
         .inner
+}
+
+/// A frame with the dialogs in windows of their own, as the application shows them: `events`
+/// reach these windows, and none the main one.
+#[cfg(test)]
+pub(crate) fn frame_in_windows(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    mut run: impl FnMut(&egui::Context),
+) {
+    let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 900.0)));
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        let raw = egui::RawInput {
+            viewport_id: window.ids.this,
+            viewports: [window.ids.parent, window.ids.this]
+                .map(|id| (id, egui::ViewportInfo::default()))
+                .into_iter()
+                .collect(),
+            screen_rect,
+            events: events.clone(),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| (window.viewport_ui_cb)(ui))
+            .drop_without_applying_deltas();
+    });
+    let raw = egui::RawInput {
+        screen_rect,
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| run(ui.ctx()))
+        .drop_without_applying_deltas();
+}
+
+/// A key pressed, for [`frame_in_windows`].
+#[cfg(test)]
+pub(crate) fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A floating dialog with a field and a menu.
+    struct Floating {
+        ctx: egui::Context,
+        open: bool,
+        kept: bool,
+        read: bool,
+    }
+
+    impl Floating {
+        fn new() -> Self {
+            let mut dialog = Self {
+                ctx: egui::Context::default(),
+                open: true,
+                kept: false,
+                read: false,
+            };
+            dialog.frame(Vec::new(), false, None);
+            dialog
+        }
+
+        fn escape(&mut self) {
+            let key = key_press(egui::Key::Escape, egui::Modifiers::NONE);
+            self.frame(vec![key], false, None);
+        }
+
+        /// `typing` gives the field the keyboard, `menu` opens or closes the menu.
+        fn frame(&mut self, events: Vec<egui::Event>, typing: bool, menu: Option<bool>) {
+            let Self {
+                ctx,
+                open,
+                kept,
+                read,
+            } = self;
+            frame_in_windows(ctx, events, |ctx| {
+                Dialog::new("test", "Test")
+                    .keeps_escape(*kept)
+                    .show(ctx, open, |ui, part| {
+                        if part == Part::Actions {
+                            return;
+                        }
+                        *read = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        let field = ui.text_edit_singleline(&mut String::new());
+                        if typing {
+                            field.request_focus();
+                        }
+                        egui::Popup::menu(&ui.button("Menu"))
+                            .open_memory(menu.map(egui::SetOpenCommand::Bool))
+                            .show(|ui| ui.label("Entry"));
+                    });
+            });
+        }
+    }
+
+    #[test]
+    fn escape_closes_a_floating_dialog_after_its_field_and_its_menu() {
+        let mut dialog = Floating::new();
+        dialog.frame(Vec::new(), true, None);
+        dialog.frame(Vec::new(), false, None);
+        dialog.escape();
+        assert!(dialog.open, "the field had the key");
+        dialog.frame(Vec::new(), false, Some(true));
+        dialog.escape();
+        assert!(dialog.open, "the menu had the key");
+        dialog.escape();
+        assert!(!dialog.open);
+    }
+
+    #[test]
+    fn a_disabled_action_does_nothing() {
+        let ctx = egui::Context::default();
+        let (mut place, mut clicks) = (Rect::NOTHING, 0);
+        let mut frame = |events, enabled| {
+            frame_in_windows(&ctx, events, |ctx| {
+                Dialog::new("test", "Test").show(ctx, &mut true, |ui, part| {
+                    if part == Part::Actions {
+                        let button = buttons(ui, |ui| primary(ui, "Send", enabled));
+                        place = button.rect;
+                        clicks += usize::from(button.clicked());
+                    }
+                });
+            });
+            (place.center(), clicks)
+        };
+        let mut click = |enabled| {
+            frame(Vec::new(), enabled);
+            let (pos, _) = frame(Vec::new(), enabled);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)], enabled);
+            frame(vec![button(false)], enabled).1
+        };
+        assert_eq!(click(false), 0);
+        assert_eq!(click(true), 1);
+    }
+
+    #[test]
+    fn a_dialog_can_keep_escape_for_its_body() {
+        let mut dialog = Floating::new();
+        dialog.kept = true;
+        dialog.escape();
+        assert!(dialog.open && dialog.read);
+    }
 }

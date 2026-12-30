@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::i18n::tr;
+use crate::keymap::take_press;
 pub(crate) use crate::timeline::toolbar::{Glyph, button, separator};
 use crate::trf;
 
@@ -42,8 +43,12 @@ fn escape_id(id: &str) -> egui::Id {
 }
 
 /// Escape, while the editor `id` is open, is its own: taken before the shortcuts, which would
-/// deselect what it shows. Its window reads it with [`take_escape`]. An open menu goes first.
+/// deselect what it shows. Its window reads it with [`take_escape`]. An open menu goes first, as
+/// a field being typed in, whose value it cancels.
 pub(crate) fn keep_escape(ctx: &egui::Context, id: &str) {
+    if crate::typing(ctx) {
+        return;
+    }
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         if egui::Popup::is_any_open(ctx) {
             egui::Popup::close_all(ctx);
@@ -265,7 +270,7 @@ pub(crate) fn take_tool_key(ctx: &egui::Context, tools: &[Tool]) -> Option<Tool>
         .iter()
         .chain([&Tool::Zoom])
         .copied()
-        .find(|t| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, t.key())))
+        .find(|t| ctx.input_mut(|i| take_press(i, egui::Modifiers::NONE, t.key())))
 }
 
 /// The full screen key as the system writes it (F11, or ⌃⌘F on macOS).
@@ -282,7 +287,7 @@ pub(crate) fn take_view_keys(ctx: &egui::Context, id: &str) -> bool {
     if ctx.input_mut(|i| crate::keymap::full_screen().consume(i)) {
         set_full_screen(ctx, id, !full_screen(ctx, id));
     }
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F))
+    ctx.input_mut(|i| take_press(i, egui::Modifiers::NONE, egui::Key::F))
 }
 
 /// The snap switch of an editor, its own.

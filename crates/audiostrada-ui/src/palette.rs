@@ -102,25 +102,7 @@ impl CommandPalette {
         }
         let matches = self.matches();
         self.selected = self.selected.min(matches.len().saturating_sub(1));
-        let (up, down, enter, escape) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if escape {
-            self.open = false;
-            return None;
-        }
-        if down {
-            self.selected = (self.selected + 1).min(matches.len().saturating_sub(1));
-        }
-        if up {
-            self.selected = self.selected.saturating_sub(1);
-        }
-        let mut chosen = enter.then(|| matches.get(self.selected).copied()).flatten();
+        let mut chosen = None;
         let mut open = true;
         let typed = !self.query.trim().is_empty();
         let recent = if typed { 0 } else { self.recent.len() };
@@ -132,6 +114,23 @@ impl CommandPalette {
             .modal()
             .show(ctx, &mut open, |ui, part| match part {
                 dialog::Part::Body => {
+                    // Read here: the keys go to the palette's own window.
+                    let (up, down, enter) = ui.input(|i| {
+                        (
+                            i.key_pressed(Key::ArrowUp),
+                            i.key_pressed(Key::ArrowDown),
+                            i.key_pressed(Key::Enter),
+                        )
+                    });
+                    if down {
+                        self.selected = (self.selected + 1).min(matches.len().saturating_sub(1));
+                    }
+                    if up {
+                        self.selected = self.selected.saturating_sub(1);
+                    }
+                    if enter {
+                        chosen = matches.get(self.selected).copied();
+                    }
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
                             .hint_text(tr("Type a command…"))
@@ -340,25 +339,15 @@ mod tests {
 
     #[test]
     fn escape_closes_and_enter_runs_the_selected_command() {
-        use eframe::egui::{Event, Modifiers, RawInput};
-        let key = |key| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
+        let key = |key| dialog::key_press(key, egui::Modifiers::NONE);
         let ctx = egui::Context::default();
         let keymap = Keymap::default();
         let mut palette = CommandPalette::default();
         let frame = |palette: &mut CommandPalette, events| {
             let mut chosen = None;
-            let input = RawInput {
-                events,
-                ..Default::default()
-            };
-            ctx.run_pass(input, |ctx| chosen = palette.show(ctx, &keymap, false))
-                .drop_without_applying_deltas();
+            dialog::frame_in_windows(&ctx, events, |ctx| {
+                chosen = palette.show(ctx, &keymap, false);
+            });
             chosen
         };
         assert_eq!(frame(&mut palette, vec![key(Key::Enter)]), None, "closed");

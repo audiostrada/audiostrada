@@ -9,7 +9,7 @@ use crate::actions::Action;
 use crate::dialog;
 use crate::host::AudioHost;
 use crate::i18n::tr;
-use crate::keymap::{Keymap, Preset, Shortcut};
+use crate::keymap::{Keymap, Preset, Shortcut, is_digit};
 use crate::palette::fuzzy_score;
 use crate::settings::{AudioSettingsPanel, OK, SettingsChange, WARN};
 use crate::theme;
@@ -213,6 +213,24 @@ impl Tab {
     }
 }
 
+/// Shift, Ctrl, Alt and the like, pressed on their own.
+fn is_modifier(key: Key) -> bool {
+    use Key::{
+        AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight, SuperLeft, SuperRight,
+    };
+    matches!(
+        key,
+        ShiftLeft
+            | ShiftRight
+            | ControlLeft
+            | ControlRight
+            | AltLeft
+            | AltRight
+            | SuperLeft
+            | SuperRight
+    )
+}
+
 /// Whether `query` finds a command, by its shown or English name.
 fn command_matches(action: Action, query: &str) -> bool {
     let shown = format!("{} {}", tr(action.category()), action.label());
@@ -283,9 +301,6 @@ impl PreferencesWindow {
             self.custom_open = false;
             return outcome;
         }
-        if let Some(action) = self.recording {
-            self.capture(ctx, prefs, action, &mut outcome);
-        }
         let mut open = true;
         let mut done = false;
         dialog::Dialog::new("preferences", tr("Preferences"))
@@ -293,8 +308,13 @@ impl PreferencesWindow {
                 "How AudioStrada looks, sounds and works, for every project",
             ))
             .width(1000.0)
+            .keeps_escape(self.recording.is_some())
             .show(ctx, &mut open, |ui, part| match part {
                 dialog::Part::Body => {
+                    // Read here: the keys go to this window, not to the main one.
+                    if let Some(action) = self.recording {
+                        self.capture(ui.ctx(), prefs, action, &mut outcome);
+                    }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         self.sidebar(ui);
@@ -714,16 +734,24 @@ impl PreferencesWindow {
         action: Action,
         outcome: &mut PrefsOutcome,
     ) {
-        let pressed = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
+        // Taken from the events: Space would also click the button that asked for a key.
+        let pressed = ctx.input_mut(|i| {
+            let (at, key) = i.events.iter().enumerate().find_map(|(at, e)| match e {
                 Event::Key {
                     key,
+                    physical_key,
                     pressed: true,
                     modifiers,
                     ..
-                } => Some((*key, *modifiers)),
-                _ => None,
-            })
+                } if !is_modifier(*key) => {
+                    // On an AZERTY keyboard the 4 types an apostrophe.
+                    let digit = physical_key.filter(|k| is_digit(*k) && *key == Key::Quote);
+                    Some((at, (digit.unwrap_or(*key), *modifiers)))
+                }
+                _ => Some((at, (crate::clipboard_key(e)?, egui::Modifiers::COMMAND))),
+            })?;
+            i.events.remove(at);
+            Some(key)
         });
         let Some((key, modifiers)) = pressed else {
             return;
@@ -2174,36 +2202,38 @@ mod tests {
         let mut audio = AudioSettingsPanel::default();
         let mut window = PreferencesWindow::default();
         window.open_keyboard();
-        window.recording = Some(Action::ToggleMetronome);
-        assert!(window.capturing_keys());
-        let key = egui::Event::Key {
-            key: egui::Key::J,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
+        let mut pressed = |events: Vec<Event>| {
+            window.recording = Some(Action::ToggleMetronome);
+            assert!(window.capturing_keys());
+            dialog::frame_in_windows(&ctx, events, |ctx| {
+                window.show(
+                    ctx,
+                    &mut prefs,
+                    &mut audio,
+                    &host,
+                    false,
+                    (&Database::default(), None),
+                );
+            });
+            let bound = |key, modifiers| prefs.keymap.action_for(key, modifiers);
+            (
+                window.open,
+                window.capturing_keys(),
+                bound(Key::J, COMMAND) == Some(Action::ToggleMetronome),
+                bound(Key::C, COMMAND) == Some(Action::ToggleMetronome),
+            )
         };
-        let input = RawInput {
-            events: vec![key],
-            ..Default::default()
-        };
-        ctx.run_ui(input, |ui| {
-            window.show(
-                ui.ctx(),
-                &mut prefs,
-                &mut audio,
-                &host,
-                false,
-                (&Database::default(), None),
-            );
-        })
-        .drop_without_applying_deltas();
-        assert!(!window.capturing_keys());
+        const COMMAND: egui::Modifiers = egui::Modifiers::COMMAND;
+        let shift = dialog::key_press(Key::ShiftLeft, egui::Modifiers::SHIFT);
         assert_eq!(
-            prefs
-                .keymap
-                .action_for(egui::Key::J, egui::Modifiers::COMMAND),
-            Some(Action::ToggleMetronome)
+            pressed(vec![shift]),
+            (true, true, false, false),
+            "a modifier alone"
         );
+        let escape = dialog::key_press(Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(pressed(vec![escape]), (true, false, false, false));
+        let key = dialog::key_press(Key::J, COMMAND);
+        assert_eq!(pressed(vec![key]), (true, false, true, false));
+        assert!(pressed(vec![Event::Copy]).3, "Ctrl+C");
     }
 }

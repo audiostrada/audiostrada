@@ -86,6 +86,7 @@ impl UpdateWindow {
         dialog::Dialog::new("update", &title)
             .detail(coverage)
             .width(500.0)
+            .keeps_escape(matches!(self.state, State::Downloading(..)))
             .show(ctx, &mut open, |ui, part| match part {
                 dialog::Part::Body => self.body(ui, install),
                 dialog::Part::Actions => dialog::buttons(ui, |ui| match (&self.state, install) {

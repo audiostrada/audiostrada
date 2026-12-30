@@ -1762,12 +1762,24 @@ fn take_piano_keys(ctx: &egui::Context) {
     }
 }
 
+/// Whether a text field of this window has the keys. It still had them when Escape was pressed:
+/// egui takes them from it before the frame begins.
+pub(crate) fn typing(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique(("typing", ctx.viewport_id()));
+    let (pass, now) = (ctx.cumulative_pass_nr(), ctx.text_edit_focused());
+    let (seen, before, last) = ctx
+        .data(|d| d.get_temp::<(u64, bool, bool)>(id))
+        .unwrap_or_default();
+    let before = if seen == pass { before } else { last };
+    ctx.data_mut(|d| d.insert_temp(id, (pass, before, now)));
+    now || before && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
 /// Actions bound to the keys pressed this frame in the viewport of `ctx`. Space is consumed
 /// when it runs a command, so a focused button does not also take it as a click.
 fn pressed_actions(ctx: &egui::Context, keymap: &Keymap) -> Vec<Action> {
     // Only typing in a text field holds plain keys back; a clicked button keeps focus too.
-    let typing = ctx.text_edit_focused();
-    let mut actions = pressed_keys(ctx, keymap, typing);
+    let mut actions = pressed_keys(ctx, keymap, typing(ctx));
     // In another window, closing the tab closes that window, as its close button does.
     if ctx.viewport_id() != egui::ViewportId::ROOT && actions.contains(&Action::CloseTab) {
         actions.retain(|a| *a != Action::CloseTab);
@@ -1793,19 +1805,23 @@ fn is_text_key(key: egui::Key) -> bool {
     )
 }
 
+/// The key pressed with Ctrl/Cmd for a clipboard event, which the system sends in its place.
+fn clipboard_key(event: &Event) -> Option<egui::Key> {
+    match event {
+        Event::Copy => Some(egui::Key::C),
+        Event::Cut => Some(egui::Key::X),
+        Event::Paste(_) | Event::PasteImage(_) => Some(egui::Key::V),
+        _ => None,
+    }
+}
+
 fn pressed_keys(ctx: &egui::Context, keymap: &Keymap, typing: bool) -> Vec<Action> {
+    let menu = egui::Popup::is_any_open(ctx);
     ctx.input_mut(|i| {
         let mut actions = Vec::new();
         i.events.retain(|e| {
-            // The system turns Ctrl+C, X and V into clipboard events: outside text fields they
-            // are the bound edits.
-            let clipboard = match e {
-                Event::Copy => Some(egui::Key::C),
-                Event::Cut => Some(egui::Key::X),
-                Event::Paste(_) | Event::PasteImage(_) => Some(egui::Key::V),
-                _ => None,
-            };
-            if let Some(key) = clipboard {
+            // Outside text fields they are the bound edits.
+            if let Some(key) = clipboard_key(e) {
                 if typing {
                     return true;
                 }
@@ -1816,15 +1832,19 @@ fn pressed_keys(ctx: &egui::Context, keymap: &Keymap, typing: bool) -> Vec<Actio
             }
             let Event::Key {
                 key,
+                physical_key,
                 pressed,
                 repeat,
                 modifiers,
-                ..
             } = e
             else {
                 return true;
             };
-            let Some(action) = keymap.action_for(*key, *modifiers) else {
+            // Escape closes the open menu, and nothing else.
+            if menu && *key == egui::Key::Escape {
+                return true;
+            }
+            let Some(action) = keymap.action_for_press(*key, *physical_key, *modifiers) else {
                 return true;
             };
             let repeatable = matches!(
@@ -3026,5 +3046,46 @@ mod tests {
         ctx.run_ui(input, |ui| actions = pressed_actions(ui.ctx(), &keymap))
             .drop_without_applying_deltas();
         assert_eq!(actions, [Action::Copy, Action::Cut, Action::Paste]);
+    }
+
+    #[test]
+    fn escape_leaves_a_field_or_a_menu_before_it_deselects() {
+        let ctx = egui::Context::default();
+        let keymap = Keymap::default();
+        let frame = |escape: bool, typing: bool, menu: Option<bool>| {
+            // Pressed then released, or the next press would be a repeat.
+            let press = dialog::key_press(egui::Key::Escape, egui::Modifiers::NONE);
+            let mut release = press.clone();
+            if let Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            let input = egui::RawInput {
+                events: if escape {
+                    vec![press, release]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            ctx.run_ui(input, |ui| {
+                actions = pressed_actions(ui.ctx(), &keymap);
+                let field = ui.text_edit_singleline(&mut String::new());
+                if typing {
+                    field.request_focus();
+                }
+                egui::Popup::menu(&ui.button("Menu"))
+                    .open_memory(menu.map(egui::SetOpenCommand::Bool))
+                    .show(|ui| ui.label("Entry"));
+            })
+            .drop_without_applying_deltas();
+            actions
+        };
+        frame(false, true, None);
+        frame(false, false, None);
+        assert_eq!(frame(true, false, None), [], "the field had the key");
+        frame(false, false, Some(true));
+        assert_eq!(frame(true, false, None), [], "the menu had the key");
+        assert_eq!(frame(true, false, None), [Action::Deselect]);
     }
 }

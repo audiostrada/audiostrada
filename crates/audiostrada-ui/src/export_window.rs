@@ -1,6 +1,8 @@
 //! Export window: format, rate, dither, normalization, range, stems, the render queue and
 //! progress.
 
+use std::path::PathBuf;
+
 use audiostrada_core::routing;
 use audiostrada_media::FileFormat;
 use eframe::egui::{self, RichText};
@@ -65,6 +67,7 @@ impl ExportWindow {
                 project = name.as_str()
             ))
             .width(560.0)
+            .keeps_escape(progress.is_some())
             .show(ctx, &mut open, |ui, part| match (part, &progress) {
                 (dialog::Part::Body, Some((fraction, what))) => {
                     dialog::section(ui, tr("Rendering"), |ui| {
@@ -97,27 +100,22 @@ impl ExportWindow {
                             .clicked()
                             && ready;
                     });
+                    // Asked from this window, which the file dialog must stay in front of.
+                    let ask = |id, title| {
+                        crate::dialogs::start(ui.ctx(), id, file_dialog(&name, settings, title));
+                    };
+                    if asked.export {
+                        ask("export", tr("Export"));
+                    }
+                    if asked.queue {
+                        ask("export-queue", tr("Add to the render queue"));
+                    }
                 }
             });
-        let (ext, format) = (settings.format.extension(), format_name(settings.format));
-        let dialog = |title: &'static str| {
-            let name = name.clone();
-            move || {
-                let dialog = crate::dialogs::file_dialog()
-                    .set_title(title)
-                    .set_file_name(format!("{name}.{ext}"))
-                    .add_filter(format, &[ext]);
-                crate::dialogs::remembered(
-                    "export",
-                    crate::dialogs::in_last_folder(dialog, "export").save_file(),
-                )
-            }
-        };
-        if let Some(path) = crate::dialogs::ask(ctx, "export", asked.export, dialog(tr("Export"))) {
+        if let Some(path) = crate::dialogs::answer::<PathBuf>(ctx, "export").flatten() {
             self.error = doc.start_export(settings.clone(), &path).err();
         }
-        let queue_dialog = dialog(tr("Add to the render queue"));
-        if let Some(path) = crate::dialogs::ask(ctx, "export-queue", asked.queue, queue_dialog) {
+        if let Some(path) = crate::dialogs::answer::<PathBuf>(ctx, "export-queue").flatten() {
             self.error = doc.queue_export(settings.clone(), &path).err();
         }
         if let Some(i) = asked.remove {
@@ -136,6 +134,26 @@ impl ExportWindow {
             }
         }
         *settings != before
+    }
+}
+
+/// Asks for the file to write, named after the project.
+fn file_dialog(
+    name: &str,
+    settings: &ExportSettings,
+    title: &'static str,
+) -> impl FnOnce() -> Option<PathBuf> + Send + 'static {
+    let (ext, format) = (settings.format.extension(), format_name(settings.format));
+    let file = format!("{name}.{ext}");
+    move || {
+        let dialog = crate::dialogs::file_dialog()
+            .set_title(title)
+            .set_file_name(file)
+            .add_filter(format, &[ext]);
+        crate::dialogs::remembered(
+            "export",
+            crate::dialogs::in_last_folder(dialog, "export").save_file(),
+        )
     }
 }
 

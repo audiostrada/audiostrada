@@ -217,6 +217,8 @@ pub fn text_button(
 ) -> Response {
     let p = theme::current(ui);
     let response = button(ui, rect, id, true);
+    // Its name for the screen readers.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     paint_face(ui, rect, corners, &response, face);
     let ink = match face {
         Face::Lit(c) => theme::text_on(c),

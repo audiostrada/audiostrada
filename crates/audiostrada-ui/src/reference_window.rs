@@ -1,6 +1,8 @@
 //! Reference track window: the song to compare with, its loudness against the mix's, and the
 //! switch between hearing the mix and the reference.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, RichText};
 
 use crate::dialog;
@@ -103,9 +105,13 @@ pub fn show(ctx: &egui::Context, doc: &mut Document) {
                         }
                     }
                 });
+                // Asked from this window, which the file dialog must stay in front of.
+                if asked.choose {
+                    dialogs::start(ui.ctx(), "reference", dialogs::pick_audio_file);
+                }
             }
         });
-    if let Some(file) = dialogs::ask(ctx, "reference", asked.choose, dialogs::pick_audio_file) {
+    if let Some(file) = dialogs::answer::<PathBuf>(ctx, "reference").flatten() {
         doc.set_reference(Some(&file));
     }
     if asked.remove {

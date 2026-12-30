@@ -25,6 +25,7 @@ use eframe::egui::{self, Rect, Sense, Ui, pos2, vec2};
 use crate::document::Document;
 use crate::editor_frame;
 use crate::i18n::tr;
+use crate::keymap::take_press;
 use crate::transport::EditSettings;
 use crate::trf;
 
@@ -599,14 +600,13 @@ impl PianoRoll {
     }
 
     /// Where `key` is at `time`, and `value` in the lane under the notes (in a tall panel).
-    #[cfg(test)]
-    pub fn spots(&self, time: u64, key: u8, value: f32) -> (egui::Pos2, egui::Pos2) {
+    pub fn spots(&self, time: u64, key: u8, value: f32) -> Option<(egui::Pos2, egui::Pos2)> {
         let frame = self.frame(self.area);
         let x = frame.x(time);
-        let y = frame.y(key).expect("a key shown") + self.view.key_height / 2.0;
+        let y = frame.y(key)? + self.view.key_height / 2.0;
         let lane = self.area.bottom() + SPLITTER;
         let value = lane + self.lane_height - 8.0 - value * (self.lane_height - 16.0);
-        (egui::pos2(x, y), egui::pos2(x, value))
+        Some((egui::pos2(x, y), egui::pos2(x, value)))
     }
 
     /// The clips to edit the note editor's list asked for, once.
@@ -1069,6 +1069,7 @@ impl PianoRoll {
 
     /// Draws the notes of `clips` (the MIDI ones), edited together.
     pub fn show(&mut self, ui: &mut Ui, _settings: &EditSettings, clips: &[ClipId]) {
+        crate::probe::canvas(ui.ctx(), "notes");
         self.drawn = ui.ctx().cumulative_frame_nr();
         if clips != self.clips.as_slice() && self.drag.is_none() {
             // A clip added or taken away keeps the view; another set frames its notes.
@@ -1370,7 +1371,7 @@ impl PianoRoll {
             Tool::ALL
                 .into_iter()
                 .filter(|_| !self.editor)
-                .find(|t| i.consume_key(egui::Modifiers::NONE, t.key()))
+                .find(|t| take_press(i, egui::Modifiers::NONE, t.key()))
         });
         if let Some(tool) = tool {
             self.tool = tool;
@@ -1392,7 +1393,7 @@ impl PianoRoll {
                 (egui::Modifiers::SHIFT, egui::Key::ArrowDown, -12),
             ]
             .into_iter()
-            .filter(|(m, k, _)| i.consume_key(*m, *k))
+            .filter(|(m, k, _)| take_press(i, *m, *k))
             .map(|(_, _, by)| by)
             .sum::<i32>()
         });
