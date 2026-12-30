@@ -693,11 +693,14 @@ impl crate::PluginInstance for AuInstance {
                 }
             }
         }
-        if let Some(editor) = &mut self.editor
-            && editor.window.poll()
-        {
-            self.close_gui();
-            requests.push(PluginRequest::GuiClosed);
+        if let Some(editor) = &mut self.editor {
+            let closed = editor.window.poll();
+            let keys = editor.window.take_keys().into_iter();
+            requests.extend(keys.map(|(sym, mods)| PluginRequest::Key(sym, mods)));
+            if closed {
+                self.close_gui();
+                requests.push(PluginRequest::GuiClosed);
+            }
         }
         requests
     }
