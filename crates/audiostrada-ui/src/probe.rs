@@ -183,7 +183,11 @@ impl egui::Plugin for Probe {
         let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else {
             return;
         };
-        let title = windowing::title_of(ctx, id).unwrap_or_default();
+        // winit reports no title on X11: a menu's is the one it was given.
+        let title = windowing::title_of(ctx, id)
+            .filter(|t| !t.is_empty() || id == egui::ViewportId::ROOT)
+            .or_else(|| ctx.viewport(|v| v.builder.title.clone()))
+            .unwrap_or_default();
         let content = Rect::from_min_size(egui::Pos2::ZERO, inner.size());
         let mut notes = notes();
         let seen = notes.windows.entry(id).or_insert_with(|| Seen {

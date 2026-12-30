@@ -33,10 +33,25 @@ cannot play (a second screen is missing) is skipped, and says why.
 - [driver/app.py](driver/app.py) finds things by their names there, and uses the system's own
   mouse and keyboard events: nothing is clicked from inside the application. It refuses to click
   or type in another application's window.
-- What depends on the system is in one module for each: [driver/windows.py](driver/windows.py).
-  `macos.py` and `linux.py`, with the same functions, are still to be written.
+- What depends on the system is in one module for each: [driver/windows.py](driver/windows.py)
+  and [driver/linux.py](driver/linux.py). `macos.py`, with the same functions, is still to be
+  written.
 - [scenarios](scenarios) has a file for each chapter of the manual, and
   [floating.py](scenarios/floating.py) for which window is over which, as AGENTS.md wants it.
+
+## On Linux
+
+Written for GNOME on Wayland, AudioStrada's windows going through XWayland.
+
+- The first time, GNOME asks to allow the remote interaction: accept it, keyboard and mouse
+  included. The suite waits for it. It is asked again when the suite has not run for some ten
+  minutes.
+- The file dialog is the desktop's own (Nautilus), a window of Wayland that X11 does not see: it
+  is read as a screen reader does, through `libatspi`, and only while AudioStrada waits for it.
+- X11 does not see the windows of Wayland over AudioStrada's either: the pointer that does not
+  arrive tells it, and nothing is clicked then.
+- It can be played without taking the mouse, in a GNOME without a screen (see AGENTS.md, "Trying
+  it without touching the desktop"). Wait for the verdict on the real desktop all the same.
 
 ## Writing a scenario
 

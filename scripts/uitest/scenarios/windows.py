@@ -47,6 +47,9 @@ def about(start):
     app.menu("Help", "About AudioStrada")
     about = lambda: app.look().window("AudioStrada — AudioStrada")
     app.wait(about, 3, "the About window")
+    # Its keys go to it once it is there, a few passes after it is known.
+    title = "AudioStrada — AudioStrada"
+    app.wait(lambda: app.named(title) and system.front() == app.named(title), 3, "it in front")
     app.key("Escape")
     app.wait(lambda: not about(), 3, "the About window closed")
     check(app.look().window("Strada-EQ"), "the effect's window stays")

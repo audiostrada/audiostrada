@@ -617,6 +617,10 @@ class App:
         if self.link:
             self.link.close()
         if self.process.poll() is None:
+            # On Linux it is another program's, and would stay.
+            for window in self.windows():
+                if system.is_dialog(window):
+                    system.close(window)
             for pid in system.family(self.process.pid) - {self.process.pid}:
                 try:
                     os.kill(pid, 9)

@@ -183,18 +183,20 @@ def minimized(start):
     app.still()
     for window in (EFFECT, PLUGIN):
         in_order(app, window, MIXER, "")
+    app.expect(lambda: app.is_main(system.front()), True, "the keyboard in the main window")
 
 
 @scenario("on a second screen, the maximized mixer stays under the windows opened from it")
 def second_screen(start):
-    screens = system.screens()
-    if len(screens) < 2:
+    if len(system.screens()) < 2:
         raise Skipped("it needs two screens")
     app = with_tone(start, plugin=True)
     app.call("add_insert", track="tone", effect="eq")
     app.call("add_insert", track="tone", effect=TEST_PLUGIN)
     open_mixer(app)
-    second = screens[1]
+    # The one the main window did not open on.
+    main = app.look().window("")["area"]
+    second = next(s for s in system.screens() if not inside(main, s))
     system.place(app.named(MIXER), second[0] + 60, second[1] + 60)
     app.still()
     system.maximize(app.named(MIXER))

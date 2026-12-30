@@ -14,6 +14,8 @@ def mix(start):
     app.wait(lambda: app.look().window("Export"), 4, "the export window")
     app.still()
     app.click("CD", window="Export")
+    # The window gets shorter, and its buttons move.
+    app.still()
     app.click("Export…", window="Export")
     app.answer_dialog("mix.wav")
     file = app.files / "mix.wav"

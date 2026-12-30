@@ -262,8 +262,8 @@ Windowing changes have broken another system almost every time, so:
   their content ([dialog.rs](crates/audiostrada-ui/src/dialog.rs)). A modal one dims the
   window it comes from and takes its clicks. Drawn inside the main window (tests,
   screenshots: `embed_viewports`), they stay egui windows and modals as before.
-- On Windows a dialog stays hidden until its window has the height of its content (`SETTLING`
-  passes at most), then shows at its place: shown at once, it was seen shrinking.
+- On Windows and Linux a dialog stays hidden until its window has the height of its content
+  (`SETTLING` passes at most), then shows at its place: shown at once, it was seen shrinking.
 - The system's windows are found by their titles, which are therefore unique: `floating_builder`
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
@@ -280,7 +280,8 @@ Windowing changes have broken another system almost every time, so:
   pass looks (`dock_minimized_panels`): eframe no longer runs a minimized viewport's callback,
   so its own pass never sees it. egui may not have seen the minimize either (on macOS it never
   follows that state while running): Windows and macOS ask the system, `own_windows` and
-  `keep_windows_above` returning the minimized panels.
+  `keep_windows_above` returning the minimized panels. Under X11 only `follow_main` tells it:
+  egui, late, had the mixer minimized as it came back with the main window, and docked it.
 
 ### Menus in windows of their own
 
@@ -372,8 +373,14 @@ its window; the small one shows a copy of what it drew and sends the pointer bac
 
 Tried on GNOME Shell 50 (Mutter, Wayland session, AudioStrada through XWayland), two screens,
 2026-11-22, driving the windows from a probe (`_NET_ACTIVE_WINDOW`, `_NET_MOVERESIZE_WINDOW`,
-`_NET_WM_STATE`, `WM_CHANGE_STATE`) and reading `_NET_CLIENT_LIST_STACKING`. Not tried on KWin
-or other window managers yet.
+`_NET_WM_STATE`, `WM_CHANGE_STATE`) and reading `_NET_CLIENT_LIST_STACKING`. The acceptance
+suite was played there on 2026-12-30, in headless sessions (below). Not tried on KWin or other
+window managers yet.
+
+On Wayland itself (Preferences, "Several screens" off) the suite sees no window: menus, dialogs
+and an effect over a menu were tried by hand, on pictures of the desktop. The window clicked
+comes to the front, over the effects, which nothing can keep above it. egui knows neither the
+place nor the size of a window there (`inner_rect`): take the size from `viewport_rect`.
 
 - **Above the main window:** `follow_main` ([window.rs](crates/audiostrada-plugins/src/window.rs)),
   called from `keep_windows_above` ([lib.rs](crates/audiostrada-ui/src/lib.rs)), makes every
@@ -403,27 +410,39 @@ or other window managers yet.
 - **Main window minimized:** the floating viewports are hidden (`with_visible` in
   `floating_builder`); plugin windows unmap themselves while it has `_NET_WM_STATE_HIDDEN`. The
   window manager forgets states of unmapped windows: `follow_main` maximizes again the windows
-  that were, and plugin windows set their states again before mapping.
+  that were, and plugin windows set their states again before mapping. A window mapped again
+  takes the focus: `follow_main` gives it back to the main one, and plugin windows ask for none
+  (`_NET_WM_USER_TIME` at 0). Restored within its 100 ms between two looks, the main window was
+  never seen minimized: the interface tells it (`main_window_minimized`).
+- **A window closed:** Mutter gives its focus to the window it is transient for, always the main
+  one. `follow_main` gives it to the window used before, as Windows does.
 - **Taskbar, pager, Alt+Tab:** `follow_main` adds `_NET_WM_STATE_SKIP_TASKBAR`, `SKIP_PAGER` and
   `_KDE_NET_WM_STATE_SKIP_SWITCHER` to every window but the main one; plugin windows get them
   before they are mapped. Mutter refuses to minimize a window skipping the taskbar (and a
   transient one): on GNOME a detached panel cannot be minimized, so it docks back only when
   closed (the mixer and the piano roll: through View). Window managers that allow it report
-  `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks.
+  `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks after 300 ms: a panel coming back
+  with the main window has it for an instant.
 - Plugin windows are `WM_TRANSIENT_FOR` the main window; the transport's keys are grabbed.
 - **Plugin windows open where they were left** (`places`, by title, as long as their process
   runs; macOS too, Windows with its own `PLACES`): the visible frame's corner is kept and asked
   for with `USPosition`. Mutter shifts a window opened within a few milliseconds of the previous
-  one's closing: leave a delay when testing it.
+  one's closing: leave a delay when testing it. The first time, one opened from another window
+  than the main one is centered on it (`over_opener`), so on its screen.
 - **Trying it without touching the desktop:** `dbus-run-session gnome-shell --headless
   --wayland --wayland-display=<name> --virtual-monitor 1920x1080 --virtual-monitor 1920x1080`
   runs the same Mutter with two screens and its own XWayland (its display and auth file are in
-  its log and in `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Its XTEST goes through the
-  remote desktop portal, which asks permission: drive the main window with
-  `AUDIOSTRADA_RECORD_SCRIPT` instead, and read `_NET_CLIENT_LIST_STACKING`.
+  its log and in `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Give it a runtime folder, a home
+  and XDG folders of its own, and several run side by side. XTEST goes through the remote desktop
+  portal, which asks permission, again after some ten idle minutes: its dialog is accepted there
+  through the accessibility bus (`Atspi`), then the acceptance suite plays as on a real desktop.
+  A new session starts on the Activities overview, which keeps the keyboard: Escape first.
+- **Moving a window from a script:** Mutter keeps a window moved by `_NET_MOVERESIZE_WINDOW`
+  whole on the screen; one dragged by its title bar goes past the edge.
 - Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`, one at a time; run by CI):
   `plugin_windows_hide_while_the_main_window_is_minimized`,
-  `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`.
+  `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`,
+  `the_window_used_before_the_one_closed_gets_the_focus_back`.
 
 ### macOS
 

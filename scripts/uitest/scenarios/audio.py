@@ -138,6 +138,14 @@ def crossfade(start):
 def stretch(start):
     app = with_tone(start, seconds=3.0)
     clip = lambda: app.clips("tone")[0]
+    # Until what is after the clip is in the window too.
+    right = app.look().window("")["area"][2]
+    end = lambda: on(app, "tone", 4.5)[0]
+    app.move(on(app, "tone", 1.0))
+    for _ in range(8):
+        if app.steady(end) < right - 20:
+            break
+        app.key("-")
     app.drag(on(app, "tone", 3.0, right=-2), on(app, "tone", 4.5), holding=["Alt"], seconds=0.5)
     app.expect(lambda: clip()["length"], 4.5, "the clip stretched", close=0.03)
     heard = render(app)
