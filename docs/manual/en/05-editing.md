@@ -161,8 +161,10 @@ editors, with the same bar, keys ([[F]] frames the clip, [[F11]], [[Control+Cmd+
 zoom. Everything happens on the waveform, with the mouse: AudioStrada finds, you decide.
 
 When it opens, AudioStrada listens to the clip. The chips above the waveform say what it found
-and show it or hide it: **Silences**, **Breaths** (the breath before each phrase),
-**Sibilants** (each S too sharp), **Clicks** (mouth, cables) and **Clipping** (peaks cut flat).
+and show it or hide it: **Phrases**, **Background** (what lies between the sounds: noise,
+leaking headphones, the room), **Breaths** (the breath before each phrase), **Sibilants** (each S
+too sharp), **Clicks** (mouth, cables), **Clipping** (peaks cut flat) and **Hits** (each note or
+hit by its attack).
 A filled dot means the retouch is in use; right-click a chip to remove, repair, switch off or
 take back all of them at once.
 
@@ -170,14 +172,16 @@ take back all of them at once.
   at the top. Drag it down to lower the part: all the parts of that kind follow, the waveform
   follows as you drag; [[Alt]] moves that one alone. At the bottom, the part is removed.
   Double-click the line to bring it back.
-- **Silences**: the dashed *Threshold* line, with the level of the clip drawn through time,
-  separates the silences from the sound; drag it up or down to find more or fewer. The
+- **Background**: the dashed *Threshold* line, with the level of the clip drawn through time,
+  separates it from the sound; drag it up or down to find more or less. The
   default threshold sits above what leaks in between the phrases (the headphones, the room).
   Squeeze a pause by the ⟷ handle at its bottom: every pause gets that length ([[Alt]]: that
   one), the audio after it moves up and the clip gets shorter.
 - **Clicks and clipping**: each is a mark at the top of the waveform, hollow when found, full
   when repaired; click it. Marks close together make a bubble with their count: click it to
   zoom in.
+- **Hits**: slide one sideways to move it in time; it snaps to the hits of the track under the
+  clip ([[Ctrl]]: free). Double-click it to put it back.
 - **Edges**: pull the edge of any region to fit it.
 - **Your own parts**: drag across the waveform to select a part (the loop follows), then drag
   its level line, or right-click it: *Bring up to the voice's level*, *Normalize to -1 dB

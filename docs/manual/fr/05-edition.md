@@ -171,23 +171,26 @@ disposé comme les éditeurs de notes et d'automation, avec la même barre, les 
 la forme d'onde, à la souris : AudioStrada trouve, vous décidez.
 
 À l'ouverture, AudioStrada écoute le clip. Les pastilles au-dessus de l'onde disent ce qu'il a
-trouvé et l'affichent ou le masquent : **Silences**, **Respirations** (la respiration avant
-chaque phrase), **Sifflantes** (chaque S trop aigu), **Clics** (bouche, câbles) et
-**Saturations** (crêtes écrêtées). Un point plein signale une retouche en service ; un clic
+trouvé et l'affichent ou le masquent : **Phrases**, **Fond** (ce qui se trouve entre les sons :
+bruit, casque qui fuit, pièce), **Respirations** (la respiration avant chaque phrase),
+**Sifflantes** (chaque S trop aigu), **Clics** (bouche, câbles), **Saturations** (crêtes
+écrêtées) et **Attaques** (chaque note ou coup, par son attaque). Un point plein signale une retouche en service ; un clic
 droit sur une pastille les supprime, répare, désactive ou retire toutes d'un coup.
 
 - **Niveaux** : chaque partie trouvée a une ligne de niveau en pointillés, à son propre niveau,
   sur une échelle qui part de 0 dB en haut. Descendez-la pour baisser la partie : toutes les
   parties de ce genre suivent, et l'onde suit pendant le geste ; [[Alt]] ne bouge que
   celle-ci. Tout en bas, la partie est supprimée. Un double-clic sur la ligne la remet.
-- **Silences** : la ligne *Seuil* en pointillés, avec le niveau du clip tracé dans le temps,
-  sépare les silences du son ; montez-la ou descendez-la pour en trouver plus ou moins. Le
+- **Fond** : la ligne *Seuil* en pointillés, avec le niveau du clip tracé dans le temps, le
+  sépare du son ; montez-la ou descendez-la pour en trouver plus ou moins. Le
   seuil proposé passe au-dessus de ce qui s'entend entre les phrases (le casque, la pièce).
   Resserrez une pause par la poignée ⟷ en bas : toutes les pauses prennent cette durée
   ([[Alt]] : celle-ci), l'audio qui suit avance et le clip raccourcit.
 - **Clics et saturations** : chacun est une marque en haut de l'onde, creuse quand il est
   trouvé, pleine quand il est réparé ; cliquez-la. Les marques serrées forment une bulle avec
   leur nombre : cliquez-la pour zoomer.
+- **Attaques** : glissez-en une sur le côté pour la déplacer dans le temps ; elle s'aimante aux
+  attaques de la piste placée sous le clip ([[Ctrl]] : librement). Un double-clic la remet.
 - **Bords** : tirez le bord de n'importe quelle région pour l'ajuster.
 - **Vos propres parties** : glissez sur l'onde pour sélectionner une partie (la boucle suit),
   puis tirez sa ligne de niveau, ou faites un clic droit : *Amener au niveau de la voix*,
