@@ -1,5 +1,4 @@
-//! Menus in windows of their own (`AUDIOSTRADA_MENU_WINDOWS=1`), which no floating window or
-//! plugin window can cover. egui still runs each menu inside its window: this shows what it
+//! Menus in windows of their own, which no floating window or plugin window can cover. egui still runs each menu inside its window: this shows what it
 //! drew in a small window exactly over it, and hands the pointer back to it.
 //!
 //! These windows never take the focus. With transparency (X11 with a compositor, macOS) they
@@ -9,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use audiostrada_plugins::window::MENU_TITLE;
 use eframe::egui;
@@ -28,6 +28,10 @@ struct Copied {
     fill: Option<egui::Color32>,
     /// It has drawn at least once.
     shown: bool,
+    /// The system's window was put at its place, off the screen (Windows).
+    placed: bool,
+    /// Placed then drawn, it may be seen (Windows).
+    seen: bool,
     /// Its title, and its place on the desktop.
     place: (String, Area),
 }
@@ -41,26 +45,30 @@ struct MenuWindows {
     pointer: Pointer,
     /// The windows the pointer left while they show a menu, not told yet.
     left: HashSet<egui::ViewportId>,
+    /// The windows that had the focus on their last pass.
+    focused: HashSet<egui::ViewportId>,
+    /// The last click in a menu window.
+    clicked: Option<Instant>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Asked for, and possible: not on Wayland itself, where a window cannot be placed, nor for
-/// the captures, which save the main window with its menus.
+/// Not on Wayland itself, where a window cannot be placed, nor on macOS, where they have not
+/// been tried yet: there the windows over a menu step aside (see [`windowing`]). Nor for the
+/// captures, which save the main window with its menus.
 pub(crate) fn enabled() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
         #[cfg(target_os = "linux")]
         let possible = crate::screens::x11();
         #[cfg(not(target_os = "linux"))]
-        let possible = cfg!(any(windows, target_os = "macos"));
+        let possible = cfg!(windows);
         let capture = |name: &str| {
             name.starts_with("AUDIOSTRADA_SCREENSHOT") || name.starts_with("AUDIOSTRADA_RECORD")
         };
         possible
             && !cfg!(test)
-            && std::env::var_os("AUDIOSTRADA_MENU_WINDOWS").is_some_and(|v| v != "0")
             && !std::env::vars_os().any(|(name, _)| capture(&name.to_string_lossy()))
     });
     *ON
@@ -128,21 +136,15 @@ pub(crate) fn install(ctx: &egui::Context) {
     }
 }
 
-/// The menu windows open, by title, and their places on the desktop.
+/// The main window's handle, once known.
 #[cfg(windows)]
-pub(crate) fn places(ctx: &egui::Context) -> Vec<(String, [i32; 4])> {
-    ctx.with_plugin(|menus: &mut MenuWindows| {
-        menus
-            .copies
-            .values()
-            .filter(|(_, copy)| Arc::strong_count(copy) > 1)
-            .map(|(_, copy)| {
-                let (title, area) = locked(copy).place.clone();
-                (title, area.map(|v| v.round() as i32))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
+static MAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Puts the menu windows open at their places, at each pass of the main window `main`.
+#[cfg(windows)]
+pub(crate) fn place(ctx: &egui::Context, main: u64) {
+    MAIN.store(main, Ordering::Relaxed);
+    ctx.with_plugin(|menus: &mut MenuWindows| menus.place(ctx));
 }
 
 /// The menus shown by the current window, submenus and their tooltips included, from the back
@@ -180,6 +182,53 @@ impl MenuWindows {
             copies: HashMap::new(),
             pointer: Pointer::default(),
             left: HashSet::new(),
+            focused: HashSet::new(),
+            clicked: None,
+        }
+    }
+
+    /// Whether `owner` just lost the focus to a click elsewhere: its menus close, as the
+    /// system's do. Hidden but still open, they would take the next click on their title to
+    /// close. Not after a click in the menu: a list of effects stays open behind the editor
+    /// opened from it.
+    fn left_for_another(&mut self, owner: egui::ViewportId, focused: bool) -> bool {
+        if focused {
+            self.focused.insert(owner);
+            return false;
+        }
+        let from_menu = |at: Instant| at.elapsed() < Duration::from_secs(1);
+        self.focused.remove(&owner) && !self.clicked.is_some_and(from_menu)
+    }
+
+    /// Puts the menu windows at their places. A new one is made hidden, placed off the screen,
+    /// shown there, drawn, then seen: Windows would show it large and framed first. The steps
+    /// go on in the passes of the window showing the menu, which would hold back the main one's
+    /// while the menu appears.
+    #[cfg(windows)]
+    fn place(&self, ctx: &egui::Context) {
+        use audiostrada_plugins::window::{MenuPlace, place_menu_windows};
+        let open: Vec<&(egui::ViewportId, Arc<Mutex<Copied>>)> = (self.copies.values())
+            .filter(|(_, copy)| Arc::strong_count(copy) > 1)
+            .collect();
+        let places: Vec<MenuPlace> = open
+            .iter()
+            .map(|(_, copy)| {
+                let mut copy = locked(copy);
+                copy.seen = copy.placed && copy.shown;
+                MenuPlace {
+                    title: copy.place.0.clone(),
+                    place: copy.place.1.map(|v| v.round() as i32),
+                    drawn: copy.seen,
+                }
+            })
+            .collect();
+        let placed = place_menu_windows(MAIN.load(Ordering::Relaxed), &places);
+        for (owner, copy) in open {
+            let mut copy = locked(copy);
+            if !copy.placed {
+                copy.placed = placed.contains(&copy.place.0);
+                ctx.request_repaint_of(*owner);
+            }
         }
     }
 
@@ -193,6 +242,18 @@ impl MenuWindows {
 impl egui::Plugin for MenuWindows {
     fn debug_name(&self) -> &'static str {
         "audiostrada-menu-windows"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let focused = ctx.input(|i| i.focused);
+        if self.left_for_another(ctx.viewport_id(), focused) && cfg!(windows) {
+            egui::Popup::close_all(ctx);
+        }
+        #[cfg(windows)]
+        if self.showing(ctx.viewport_id()) {
+            self.place(ctx);
+        }
     }
 
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
@@ -232,14 +293,14 @@ impl egui::Plugin for MenuWindows {
                 .copies
                 .entry(id)
                 .or_insert_with(|| (owner, Arc::default()));
-            let shown = {
+            let (shown, placed) = {
                 let mut copy = locked(copy);
                 copy.shapes = shapes;
                 copy.corner = rect.min.to_vec2();
                 copy.scale = ctx.pixels_per_point();
                 copy.fill = fill;
                 copy.place = (title.clone(), windowing::on_desktop(&ctx, inner, rect));
-                copy.shown
+                (copy.shown, copy.placed)
             };
             if self.transparent && shown {
                 ctx.graphics_mut(|g| *g.entry(layer) = Default::default());
@@ -260,17 +321,30 @@ impl egui::Plugin for MenuWindows {
             if cfg!(any(windows, target_os = "macos")) {
                 builder = builder.with_always_on_top();
             }
+            // See `MenuWindows::place`.
+            if cfg!(windows) {
+                builder = builder.with_visible(placed);
+            }
             let (copy, pointer) = (Arc::clone(copy), Arc::clone(&self.pointer));
             ctx.show_viewport_deferred(id, builder, move |ui, _| {
                 show(ui, owner, &copy, &pointer);
             });
-            ctx.request_repaint_of(id);
+            if cfg!(windows) && !placed {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_of(id);
+            }
         }
     }
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         let owner = input.viewport_id;
-        if let Some(events) = locked(&self.pointer).remove(&owner) {
+        let events = locked(&self.pointer).remove(&owner);
+        if let Some(events) = events {
+            let click = |e: &egui::Event| matches!(e, egui::Event::PointerButton { .. });
+            if events.iter().any(click) {
+                self.clicked = Some(Instant::now());
+            }
             // What was over the menu comes first: the pointer may be back in the window since.
             input.events.splice(0..0, events);
         }
@@ -305,6 +379,9 @@ fn show(ui: &mut egui::Ui, owner: egui::ViewportId, copy: &Mutex<Copied>, pointe
     let ctx = ui.ctx().clone();
     let mut copy = locked(copy);
     copy.shown = true;
+    if cfg!(windows) && !copy.seen {
+        ctx.request_repaint_of(owner);
+    }
     // The same size in pixels, should this window be on a screen of another scale.
     let scale = copy.scale / ctx.pixels_per_point();
     let to_window = TSTransform::new(-copy.corner * scale, scale);
@@ -455,6 +532,20 @@ mod tests {
         assert_eq!(f.open(true).len(), 1);
         let output = f.frame(true, false, Vec::new());
         assert_eq!(output.viewport_output.len(), 1, "only the window itself");
+    }
+
+    #[test]
+    fn menus_close_when_a_click_elsewhere_takes_the_focus() {
+        let window = ViewportId::ROOT;
+        let mut menus = MenuWindows::new(false);
+        assert!(!menus.left_for_another(window, false), "never had it");
+        assert!(!menus.left_for_another(window, true));
+        assert!(menus.left_for_another(window, false));
+        assert!(!menus.left_for_another(window, false), "once");
+        // An editor opened from the list takes the focus: the list stays.
+        menus.left_for_another(window, true);
+        menus.clicked = Some(Instant::now());
+        assert!(!menus.left_for_another(window, false));
     }
 
     #[test]

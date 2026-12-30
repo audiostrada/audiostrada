@@ -1,6 +1,7 @@
 //! What the windows besides the main one must do that egui cannot tell the system by itself:
-//! the menus open in each window, which the floating windows over them step aside for, as egui
-//! draws a menu inside its window and no system lets it rise above another window.
+//! where menus have no windows of their own (see [`crate::menu_windows`]), the menus open in
+//! each window, which the floating windows over them step aside for, as egui draws a menu inside
+//! its window and no system lets it rise above another window.
 //!
 //! The rules are kept apart from the systems' calls ([`stepping_aside`]) so that they are
 //! tested everywhere; each system applies them in its own way (see AGENTS.md, Windowing).

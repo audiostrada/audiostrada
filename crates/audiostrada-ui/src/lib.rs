@@ -1957,8 +1957,7 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
 /// in use, so that they stay in front when it takes the focus; the main window rises above
 /// them while it shows a dialog. On Windows they are owned by it, as Reaper's floating windows
 /// are: above it, never behind, out of the taskbar and of Alt+Tab, minimized with it.
-/// On Windows, a window over a menu of another one steps aside until it closes (see
-/// [`windowing`]).
+/// On Windows, menus have windows of their own, above them all (see [`menu_windows`]).
 /// Returns the panels minimized (the main window not), which go back into it.
 #[cfg(any(target_os = "macos", windows))]
 fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pane]) -> Vec<Pane> {
@@ -1966,6 +1965,7 @@ fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pa
     let handle = frame.window_handle().map(|h| h.as_raw());
     let panels: Vec<String> = detached.iter().map(|&p| pane_window_title(p)).collect();
     // The menus of windows still open.
+    #[cfg(target_os = "macos")]
     let menus: Vec<windowing::Menus> = windowing::menus()
         .into_iter()
         .filter(|m| ctx.input(|i| i.raw.viewports.contains_key(&m.viewport)))
@@ -1995,23 +1995,11 @@ fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pa
     }
     #[cfg(windows)]
     if let Ok(RawWindowHandle::Win32(h)) = handle {
-        let menus: Vec<audiostrada_plugins::window::Menu> = menus
-            .into_iter()
-            .map(|m| audiostrada_plugins::window::Menu {
-                window: m.title,
-                areas: m
-                    .areas
-                    .iter()
-                    .map(|a| a.map(|v| v.round() as i32))
-                    .collect(),
-            })
-            .collect();
-        let minimized =
-            audiostrada_plugins::window::own_windows(h.hwnd.get() as u64, &panels, &menus);
-        audiostrada_plugins::window::place_menu_windows(
-            h.hwnd.get() as u64,
-            &menu_windows::places(ctx),
-        );
+        let minimized = audiostrada_plugins::window::own_windows(h.hwnd.get() as u64, &panels);
+        if audiostrada_plugins::window::panels_opening() {
+            ctx.request_repaint();
+        }
+        menu_windows::place(ctx, h.hwnd.get() as u64);
         return panes_titled(detached, &minimized);
     }
     Vec::new()
@@ -2056,6 +2044,22 @@ pub(crate) fn floating_builder(
     if !cfg!(windows) {
         return builder;
     }
+    // Windows makes a window at a place and a size of its own, then moves it: hidden during its
+    // first pass, or it is seen there. A dialog waits longer, for its height. To be maximized is
+    // to be shown: later too (see `own_windows`).
+    let builder = if builder.visible.is_none() && !ctx.embed_viewports() {
+        let opening = !ctx.input(|i| i.raw.viewports.contains_key(&id));
+        if opening {
+            ctx.request_repaint();
+        }
+        let maximized = builder.maximized.map(|m| m && !opening);
+        egui::ViewportBuilder {
+            maximized,
+            ..builder.with_visible(!opening)
+        }
+    } else {
+        builder
+    };
     // A panel minimized goes back into the main window (see `detached_windows`): it keeps its
     // minimize box. Another owned window would minimize to a stub over the taskbar.
     let builder = builder

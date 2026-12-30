@@ -288,12 +288,18 @@ impl MixerView {
     /// the focus back to the window it was in, so the keys keep going there.
     fn follow_selection(&mut self, ctx: &egui::Context, doc: &mut Document, project: &Project) {
         let mut revealed = false;
+        let opened_key = egui::Id::unique("window-opened-selects");
         if let Some(t) = self.reveal.take()
             && follows_selection(project, Channel::Track(t)).is_some()
-            && !doc.is_track_selected(t)
         {
-            doc.select_track(t, crate::document::SelectMode::Only);
-            revealed = true;
+            if doc.is_track_selected(t) {
+                // Selected by the click that opened the window, which would lose the focus.
+                revealed = cfg!(windows);
+            } else {
+                doc.select_track(t, crate::document::SelectMode::Only);
+                revealed = true;
+            }
+            ctx.data_mut(|d| d.insert_temp(opened_key, (t, std::time::Instant::now())));
         }
         let now = ctx.input(|i| i.time);
         if let Some((viewport, at)) = self.refocus
@@ -312,6 +318,11 @@ impl MixerView {
             .copied()
             .collect();
         self.followed = selection;
+        // The mixer and the track strip both follow: the other one may have opened it.
+        revealed |= cfg!(windows)
+            && ctx
+                .data(|d| d.get_temp::<(TrackId, std::time::Instant)>(opened_key))
+                .is_some_and(|(t, at)| added.contains(&t) && at.elapsed().as_millis() < 500);
         // A window opened selects its track: that one is in front already, with the focus.
         if revealed || added.is_empty() {
             return;

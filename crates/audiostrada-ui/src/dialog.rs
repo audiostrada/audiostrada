@@ -21,6 +21,10 @@ const ACTIONS: f32 = 52.0;
 const LABEL: f32 = 200.0;
 /// Room kept around a dialog on its screen: the desktop's panels, the body's margins.
 const SCREEN_MARGIN: f32 = 112.0;
+/// Passes a window waits for its height, at most, before it shows (Windows).
+const SETTLING: u8 = 6;
+/// The border of a dialog's window.
+const BORDER: f32 = 1.0;
 
 /// The tallest a dialog's body may be on its screen (in the main window when drawn inside it):
 /// a taller body scrolls, so that the actions stay in sight at large interface scales.
@@ -35,10 +39,11 @@ pub(crate) fn body_room(ctx: &egui::Context) -> f32 {
     })
 }
 
-/// Draws a dialog's body, scrolling when its screen has no room for it.
-fn body(ui: &mut Ui, id: &str, width: f32, add: &mut impl FnMut(&mut Ui, Part)) {
+/// Draws a dialog's body, scrolling when its screen has no room for it. Returns the height it
+/// still lacks, in a window smaller than that room.
+fn body(ui: &mut Ui, id: &str, width: f32, add: &mut impl FnMut(&mut Ui, Part)) -> f32 {
     let room = body_room(ui.ctx());
-    egui::ScrollArea::vertical()
+    let shown = egui::ScrollArea::vertical()
         .id_salt(("dialog-body", id))
         .max_height(room)
         .auto_shrink([false, true])
@@ -46,6 +51,7 @@ fn body(ui: &mut Ui, id: &str, width: f32, add: &mut impl FnMut(&mut Ui, Part)) 
             ui.set_width(width);
             add(ui, Part::Body);
         });
+    (shown.content_size.y.min(room) - shown.inner_rect.height()).max(0.0)
 }
 
 /// What [`Dialog::show`] asks to be drawn.
@@ -211,6 +217,21 @@ impl<'a> Dialog<'a> {
         if let Some(place) = place {
             builder = builder.with_position(place);
         }
+        // Windows shows a window before it is drawn, then its height settling: hidden until it
+        // fits its content, for a few passes at most.
+        let settle_key = egui::Id::unique(("dialog-settling", self.id));
+        if cfg!(windows) {
+            let opening = !ctx.input(|i| i.raw.viewports.contains_key(&id));
+            let settling = match ctx.data(|d| d.get_temp::<u8>(settle_key)) {
+                Some(left) if !opening => left.saturating_sub(1),
+                _ => SETTLING,
+            };
+            ctx.data_mut(|d| d.insert_temp(settle_key, settling));
+            builder = builder.with_visible(settling == 0);
+            if settling > 0 {
+                ctx.request_repaint();
+            }
+        }
         let builder = crate::floating_builder(ctx, id, crate::Floating::Dialog, builder);
         let modal = self.modal;
         let closed = ctx.show_viewport_immediate(id, builder, |ui, _| {
@@ -224,32 +245,52 @@ impl<'a> Dialog<'a> {
             crate::window_shortcuts(&ctx);
             let frame = egui::Frame::new()
                 .fill(p.panel)
-                .stroke(Stroke::new(1.0, p.border));
+                .stroke(Stroke::new(BORDER, p.border));
             egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
                 let (close, band) = self.header(ui, p, width);
                 closed |= close;
                 if band.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                egui::Frame::new()
+                let lacking = egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(20, 16))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         ui.set_width(width - 40.0);
-                        body(ui, self.id, width - 40.0, add);
-                    });
+                        body(ui, self.id, width - 40.0, add)
+                    })
+                    .inner;
                 footer(ui, p, width, |ui| add(ui, Part::Actions));
                 // The window follows its content.
-                let wanted = vec2(width, ui.min_rect().height().ceil());
+                let height = if cfg!(windows) {
+                    // The panel itself always fills the window but its border: following it
+                    // took two points off at each frame, for a second. Without what the body
+                    // lacks, a tall one grew by the height of the actions at each frame.
+                    ui.cursor().top() - top + 2.0 * BORDER + lacking
+                } else {
+                    ui.min_rect().height()
+                };
+                let wanted = vec2(width, height.ceil());
                 let inner = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
                 // Asked again after the interface scale changed: the window kept its pixels.
                 let asked = (wanted, ctx.zoom_factor());
+                if inner.is_some_and(|s| (s - wanted).abs().max_elem() <= 1.0) {
+                    // Shown on the next pass.
+                    ctx.data_mut(|d| d.insert_temp(settle_key, 0u8));
+                }
                 if inner.is_some_and(|s| (s - wanted).abs().max_elem() > 1.0)
                     && ctx.data(|d| d.get_temp::<(egui::Vec2, f32)>(size_key)) != Some(asked)
                 {
-                    ctx.data_mut(|d| d.insert_temp(size_key, asked));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(size_key, asked);
+                        // Not seen yet: centered again at its real height.
+                        if d.get_temp::<u8>(settle_key).is_some_and(|left| left > 0) {
+                            d.remove::<egui::Pos2>(place_key);
+                        }
+                    });
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
                 }
             });

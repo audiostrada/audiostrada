@@ -198,9 +198,9 @@ on every system, as Reaper's floating windows do.
   then opens where it was last left, if that is still on a screen.
 - Opening a window that is already open, or clicking its effect in the mixer, brings it to
   the front. It must never get lost behind another window with no way to get it back.
-- Menus are drawn inside their window (egui), so no system lets them rise above another
-  window: a floating window over an open menu steps aside, behind the window showing it, until
-  the menu closes. Windows elsewhere stay where they are.
+- Menus are above every window, plugin windows included. Where they cannot have windows of
+  their own (Wayland itself, macOS for now), a floating window over an open menu steps aside,
+  behind the window showing it, until the menu closes.
 - Floating windows never cover AudioStrada's system dialogs (file choosers, messages).
 - When another application is in front, floating windows do not cover it.
 - The transport's shortcuts (Space, R, Home…) work in every window: panels, editors, dialogs,
@@ -244,6 +244,8 @@ Windowing changes have broken another system almost every time, so:
   their content ([dialog.rs](crates/audiostrada-ui/src/dialog.rs)). A modal one dims the
   window it comes from and takes its clicks. Drawn inside the main window (tests,
   screenshots: `embed_viewports`), they stay egui windows and modals as before.
+- On Windows a dialog stays hidden until its window has the height of its content (`SETTLING`
+  passes at most), then shows at its place: shown at once, it was seen shrinking.
 - The system's windows are found by their titles, which are therefore unique: `floating_builder`
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
@@ -254,20 +256,21 @@ Windowing changes have broken another system almost every time, so:
   become sheets) and are above every window anyway.
 - [windowing.rs](crates/audiostrada-ui/src/windowing.rs) notes, at the end of every
   viewport's pass, the menus it shows (its `Foreground` areas while a popup is open) on the
-  desktop, in the system's units. `stepping_aside` holds the rule, tested everywhere.
+  desktop, in the system's units, where menus have no windows of their own. `stepping_aside`
+  holds the rule, tested everywhere.
 - A detached panel minimized while the main window is not goes back in. The main window's
   pass looks (`dock_minimized_panels`): eframe no longer runs a minimized viewport's callback,
   so its own pass never sees it. egui may not have seen the minimize either (on macOS it never
   follows that state while running): Windows and macOS ask the system, `own_windows` and
   `keep_windows_above` returning the minimized panels.
 
-### Menus in windows of their own (being tried)
+### Menus in windows of their own
 
-With `AUDIOSTRADA_MENU_WINDOWS=1`, nothing steps aside for menus: each menu, submenu or tooltip
-of a menu is shown in a small window over it ([menu_windows.rs](crates/audiostrada-ui/src/menu_windows.rs)).
-egui still runs the menu inside its window; the small one shows a copy of what it drew and sends
-the pointer back. Off by default, until it is tried on the three systems; the rules on menus
-below hold without it.
+On Windows and on Linux under X11 or XWayland, nothing steps aside for menus: each menu,
+submenu or tooltip of a menu is shown in a small window over it
+([menu_windows.rs](crates/audiostrada-ui/src/menu_windows.rs)). egui still runs the menu inside
+its window; the small one shows a copy of what it drew and sends the pointer back.
+`menu_windows::enabled` says where.
 
 - These windows never take the focus, and close when their owner loses it. They are titled
   `MENU_TITLE` and a number, which tells them from the floating windows.
@@ -275,10 +278,18 @@ below hold without it.
   Off on Wayland itself (`x11_windows` off), where a window cannot be placed. Tried on GNOME
   Shell 50 only.
 - **Windows:** opaque, with the round corners of Windows 11. `place_menu_windows` puts them at
-  their place in pixels, on top of the topmost band, with `WS_EX_NOACTIVATE`. Not tried yet:
-  two screens of different scales, the first frame, Windows 10.
-- **macOS:** transparent, at the pop-up menu level. winit's windows all accept the keyboard:
-  `canBecomeKeyWindow` is replaced to refuse it for these. Not tried yet.
+  their place in pixels, on top of the topmost band, with `WS_EX_NOACTIVATE`, and
+  answer `MA_NOACTIVATE` to clicks (`menu_proc`): the style alone let them take the focus from
+  their owner, which closed the menu under the press. A click in another window closes the
+  menu too. A new one is made hidden, placed and cloaked (`DWMWA_CLOAK`), shown, drawn, then
+  uncloaked (`MenuWindows::place`): winit shows a window before giving it its place, and
+  eframe draws a hidden one only ten times a second. The window showing the menu takes these
+  steps in its own passes, some 15 to 45 ms in all: waiting for the main window's took 250.
+  Tried on Windows 11, two screens. Not tried yet: screens of different scales, Windows 10.
+- **macOS:** off until it is tried there: windows step aside as before. The code is ready:
+  transparent, at the pop-up menu level; winit's windows all accept the keyboard, so
+  `canBecomeKeyWindow` is replaced to refuse it for these. To try it, add macOS to
+  `menu_windows::enabled`.
 - Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
 
 ### Windows
@@ -296,13 +307,6 @@ below hold without it.
   leave the band once and stand just behind that window (only out of the band behind a shell
   window). Panels are never topmost. egui's window level stays `Normal` on Windows: winit
   rewrites the extended style on state changes, and `own_windows` puts back what it took.
-- **Menus:** a window over a menu steps aside behind the window showing it. Behind the main
-  window it is unowned meanwhile (an owned window cannot go behind its owner), then owned and
-  topmost again once the menu closes, behind the windows of the band: never over a window
-  opened from that menu (About), which the plugin hosts respect too (`follow` going back to
-  the band puts its window behind AudioStrada's window just activated). The plugin hosts read the menu from two properties of
-  the main window (`AudioStradaMenuWindow`, `AudioStradaMenuArea`: the union of the menu's
-  areas packed in 16-bit numbers).
 - **Taskbar and Alt+Tab:** `floating_builder` sets `with_taskbar(false)` and no minimize box,
   except for panels, which dock back when minimized. winit also gives every window
   `WS_EX_APPWINDOW`, which puts even owned windows in Alt+Tab, and sets it again whenever a
@@ -312,6 +316,10 @@ below hold without it.
   again, the window in front keeping the focus.
 - **Window positions:** a position given to `ViewportBuilder` must not change from one frame
   to the next, or egui moves the window. `floating_builder` and dialogs compute it once.
+- **Opening:** winit shows a window at Windows' own place and size, then moves it.
+  `floating_builder` therefore keeps it hidden during its first pass, and a dialog until its
+  height fits its content (`SETTLING` passes at most). Maximizing shows a window at its normal
+  size first: a panel is cloaked meanwhile (`open_panels`).
 - **Sandboxed plugin windows** live in the plugin host process. Never make them owned by, or
   children of, a window of AudioStrada's process: Windows would then share input between the
   two processes, and a busy plugin host would freeze AudioStrada. `HostWindow::follow` keeps
@@ -319,18 +327,17 @@ below hold without it.
   - topmost while one of AudioStrada's winit windows, or a plugin window, is in front;
   - just behind one of AudioStrada's system dialogs in front;
   - left under another application when that one is in front;
-  - behind AudioStrada's window showing a menu it covers part of;
   - hidden while the main window is minimized.
 
   These windows use the tool window style, to stay out of the taskbar and Alt+Tab. Windows
   refuses the foreground to a background process, so AudioStrada calls `allow_foreground`
-  before `OpenGui` and `RaiseGui`, and `raise` puts the window topmost by itself.
-  `follow` checks the window's real topmost style rather than trusting what it last set:
-  a plugin can take the style off. Some plugin processes refuse z-order changes on our frame
-  window altogether once their editor was opened before (Analog Lab V: topmost, `HWND_TOP`,
-  even from AudioStrada in front, all ignored; FabFilter's are fine). `follow` then retries
-  twice a second at most, and clicking the plugin's slot still brings the window to the front
-  (activation is not refused).
+  before `OpenGui` and `RaiseGui`, and the host then takes it: `raise` does, and so must
+  `HostWindow::new`. Only shown, the first window of a process floated, but every later one
+  (a plugin closed and opened again) stayed under AudioStrada's, its z-order changes ignored.
+  `follow` checks the window's real topmost style rather than trusting what it last set (a
+  plugin can take it off), and tries again twice a second at most when it is refused.
+  Opening a plugin may select its track: the views following the selection must not give the
+  focus back to another window then (`window-opened-selects`).
 - **Plugin windows in AudioStrada's process** (sandbox off) are owned by the main window and
   in the topmost band with the other floating windows.
 - **Redraws:** a window redrawn nonstop holds back the main window's redraws (its clicks kept
@@ -339,7 +346,7 @@ below hold without it.
 - **Tests** on real Win32 windows in `window.rs`:
   `floating_windows_are_owned_by_the_main_window_and_float_above_panels` (the band part needs
   the test to get the foreground, else it says so and checks the rest),
-  `windows_over_a_menu_step_aside_until_it_closes`, `a_menu_area_crosses_processes_whole`,
+  `menu_windows_stay_above_the_others_without_the_focus`,
   `a_maximized_panel_comes_back_maximized_with_the_main_window`,
   `plugin_windows_hand_back_audiostradas_keys`.
 
@@ -368,7 +375,7 @@ or other window managers yet.
   request: XWayland may drop one sent on a connection closed right after it. The last window
   opened is activated by `follow_main` once it is listed, since its own request may come
   before it is transient; not those mapped again with the main window.
-- **Menus:** the floating windows over a menu drop to the normal level (`uncover_main`); over
+- **Menus**, on Wayland itself only: the floating windows over a menu drop to the normal level (`uncover_main`); over
   one of the main window's they also stop being transient meanwhile, so that it can come above
   them. The window showing the menu is activated 200 ms later, once the window manager has
   applied those changes. Once it closes they are transient again and the active window
