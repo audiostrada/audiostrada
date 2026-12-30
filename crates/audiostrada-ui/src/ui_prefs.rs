@@ -466,7 +466,8 @@ impl UiPrefs {
 
     /// Applies the plugin sandbox setting to plugins loaded from now on.
     pub fn apply_sandbox(&self) {
-        let host = if self.plugin_sandbox {
+        // The tests' own program hosts no plugin, and they share this setting.
+        let host = if self.plugin_sandbox && !cfg!(test) {
             audiostrada_plugins::own_executable()
         } else {
             None

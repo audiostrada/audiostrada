@@ -265,6 +265,18 @@ fn plugin_folders_are_added_and_removed_and_a_scan_asked_for() {
 }
 
 #[test]
+fn the_sandbox_turned_on_leaves_the_plugins_of_the_other_tests_alone() {
+    let mut h = preferences("preferences-sandbox");
+    h.app.prefs.plugin_sandbox = false;
+    h.click("Plugins");
+    h.settle();
+    h.click("Run each plugin in its own process (sandbox)");
+    h.settle();
+    assert!(h.app.prefs.plugin_sandbox);
+    assert_eq!(audiostrada_plugins::sandbox_host(), None);
+}
+
+#[test]
 fn an_external_device_is_followed_until_told_otherwise() {
     let mut h = preferences("preferences-leader");
     h.app.preferences.plug(&["Clock In"], &[]);
