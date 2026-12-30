@@ -21,8 +21,10 @@ const ACTIONS: f32 = 52.0;
 const LABEL: f32 = 200.0;
 /// Room kept around a dialog on its screen: the desktop's panels, the body's margins.
 const SCREEN_MARGIN: f32 = 112.0;
-/// Passes a window waits for its height, at most, before it shows (Windows).
+/// Passes a window waits for its height, at most, before it shows.
 const SETTLING: u8 = 6;
+/// Where a dialog's window is hidden until it fits its content. Not tried on macOS.
+const SETTLES: bool = cfg!(not(target_os = "macos"));
 /// The border of a dialog's window.
 const BORDER: f32 = 1.0;
 
@@ -236,10 +238,10 @@ impl<'a> Dialog<'a> {
         if let Some(place) = place {
             builder = builder.with_position(place);
         }
-        // Windows shows a window before it is drawn, then its height settling: hidden until it
-        // fits its content, for a few passes at most.
+        // A window is seen before it is drawn, then its height settling: hidden until it fits
+        // its content, for a few passes at most.
         let settle_key = egui::Id::unique(("dialog-settling", self.id));
-        if cfg!(windows) {
+        if SETTLES {
             let opening = !ctx.input(|i| i.raw.viewports.contains_key(&id));
             let settling = match ctx.data(|d| d.get_temp::<u8>(settle_key)) {
                 Some(left) if !opening => left.saturating_sub(1),
@@ -285,7 +287,7 @@ impl<'a> Dialog<'a> {
                     .inner;
                 footer(ui, p, width, |ui| add(ui, Part::Actions));
                 // The window follows its content.
-                let height = if cfg!(windows) {
+                let height = if SETTLES {
                     // The panel itself always fills the window but its border: following it
                     // took two points off at each frame, for a second. Without what the body
                     // lacks, a tall one grew by the height of the actions at each frame.
@@ -295,6 +297,10 @@ impl<'a> Dialog<'a> {
                 };
                 let wanted = vec2(width, height.ceil());
                 let inner = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+                // Wayland itself tells no window its place, and egui then not its size.
+                #[cfg(target_os = "linux")]
+                let inner =
+                    inner.or_else(|| (!crate::screens::x11()).then(|| ctx.viewport_rect().size()));
                 // Asked again after the interface scale changed: the window kept its pixels.
                 let asked = (wanted, ctx.zoom_factor());
                 if inner.is_some_and(|s| (s - wanted).abs().max_elem() <= 1.0) {

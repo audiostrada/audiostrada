@@ -2064,21 +2064,28 @@ pub(crate) fn floating_builder(
     kind: Floating,
     builder: egui::ViewportBuilder,
 ) -> egui::ViewportBuilder {
-    let builder = builder.with_window_level(floating_level(ctx, id, kind));
     // The panels' own titles find them (see `pane_window_title`): no other window has one.
     let builder = match builder.title.clone() {
         Some(title) => builder.with_title(windowing::give_title(ctx, id, &title)),
         None => builder,
     };
+    let level = floating_level(ctx, id, kind);
     // Linux: hidden while the main window is minimized, as Windows and macOS do it
-    // themselves (see `keep_windows_above`).
+    // themselves (see `keep_windows_above`), or while a dialog waits for its height. X11 only
+    // gives its level to a window shown.
     let builder = if cfg!(all(unix, not(target_os = "macos"))) {
         let minimized = ctx.input_for(egui::ViewportId::ROOT, |i| {
             i.viewport().minimized == Some(true)
         });
-        builder.with_visible(!minimized)
+        let shown = builder.visible != Some(false) && !minimized;
+        let level = if shown {
+            level
+        } else {
+            egui::WindowLevel::Normal
+        };
+        builder.with_visible(shown).with_window_level(level)
     } else {
-        builder
+        builder.with_window_level(level)
     };
     if !cfg!(windows) {
         return builder;
