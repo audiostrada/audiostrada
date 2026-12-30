@@ -254,7 +254,11 @@ fn summary(doc: &Document, settings: &ExportSettings) -> String {
         "{} · {} · {length} · {}",
         format_name(settings.format),
         rate_name(settings.sample_rate),
-        trf!("{files} files", files = files)
+        if files == 1 {
+            tr("1 file").to_owned()
+        } else {
+            trf!("{files} files", files = files)
+        }
     )
 }
 

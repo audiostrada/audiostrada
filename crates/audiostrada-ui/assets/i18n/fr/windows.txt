@@ -96,6 +96,9 @@ File de rendu
 Remove
 Retirer
 
+1 file
+1 fichier
+
 {files} files
 {files} fichiers
 
