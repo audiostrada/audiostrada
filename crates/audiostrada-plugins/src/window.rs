@@ -2150,30 +2150,34 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
+    use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
-        NSApplication, NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventMask,
-        NSEventModifierFlags, NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel,
-        NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
-        NSWindowLevel, NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask,
-        NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSApplicationTerminateReply,
+        NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSFloatingWindowLevel,
+        NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication, NSScreen, NSView,
+        NSWindow, NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowLevel,
+        NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask,
+        NSWindowWillCloseNotification, NSWorkspace,
     };
     use objc2_core_foundation::{
         CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{
+        NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
+    };
 
     use super::NativeHandle;
 
-    /// The number of the window holding `view`, which every process can look for: AudioStrada's
-    /// main window, for [`super::set_parent`].
     /// AudioStrada is the active application.
     pub fn application_active() -> bool {
         MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
     }
 
+    /// The number of the window holding `view`, which every process can look for: AudioStrada's
+    /// main window, for [`super::set_parent`].
     pub fn window_number(view: *mut std::ffi::c_void) -> u64 {
         // SAFETY: a live content view, used on the main thread.
         unsafe { view.cast::<NSView>().as_ref() }
@@ -2181,21 +2185,44 @@ mod imp {
             .map_or(0, |w| w.windowNumber() as u64)
     }
 
-    /// AudioStrada's main window is on a screen: neither minimized nor hidden. True when it is
-    /// not known.
-    fn main_shown(mtm: MainThreadMarker) -> bool {
-        let main = super::parent() as isize;
-        if main == 0 {
-            return true;
-        }
+    /// The numbers of the windows of every application on the screens, from the front to the
+    /// back.
+    fn shown_windows(mtm: MainThreadMarker) -> Option<Vec<isize>> {
         let options =
             NSWindowNumberListOptions::AllApplications | NSWindowNumberListOptions::AllSpaces;
-        NSWindow::windowNumbersWithOptions(options, mtm)
-            .is_none_or(|shown| shown.iter().any(|n| n.integerValue() == main))
+        let shown = NSWindow::windowNumbersWithOptions(options, mtm)?;
+        Some(shown.iter().map(|n| n.integerValue()).collect())
     }
 
-    /// The application's windows ordered out while the main window is minimized.
-    static HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+    /// AudioStrada's main window is among those `shown`: neither minimized nor hidden. True when
+    /// it is not known.
+    fn main_shown(shown: Option<&[isize]>) -> bool {
+        let main = super::parent() as isize;
+        main == 0 || shown.is_none_or(|shown| shown.contains(&main))
+    }
+
+    /// Notes in `under` which of the windows `shown` are under `window`. Those that left the
+    /// screen keep their last place: the plugin hosts' windows leave and come back on their own.
+    fn note_under(under: &mut Vec<isize>, window: isize, shown: &[isize]) {
+        if let Some(place) = shown.iter().position(|&n| n == window) {
+            under.retain(|n| !shown.contains(n));
+            under.extend(&shown[place + 1..]);
+        }
+    }
+
+    /// Shows a window again just above the first of those it was over (see [`note_under`]), so
+    /// that they all find their order again, whichever comes back first.
+    fn come_back(window: &NSWindow, under: &[isize], mtm: MainThreadMarker) {
+        let shown = shown_windows(mtm).unwrap_or_default();
+        match shown.iter().find(|n| under.contains(n)) {
+            Some(&below) => window.orderWindow_relativeTo(NSWindowOrderingMode::Above, below),
+            None => window.orderBack(None),
+        }
+    }
+
+    /// The application's windows ordered out while the main window is minimized, and the windows
+    /// they were over.
+    static HIDDEN: Mutex<Vec<(isize, Vec<isize>)>> = Mutex::new(Vec::new());
     /// Windows stepped aside for a menu, by number.
     static ASIDE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
@@ -2293,6 +2320,20 @@ mod imp {
         let level = if active { level } else { NSNormalWindowLevel };
         if window.level() != level {
             window.setLevel(level);
+        }
+    }
+
+    /// The windows that float are at the normal level while a file dialog holds the interface:
+    /// nothing would lower them behind another application. [`keep_windows_above`] lifts them
+    /// again.
+    pub fn stop_floating() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        for window in NSApplication::sharedApplication(mtm).windows() {
+            if is_winit_window(window.class().name().to_bytes()) {
+                keep_above(&window, false, NSNormalWindowLevel);
+            }
         }
     }
 
@@ -2415,6 +2456,8 @@ mod imp {
         let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
         let app = NSApplication::sharedApplication(mtm);
         let windows = app.windows();
+        // As they were before any of them leaves.
+        let mut order = None;
         // Where each of the application's windows rests while AudioStrada is in use.
         let resting = |window: &NSWindow| -> NSWindowLevel {
             if Some(window) == main.as_deref() {
@@ -2473,8 +2516,11 @@ mod imp {
             let number = window.windowNumber();
             if minimized {
                 if window.isVisible() {
+                    let order = order.get_or_insert_with(|| shown_windows(mtm).unwrap_or_default());
+                    let mut under = Vec::new();
+                    note_under(&mut under, number, order);
                     window.orderOut(None);
-                    hidden.push(number);
+                    hidden.push((number, under));
                 }
                 continue;
             }
@@ -2524,8 +2570,8 @@ mod imp {
                 back = true;
             }
             back |= lifted.contains(&number) && !still_lifted.contains(&number);
-            if hidden.contains(&number) {
-                window.orderFront(None);
+            if let Some((_, under)) = hidden.iter().find(|(n, _)| *n == number) {
+                come_back(&window, under, mtm);
             }
         }
         *aside = still;
@@ -2551,7 +2597,7 @@ mod imp {
 
     thread_local! {
         /// The monitor of the application's key presses, kept for the process's life.
-        static MONITOR: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> =
+        static MONITOR: std::cell::RefCell<Option<Retained<AnyObject>>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -2659,11 +2705,110 @@ mod imp {
         })
     }
 
+    /// This process's windows that had the keyboard, the last one at the end.
+    static USED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    /// The window used before the one closing gets the keyboard back, as on the other systems:
+    /// left to itself, macOS gives it to the window in front, an effect's over the main one.
+    pub fn watch_keyboard() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            watch_right_clicks();
+            watch_windows_closing();
+        });
+    }
+
+    /// A right click gives the keyboard to the window it is in, as on the other systems: macOS
+    /// leaves it to the plugin's window, and AudioStrada in the background, its menus under the
+    /// other windows.
+    fn watch_right_clicks() {
+        let clicked = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: the event lives as long as this call.
+            let click = unsafe { event.as_ref() };
+            if let Some(mtm) = MainThreadMarker::new()
+                && let Some(window) = click.window(mtm)
+                && !window.isKeyWindow()
+                && window.canBecomeKeyWindow()
+            {
+                window.makeKeyAndOrderFront(None);
+                take_front(&NSApplication::sharedApplication(mtm));
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the event is handed on as it came.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::RightMouseDown,
+                &clicked,
+            )
+        };
+        // Kept for the life of the process.
+        std::mem::forget(monitor);
+    }
+
     /// Makes this process the active application, at its user's request.
     fn take_front(app: &NSApplication) {
         if !app.isActive() {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    fn watch_windows_closing() {
+        let center = NSNotificationCenter::defaultCenter();
+        let used = RcBlock::new(|note: NonNull<NSNotification>| {
+            // SAFETY: the notification lives as long as this call.
+            if let Some(window) = noted_window(unsafe { note.as_ref() }) {
+                let number = window.windowNumber();
+                let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+                used.retain(|&n| n != number);
+                used.push(number);
+            }
+        });
+        let closing = RcBlock::new(|note: NonNull<NSNotification>| {
+            // SAFETY: as above.
+            let window = noted_window(unsafe { note.as_ref() });
+            if let (Some(window), Some(mtm)) = (window, MainThreadMarker::new()) {
+                hand_keyboard_over(&window, mtm);
+            }
+        });
+        // SAFETY: both blocks are called on this thread, where windows change, and are kept by
+        // the center for the life of the process.
+        unsafe {
+            let (used, closing): (&Noted, &Noted) = (&used, &closing);
+            for (name, block) in [
+                (NSWindowDidBecomeKeyNotification, used),
+                (NSWindowWillCloseNotification, closing),
+            ] {
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, block);
+            }
+        }
+    }
+
+    type Noted = DynBlock<dyn Fn(NonNull<NSNotification>)>;
+
+    fn noted_window(note: &NSNotification) -> Option<Retained<NSWindow>> {
+        note.object()?.downcast::<NSWindow>().ok()
+    }
+
+    /// Before `closing` closes, so that macOS has no window to choose.
+    fn hand_keyboard_over(closing: &NSWindow, mtm: MainThreadMarker) {
+        let used = {
+            let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+            used.retain(|&n| n != closing.windowNumber());
+            used.clone()
+        };
+        if !closing.isKeyWindow() {
+            return;
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let before = used
+            .iter()
+            .rev()
+            .filter_map(|&n| app.windowWithWindowNumber(n))
+            .find(|w| w.isVisible() && !w.isMiniaturized());
+        if let Some(before) = before {
+            before.makeKeyWindow();
         }
     }
 
@@ -2816,6 +2961,8 @@ mod imp {
         mtm: MainThreadMarker,
         /// Ordered out while AudioStrada's main window is minimized or hidden.
         hidden: bool,
+        /// The windows it is over, to come back where it was.
+        under: Vec<isize>,
         checked: Instant,
     }
 
@@ -2852,6 +2999,7 @@ mod imp {
                 placed: place.is_some(),
                 mtm,
                 hidden: false,
+                under: Vec::new(),
                 checked: Instant::now(),
             };
             host.raise();
@@ -2904,16 +3052,26 @@ mod imp {
             keep_above(&self.window, audiostrada_active(), band_level());
             if self.checked.elapsed() >= Duration::from_millis(200) {
                 self.checked = Instant::now();
-                let shown = main_shown(self.mtm);
+                let order = shown_windows(self.mtm);
+                let shown = main_shown(order.as_deref());
+                if !self.hidden {
+                    let order = order.as_deref().unwrap_or_default();
+                    note_under(&mut self.under, self.window.windowNumber(), order);
+                }
                 if !shown && !self.hidden && self.window.isVisible() {
                     self.window.orderOut(None);
                     self.hidden = true;
                 } else if shown && self.hidden {
-                    self.window.orderFront(None);
+                    come_back(&self.window, &self.under, self.mtm);
                     self.hidden = false;
                 }
             }
-            !self.hidden && !self.window.isVisible() && !self.window.isMiniaturized()
+            let closed = !self.hidden && !self.window.isVisible() && !self.window.isMiniaturized();
+            if closed {
+                // At once: some plugins take a second to take down their editor.
+                give_keyboard_back(self.mtm);
+            }
+            closed
         }
     }
 
@@ -2924,6 +3082,30 @@ mod imp {
             let place = [corner.x.round() as i32, corner.y.round() as i32];
             super::places::remember(&self.window.title().to_string(), place);
             self.window.close();
+            give_keyboard_back(self.mtm);
+        }
+    }
+
+    /// A plugin host in front without a window any more: AudioStrada, which started it, comes
+    /// back to the front, or no window would have the keyboard.
+    fn give_keyboard_back(mtm: MainThreadMarker) {
+        let app = NSApplication::sharedApplication(mtm);
+        if !app.isActive() || app.windows().iter().any(|w| w.isVisible()) {
+            return;
+        }
+        let host = NSRunningApplication::currentApplication();
+        let starter = std::os::unix::process::parent_id() as libc::pid_t;
+        let Some(main) = NSRunningApplication::runningApplicationWithProcessIdentifier(starter)
+            .filter(|main| main.executableURL() == host.executableURL())
+        else {
+            return;
+        };
+        let options = NSApplicationActivationOptions::empty();
+        // Since macOS 14 the active application has to let the other one take its place.
+        if main.respondsToSelector(sel!(activateFromApplication:options:)) {
+            main.activateFromApplication_options(&host, options);
+        } else {
+            main.activateWithOptions(options);
         }
     }
 
@@ -2937,6 +3119,33 @@ mod imp {
             assert!(is_winit_window(b"NSKVONotifying_WinitWindow"));
             assert!(!is_winit_window(b"NSKVONotifying_TUINSWindow"));
             assert!(!is_winit_window(b"NSWindow"));
+        }
+
+        #[test]
+        fn windows_back_with_the_main_one_find_their_order_again() {
+            // Two effects, a plugin between them in another process, the mixer, the main window
+            // and another application's.
+            let before = [1, 2, 3, 4, 5, 9];
+            let mut under = vec![Vec::new(); 4];
+            for (window, under) in (1..).zip(&mut under) {
+                note_under(under, window, &before);
+            }
+            // The plugin's looks once more after the others left.
+            note_under(&mut under[1], 2, &[2, 5, 9]);
+            for first in 0..4 {
+                for step in [1, 3] {
+                    let mut shown = vec![5, 9];
+                    for n in 0..4 {
+                        let window = (first + n * step) % 4;
+                        let place = shown
+                            .iter()
+                            .position(|n| under[window].contains(n))
+                            .expect("the main window is under them all");
+                        shown.insert(place, window as isize + 1);
+                    }
+                    assert_eq!(shown, before, "from {first} by {step}");
+                }
+            }
         }
 
         #[test]
@@ -2995,7 +3204,10 @@ pub use imp::{
 #[cfg(windows)]
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
-pub use imp::{application_active, keep_windows_above, quit_asked, watch_quit, window_number};
+pub use imp::{
+    application_active, keep_windows_above, quit_asked, stop_floating, watch_keyboard, watch_quit,
+    window_number,
+};
 
 impl std::fmt::Debug for HostWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

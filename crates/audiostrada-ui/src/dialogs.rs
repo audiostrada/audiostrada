@@ -138,7 +138,10 @@ pub fn start<T: Send + 'static>(
     }
     // macOS shows its panels from the main thread only, and keeps the window alive meanwhile.
     if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        audiostrada_plugins::window::stop_floating();
         let _ = tx.send(dialog());
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
     OPEN.fetch_add(1, Ordering::Relaxed);

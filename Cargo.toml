@@ -55,7 +55,7 @@ objc2-audio-toolbox = "0.3.2"
 objc2-core-audio = "0.3.2"
 objc2-core-audio-types = "0.3.2"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBundle", "CFData", "CFDictionary", "CFError", "CFNumber", "CFPropertyList", "CFString", "CFURL"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSGeometry", "NSRunLoop", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSDate", "NSGeometry", "NSNotification", "NSOperation", "NSRunLoop", "NSString", "NSURL"] }
 pipewire = "0.10.1"
 roxmltree = "0.21.2"
 rfd = "0.18.0"

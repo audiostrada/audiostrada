@@ -11,6 +11,9 @@ pub(super) struct WindowPlaces {
     pub(super) opened: HashMap<egui::ViewportId, Option<egui::Pos2>>,
 }
 
+/// Where a window opened keeps the focus once its track is selected. Not tried on Linux.
+const OPENED_KEEPS_FOCUS: bool = cfg!(any(windows, target_os = "macos"));
+
 /// The track a window opened for a channel selects: none for the master and the busses
 /// (tracks others play into, by their output or a send).
 fn follows_selection(project: &Project, channel: Channel) -> Option<TrackId> {
@@ -294,7 +297,7 @@ impl MixerView {
         {
             if doc.is_track_selected(t) {
                 // Selected by the click that opened the window, which would lose the focus.
-                revealed = cfg!(windows);
+                revealed = OPENED_KEEPS_FOCUS;
             } else {
                 doc.select_track(t, crate::document::SelectMode::Only);
                 revealed = true;
@@ -319,7 +322,7 @@ impl MixerView {
             .collect();
         self.followed = selection;
         // The mixer and the track strip both follow: the other one may have opened it.
-        revealed |= cfg!(windows)
+        revealed |= OPENED_KEEPS_FOCUS
             && ctx
                 .data(|d| d.get_temp::<(TrackId, std::time::Instant)>(opened_key))
                 .is_some_and(|(t, at)| added.contains(&t) && at.elapsed().as_millis() < 500);

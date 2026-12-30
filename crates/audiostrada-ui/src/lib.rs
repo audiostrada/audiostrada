@@ -2372,6 +2372,7 @@ impl eframe::App for AudioStradaApp {
             set_plugin_window_parent(frame);
             #[cfg(target_os = "macos")]
             {
+                audiostrada_plugins::window::watch_keyboard();
                 let ctx = ctx.clone();
                 audiostrada_plugins::window::watch_quit(move || {
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
