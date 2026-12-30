@@ -358,7 +358,7 @@ fn track_section(ui: &mut Ui, doc: &mut Document, project: &Project, id: TrackId
                 let mut stereo = track.stereo;
                 let a = ui.add(
                     egui::DragValue::new(&mut input)
-                        .range(1..=63)
+                        .range(1..=audiostrada_core::model::MAX_INPUT)
                         .prefix(format!("{} ", tr("In"))),
                 );
                 let b = ui.checkbox(&mut stereo, tr("Stereo"));

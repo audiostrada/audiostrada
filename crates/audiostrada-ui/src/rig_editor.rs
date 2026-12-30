@@ -1727,18 +1727,8 @@ fn load_into(ui: &Ui, params: &mut Params, target: Picker, path: &std::path::Pat
         Picker::Pedal(i) => format!("pedal{}", i + 1),
         Picker::Cab => "ir".to_owned(),
     };
-    // A downloaded cabinet is a folder of impulses: the first one.
-    let first_wav = (target == Picker::Cab && path.is_dir())
-        .then(|| {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(path)
-                .ok()?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
-                .collect();
-            files.sort();
-            files.into_iter().next()
-        })
+    let first_wav = (target == Picker::Cab)
+        .then(|| crate::captures::first_impulse(path))
         .flatten();
     let path = first_wav.as_deref().unwrap_or(path);
     if let Err(e) = params

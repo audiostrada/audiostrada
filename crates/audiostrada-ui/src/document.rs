@@ -724,9 +724,11 @@ impl Document {
         file: Option<&Path>,
     ) -> Result<(), String> {
         self.set_effect_file_with(channel, insert, slot, file, &[])
+            .map(|_| ())
     }
 
     /// The same, with the parameters that make the effect use the file, in one undo step.
+    /// Returns whether anything changed.
     pub fn set_effect_file_with(
         &mut self,
         channel: Channel,
@@ -734,7 +736,7 @@ impl Document {
         slot: &str,
         file: Option<&Path>,
         params: &[(String, f32)],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let stored = match (file, &self.paths) {
             (None, _) => None,
             (Some(file), Some(paths)) => {
@@ -747,13 +749,12 @@ impl Document {
         } else {
             tr("Remove file")
         };
-        self.history.edit(label, |p| {
+        Ok(self.history.edit(label, |p| {
             routing::set_insert_file(p, channel, insert, slot, stored);
             for (name, value) in params {
                 routing::set_insert_param(p, channel, insert, name, *value);
             }
-        });
-        Ok(())
+        }))
     }
 
     /// The tempo of an audio clip: `None` while it is being looked for in the background (the

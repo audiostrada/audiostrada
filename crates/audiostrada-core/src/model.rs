@@ -435,6 +435,9 @@ impl Clip {
     }
 }
 
+/// Highest first input a track can be given, counted from 1 (a stereo one takes the next too).
+pub const MAX_INPUT: u16 = 63;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
@@ -446,7 +449,7 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub clips: Vec<Clip>,
-    /// First hardware input recorded on this track.
+    /// First hardware input recorded on this track, from 0 (below [`MAX_INPUT`]).
     #[serde(default)]
     pub input: u16,
     /// Records two inputs (`input` and the next one) instead of one.

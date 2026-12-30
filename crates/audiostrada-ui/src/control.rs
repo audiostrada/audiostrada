@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use audiostrada_core::edit::{self, StripMode};
-use audiostrada_core::model::Monitoring;
+use audiostrada_core::model::{MAX_INPUT, Monitoring};
 use audiostrada_core::routing::{self, Channel};
 use audiostrada_core::tempo::TempoMap;
 use audiostrada_core::{ClipId, InsertId, ProjectPaths, TrackId, TrackKind};
@@ -64,7 +64,7 @@ pub fn tool_definitions(live: bool) -> Vec<Value> {
         tool(
             "set_track",
             "Change a track's name, level (dB), pan (-1 to 1), mute or solo; for an audio track also its hardware `input` (from 1), `stereo` (that input and the next), `arm`, and `monitor`, when it hears its input: auto (while armed), input (always) or off. Hearing a microphone or a looped cable can howl.",
-            json!({"track": track, "name": {"type": "string"}, "gain_db": {"type": "number"}, "pan": {"type": "number"}, "mute": {"type": "boolean"}, "solo": {"type": "boolean"}, "input": {"type": "integer", "minimum": 1}, "stereo": {"type": "boolean"}, "arm": {"type": "boolean"}, "monitor": {"type": "string", "enum": ["auto", "input", "off"]}}),
+            json!({"track": track, "name": {"type": "string"}, "gain_db": {"type": "number"}, "pan": {"type": "number"}, "mute": {"type": "boolean"}, "solo": {"type": "boolean"}, "input": {"type": "integer", "minimum": 1, "maximum": MAX_INPUT}, "stereo": {"type": "boolean"}, "arm": {"type": "boolean"}, "monitor": {"type": "string", "enum": ["auto", "input", "off"]}}),
             &["track"],
         ),
         tool(
@@ -608,6 +608,11 @@ fn load_insert_file(doc: &mut Document, live: bool, args: &Value) -> Result<Valu
     if !path.exists() {
         return Err(format!("no file {}", path.display()));
     }
+    // A downloaded cabinet is a folder of impulses.
+    let path = match slot.id {
+        "ir" => crate::captures::first_impulse(&path).unwrap_or(path),
+        _ => path,
+    };
     if !accepts(slot, &path) {
         return Err(format!(
             "slot {} takes {} files",
@@ -623,20 +628,22 @@ fn load_insert_file(doc: &mut Document, live: bool, args: &Value) -> Result<Valu
             params.push(("cab".into(), audiostrada_dsp::rig::DIRECT as f32));
         }
     }
-    doc.set_effect_file_with(channel, insert, slot.id, Some(&path), &params)?;
+    // An import ending meanwhile would be the edit taken back below.
     loaded(doc, live)?;
-    let state = match doc.player().effect_file(insert, slot.id) {
-        Some(Ok(text)) => Ok(text.to_string()),
-        Some(Err(e)) => Err(e.to_string()),
-        None => return Ok(json!({"loaded": null, "file": path})),
+    let edited = doc.set_effect_file_with(channel, insert, slot.id, Some(&path), &params)?;
+    let waited = loaded(doc, live);
+    let error = match doc.player().effect_file(insert, slot.id) {
+        Some(Ok(text)) => return Ok(json!({"loaded": text, "file": path})),
+        Some(Err(e)) => e.clone(),
+        None => match waited {
+            Ok(()) => return Ok(json!({"loaded": null, "file": path})),
+            Err(e) => e,
+        },
     };
-    match state {
-        Ok(text) => Ok(json!({"loaded": text, "file": path})),
-        Err(e) => {
-            doc.history_mut().undo();
-            Err(format!("cannot load {}: {e}", path.display()))
-        }
+    if edited {
+        doc.history_mut().withdraw();
     }
+    Err(format!("cannot load {}: {error}", path.display()))
 }
 
 /// Runs a tool on `doc`. `live` is a running AudioStrada: renders and imports go on in the
@@ -726,8 +733,9 @@ pub fn call_tool(
             let input = match arg("input") {
                 Some(v) => Some(
                     v.as_u64()
-                        .and_then(|n| u16::try_from(n.checked_sub(1)?).ok())
-                        .ok_or("`input` counts from 1")?,
+                        .filter(|n| (1..=u64::from(MAX_INPUT)).contains(n))
+                        .map(|n| n as u16 - 1)
+                        .ok_or_else(|| format!("`input` goes from 1 to {MAX_INPUT}"))?,
                 ),
                 None => None,
             };
@@ -1994,6 +2002,11 @@ pub(crate) mod tests {
             (&before.files, &before.params)
         );
 
+        // A folder of impulses gives its first one.
+        load(&mut b, "ir", &dir).unwrap();
+        assert!(b.0.project().tracks[0].inserts[0].files["ir"].ends_with("body.wav"));
+        call(&mut b, "undo", json!({})).unwrap();
+
         // A broken capture is refused, and leaves the rig as it was.
         let _processor = b.0.processor(48_000, 256);
         assert!(load(&mut b, "amp", &junk).is_err());
@@ -2002,6 +2015,45 @@ pub(crate) mod tests {
             (&insert.files, &insert.params),
             (&before.files, &before.params)
         );
+        assert_eq!(b.0.history().redo_label(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_broken_capture_loaded_again_keeps_the_edit_before_it() {
+        let dir = audiostrada_core::scratch::dir("rig-broken-twice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("junk.nam");
+        std::fs::write(&junk, "not a capture").unwrap();
+        let mut b = Headless::new();
+        call(&mut b, "add_track", json!({"name": "Cello"})).unwrap();
+        let rig = call(
+            &mut b,
+            "add_insert",
+            json!({"track": "Cello", "effect": "amp_rig"}),
+        )
+        .unwrap()["insert"]
+            .clone();
+        let _processor = b.0.processor(48_000, 256);
+        // The window keeps a file it could not read in its slot.
+        let id = InsertId(rig.as_u64().unwrap());
+        let channel = Channel::Track(b.0.project().tracks[0].id);
+        let params = audiostrada_dsp::rig::file_params("amp");
+        b.0.set_effect_file_with(channel, id, "amp", Some(&junk), &params)
+            .unwrap();
+        call(
+            &mut b,
+            "set_track",
+            json!({"track": "Cello", "gain_db": -6}),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let args = json!({"track": "Cello", "insert": rig, "slot": "amp", "path": junk});
+            assert!(call(&mut b, "load_insert_file", args).is_err());
+            let track = &b.0.project().tracks[0];
+            assert_eq!(track.gain_db, -6.0);
+            assert!(track.inserts[0].files.contains_key("amp"));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2026,6 +2078,8 @@ pub(crate) mod tests {
         assert_eq!(cello["monitor"], "input");
         for wrong in [
             json!({"track": "Cello", "input": 0}),
+            json!({"track": "Cello", "input": MAX_INPUT + 1}),
+            json!({"track": "Cello", "input": 65_536}),
             json!({"track": "Cello", "monitor": "loud"}),
             json!({"track": "Echo", "arm": true}),
             json!({"track": "master", "input": 1}),

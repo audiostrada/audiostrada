@@ -294,6 +294,16 @@ pub fn category_of(folder: &Path) -> Option<Category> {
     })
 }
 
+/// The first impulse of a folder: a downloaded cabinet is one.
+pub(crate) fn first_impulse(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
+        .min()
+}
+
 /// Whether a capture, or a folder of them, was made with its cabinet.
 pub(crate) fn has_cab(path: &Path) -> bool {
     let category = if path.is_dir() {
