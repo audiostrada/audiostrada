@@ -213,8 +213,8 @@ on every system, as Reaper's floating windows do.
 - Opening a window that is already open, or clicking its effect in the mixer, brings it to
   the front. It must never get lost behind another window with no way to get it back.
 - Menus are above every window, plugin windows included. Where they cannot have windows of
-  their own (Wayland itself, macOS for now), a floating window over an open menu steps aside,
-  behind the window showing it, until the menu closes.
+  their own (Wayland itself), a floating window over an open menu steps aside, behind the window
+  showing it, until the menu closes.
 - Floating windows never cover AudioStrada's system dialogs (file choosers, messages).
 - When another application is in front, floating windows do not cover it.
 - The transport's shortcuts (Space, R, Home…) work in every window: panels, editors, dialogs,
@@ -262,8 +262,8 @@ Windowing changes have broken another system almost every time, so:
   their content ([dialog.rs](crates/audiostrada-ui/src/dialog.rs)). A modal one dims the
   window it comes from and takes its clicks. Drawn inside the main window (tests,
   screenshots: `embed_viewports`), they stay egui windows and modals as before.
-- On Windows and Linux a dialog stays hidden until its window has the height of its content
-  (`SETTLING` passes at most), then shows at its place: shown at once, it was seen shrinking.
+- A dialog stays hidden until its window has the height of its content (`SETTLING` passes at
+  most), then shows at its place: shown at once, it was seen shrinking.
 - The system's windows are found by their titles, which are therefore unique: `floating_builder`
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
@@ -285,8 +285,8 @@ Windowing changes have broken another system almost every time, so:
 
 ### Menus in windows of their own
 
-On Windows and on Linux under X11 or XWayland, nothing steps aside for menus: each menu,
-submenu or tooltip of a menu is shown in a small window over it
+On Windows, on macOS and on Linux under X11 or XWayland, nothing steps aside for menus: each
+menu, submenu or tooltip of a menu is shown in a small window over it
 ([menu_windows.rs](crates/audiostrada-ui/src/menu_windows.rs)). egui still runs the menu inside
 its window; the small one shows a copy of what it drew and sends the pointer back.
 `menu_windows::enabled` says where.
@@ -305,10 +305,14 @@ its window; the small one shows a copy of what it drew and sends the pointer bac
   eframe draws a hidden one only ten times a second. The window showing the menu takes these
   steps in its own passes, some 15 to 45 ms in all: waiting for the main window's took 250.
   Tried on Windows 11, two screens. Not tried yet: screens of different scales, Windows 10.
-- **macOS:** off until it is tried there: windows step aside as before. The code is ready:
-  transparent, at the pop-up menu level; winit's windows all accept the keyboard, so
-  `canBecomeKeyWindow` is replaced to refuse it for these. To try it, add macOS to
-  `menu_windows::enabled`.
+- **macOS:** transparent, at the pop-up menu level, dressed once before they first draw
+  (`dress_menu_window`). winit's windows all accept the keyboard, so `canBecomeKeyWindow` is
+  replaced to refuse it for these; the system then sends them no moves of the pointer without a
+  tracking area. In full screen it moves windows opened at the top of the screen down, so
+  `constrainFrameRect:toScreen:` leaves these where they are put. Tried by the acceptance suite,
+  in full screen and on a second screen of another scale. What came before, windows stepping
+  aside, sleeps under it (see macOS below): take macOS out of `menu_windows::enabled` to go back
+  to it, and out of the code once these menus have been lived with.
 - Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
 
 ### Windows
@@ -446,10 +450,12 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
 
 ### macOS
 
-Tried on macOS 26.4.1 (Mac mini M1), one screen (3008×1692 points), 2026-11-22, with a
-third-party plugin in the sandbox (FabFilter Pro-Q 4, CLAP), driving the windows with
-synthetic events (`CGEventPost`) and reading the real order with `CGWindowListCopyWindowInfo`.
-Not tried yet: two screens, separate Spaces on and off, Stage Manager, restoring from the Dock.
+Tried on macOS 26.4.1 (Mac mini M1), 2026-12-30, by the acceptance suite and other programs
+moving the mouse, with third-party plugins in the sandbox (CLAP, VST3, Audio Unit): on one
+screen (3008×1692 points, Retina), and on a second one of another scale, a virtual one
+(`CGVirtualDisplay`, private to macOS, gone with the program that makes it). Not tried yet: a
+hand on the mouse for the new menus and the Dock, two real screens, Stage Manager, one Space for
+all screens.
 
 - **Finding the windows:** `keep_windows_above` ([window.rs](crates/audiostrada-plugins/src/window.rs)),
   called at every frame from `keep_windows_above` ([lib.rs](crates/audiostrada-ui/src/lib.rs)),
@@ -463,9 +469,9 @@ Not tried yet: two screens, separate Spaces on and off, Stage Manager, restoring
   clicked never covers them and the last one clicked or raised is in front. The main window
   rises one level above the band while it shows a dialog drawn inside it. Levels hold across
   processes, so the plugin hosts' windows need no message.
-- **Menus:** a window of this process over a menu drops behind the window showing it, at that
-  window's level (not lower, or a window over the mixer's menu would go behind the main window
-  too). Once the menu closes it goes to the back of the band (`orderBack`) and the key window
+- **Menus without windows of their own** (asleep, see above): a window of this process over a
+  menu drops behind the window showing it, at that window's level (not lower, or a window over
+  the mixer's menu would go behind the main window too). Once the menu closes it goes to the back of the band (`orderBack`) and the key window
   (About, chosen from the menu) is ordered front again. The main window is redrawn every 50 ms
   while a menu or an inner dialog is noted: the pass closing a menu does not see it closed, and
   without another one the windows stayed aside and About under them for a second.
@@ -485,6 +491,24 @@ Not tried yet: two screens, separate Spaces on and off, Stage Manager, restoring
   window's number, which `HostWindow::poll` looks for among the windows on screen). Restoring
   through Accessibility brought everything back; the Dock ignores synthetic clicks, so the Dock
   itself still needs a hand on the mouse. A detached panel minimized docks back.
+- **Back in the same order:** windows ordered in again come in front one after the other. Each
+  notes the windows it is over (`note_under`), those of the other processes too, and comes back
+  just above the first of them still there (`come_back`), whichever comes first.
+- **The keyboard** (`watch_keyboard`): AppKit gives it, once a window closes, to the one with the
+  highest level; `watch_windows_closing` gives it to the one used before. A right click brings
+  neither its window nor the application to the front, and the menu it opened closed at once:
+  `watch_right_clicks` does it. A plugin host stays the active application once its last window
+  is closed, and no window then has the keyboard: it gives the activation back to AudioStrada
+  (`give_keyboard_back`), before the plugin takes its editor down, which can last a second.
+- **Quit** (`watch_quit`): winit lets the system end the application at once, unsaved work and
+  all (Cmd+Q, the Dock, a shutdown). The application's delegate answers instead: the interface
+  asks about unsaved work first, the main window brought back if it was minimized.
+- **File dialogs** run in the main thread (`runModal`), the interface and its control channel
+  stopped meanwhile. The floating windows go down to the normal level first (`stop_floating`), or
+  they stay over the application in front. The releases of the keys held go to the dialog:
+  `let_go_of_keys`, or the next Cmd+S passes for a repeat and saves nothing.
+- **Places:** editors and plugin windows open in the middle of the screen of the window they are
+  opened from, whole, rather than in the middle of that window.
 - **Full screen:** every floating window and plugin window gets
   `NSWindowCollectionBehaviorFullScreenAuxiliary`, and shows over the main window in its full
   screen Space.
@@ -494,8 +518,11 @@ Not tried yet: two screens, separate Spaces on and off, Stage Manager, restoring
 - **Driving it from a script:** send the modifier keys' own presses and releases
   (`flagsChanged`), not only flags on the key: winit otherwise keeps Command held, and the next
   click on a mixer slot is a Command-click, which removes the effect. The first click on a
-  window of AudioStrada that is not the key window may only make it key.
+  window of AudioStrada that is not the key window may only make it key. Let Home and the arrows
+  go without their Fn flag: Fn stays held otherwise, and the system takes Fn+M for itself.
 - Tests: `winit_windows_are_found_under_key_value_observing`,
+  `windows_back_with_the_main_one_find_their_order_again`,
+  `the_system_never_ends_audiostrada_over_unsaved_work`,
   `windows_lifted_for_a_menu_keep_their_order_above_the_window_showing_it`.
 
 ## Commits and documentation

@@ -2153,14 +2153,14 @@ mod imp {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
-    use objc2::{MainThreadMarker, MainThreadOnly, sel};
+    use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationTerminateReply,
         NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSFloatingWindowLevel,
-        NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication, NSScreen, NSView,
-        NSWindow, NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowLevel,
-        NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask,
-        NSWindowWillCloseNotification, NSWorkspace,
+        NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication, NSScreen,
+        NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
+        NSWindowDidBecomeKeyNotification, NSWindowLevel, NSWindowNumberListOptions,
+        NSWindowOrderingMode, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace,
     };
     use objc2_core_foundation::{
         CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
@@ -2300,6 +2300,81 @@ mod imp {
                 >(can_become_key));
             }
         });
+    }
+
+    /// Leaves the windows showing menus where they are put: in full screen macOS moves every
+    /// window opened at the top of the screen down, below the room of its own menu bar.
+    fn keep_menus_at_their_place() {
+        type Constrain = extern "C-unwind" fn(&NSWindow, Sel, NSRect, Option<&NSScreen>) -> NSRect;
+        static SYSTEM: std::sync::OnceLock<Imp> = std::sync::OnceLock::new();
+        extern "C-unwind" fn constrain(
+            window: &NSWindow,
+            name: Sel,
+            frame: NSRect,
+            screen: Option<&NSScreen>,
+        ) -> NSRect {
+            match SYSTEM.get() {
+                Some(&system) if !window.title().to_string().starts_with(super::MENU_TITLE) => {
+                    // SAFETY: NSWindow's own implementation of this method.
+                    let system = unsafe { std::mem::transmute::<Imp, Constrain>(system) };
+                    system(window, name, frame, screen)
+                }
+                _ => frame,
+            }
+        }
+        let name = sel!(constrainFrameRect:toScreen:);
+        let (Some(class), Some(method)) = (
+            AnyClass::get(c"WinitWindow"),
+            NSWindow::class().instance_method(name),
+        ) else {
+            return;
+        };
+        if SYSTEM.set(method.implementation()).is_ok() {
+            // SAFETY: the same types as the method of NSWindow it stands before.
+            unsafe {
+                objc2::ffi::class_addMethod(
+                    std::ptr::from_ref(class).cast_mut(),
+                    name,
+                    std::mem::transmute::<Constrain, Imp>(constrain),
+                    objc2::ffi::method_getTypeEncoding(method),
+                );
+            }
+        }
+    }
+
+    /// Makes a menu's window of the one titled `title`, before it draws: above every other
+    /// window of AudioStrada, in full screen too, without ever taking the keyboard, and told of
+    /// the pointer's moves, which the system only sends to the window that has it.
+    pub fn dress_menu_window(title: &str) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let Some(window) = windows.iter().find(|w| w.title().to_string() == title) else {
+            return;
+        };
+        window.setLevel(menu_level());
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Transient
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        let Some(view) = window.contentView() else {
+            return;
+        };
+        // SAFETY: the view, which owns the area, answers the messages asked for.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::ActiveInActiveApp
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
     }
 
     /// A window kept above one rising above the plugin hosts' windows for its menu, in the same
@@ -2526,9 +2601,7 @@ mod imp {
             }
             let title = window.title().to_string();
             if title.starts_with(super::MENU_TITLE) {
-                keep_menus_from_the_keyboard();
-                join_full_screen(&window);
-                keep_above(&window, active, menu_level());
+                // See `dress_menu_window`.
                 continue;
             }
             if panels.contains(&title) && window.isMiniaturized() {
@@ -2715,6 +2788,8 @@ mod imp {
         ONCE.call_once(|| {
             watch_right_clicks();
             watch_windows_closing();
+            keep_menus_from_the_keyboard();
+            keep_menus_at_their_place();
         });
     }
 
@@ -3205,8 +3280,8 @@ pub use imp::{
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
 pub use imp::{
-    application_active, keep_windows_above, quit_asked, stop_floating, watch_keyboard, watch_quit,
-    window_number,
+    application_active, dress_menu_window, keep_windows_above, quit_asked, stop_floating,
+    watch_keyboard, watch_quit, window_number,
 };
 
 impl std::fmt::Debug for HostWindow {

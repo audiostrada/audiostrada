@@ -58,15 +58,14 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Not on Wayland itself, where a window cannot be placed, nor on macOS, where they have not
-/// been tried yet: there the windows over a menu step aside (see [`windowing`]). Nor for the
-/// captures, which save the main window with its menus.
+/// Not on Wayland itself, where a window cannot be placed: there the windows over a menu step
+/// aside (see [`windowing`]). Nor for the captures, which save the main window with its menus.
 pub(crate) fn enabled() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
         #[cfg(target_os = "linux")]
         let possible = crate::screens::x11();
         #[cfg(not(target_os = "linux"))]
-        let possible = cfg!(windows);
+        let possible = cfg!(any(windows, target_os = "macos"));
         let capture = |name: &str| {
             name.starts_with("AUDIOSTRADA_SCREENSHOT") || name.starts_with("AUDIOSTRADA_RECORD")
         };
@@ -250,7 +249,8 @@ impl egui::Plugin for MenuWindows {
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx();
         let focused = ctx.input(|i| i.focused);
-        if self.left_for_another(ctx.viewport_id(), focused) && cfg!(windows) {
+        let left = self.left_for_another(ctx.viewport_id(), focused);
+        if left && cfg!(any(windows, target_os = "macos")) {
             egui::Popup::close_all(ctx);
         }
         #[cfg(windows)]
@@ -410,10 +410,18 @@ fn add_textures(shape: &Shape, to: &mut HashSet<egui::TextureId>) {
 fn show(ui: &mut egui::Ui, owner: egui::ViewportId, copy: &Mutex<Copied>, pointer: &Pointer) {
     let ctx = ui.ctx().clone();
     let mut copy = locked(copy);
-    copy.shown = true;
+    let first = !std::mem::replace(&mut copy.shown, true);
     if cfg!(windows) && !copy.seen {
         ctx.request_repaint_of(owner);
     }
+    #[cfg(target_os = "macos")]
+    if first {
+        audiostrada_plugins::window::dress_menu_window(&copy.place.0);
+        // The menu under this window goes, and its shadow with it.
+        ctx.request_repaint_of(owner);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = first;
     // The same size in pixels, should this window be on a screen of another scale.
     let scale = copy.scale / ctx.pixels_per_point();
     let to_window = TSTransform::new(-copy.corner * scale, scale);
