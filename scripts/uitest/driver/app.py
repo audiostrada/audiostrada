@@ -151,7 +151,7 @@ class App:
                  plugin=False):
         """Starts AudioStrada on a profile of its own in `folder`, kept from `keep` if given.
         `preferences` changes some of its interface settings. With `plugin`, it knows one
-        plugin, the repository's own (`TEST_PLUGIN`), and none of the computer's."""
+        plugin, the repository's own (`TEST_PLUGIN`), and none of those installed."""
         self.folder = pathlib.Path(folder)
         self.profile = pathlib.Path(keep) if keep else self.folder / "profile"
         self.port, self.last, self.home = port, None, system.cursor()
@@ -196,7 +196,8 @@ class App:
             raise
 
     def _know_plugin(self, exe):
-        """Writes the list of plugins a scan of the test plugin alone gives."""
+        """Writes the list of plugins a scan of the test plugin gives, with those every
+        computer of this system has (`PLUGINS`)."""
         built = [ROOT / "target" / profile / deps / LIBRARY
                  for profile in ("release", "debug") for deps in ("", "deps")]
         built = [path for path in built if path.exists()]
@@ -206,15 +207,18 @@ class App:
         path = self.folder / "plugins" / "test-gain.clap"
         path.parent.mkdir(exist_ok=True)
         shutil.copy(max(built, key=lambda p: p.stat().st_mtime), path)
-        found = subprocess.run([str(exe), "plugin-scan", "clap", str(path)], timeout=60,
-                               capture_output=True, encoding="utf-8", cwd=self.folder)
-        check(found.returncode == 0, f"the test plugin is not a plugin: {found.stderr}")
+        files = {}
+        for form, path in [("Clap", path), *getattr(system, "PLUGINS", ())]:
+            path = pathlib.Path(path)
+            found = subprocess.run([str(exe), "plugin-scan", form.lower(), str(path)], timeout=60,
+                                   capture_output=True, encoding="utf-8", cwd=self.folder)
+            check(found.returncode == 0, f"{path.name} is not a plugin: {found.stderr}")
+            files[str(path)] = {"format": form, "modified": int(path.stat().st_mtime),
+                                "result": {"Ok": json.loads(found.stdout)}}
         cache = self.profile / "cache" / "audiostrada"
         cache.mkdir(parents=True, exist_ok=True)
-        entry = {"format": "Clap", "modified": int(path.stat().st_mtime),
-                 "result": {"Ok": json.loads(found.stdout)}}
         (cache / "plugins.json").write_text(
-            json.dumps({"version": 1, "files": {str(path): entry}}), "utf-8")
+            json.dumps({"version": 1, "files": files}), "utf-8")
 
     # The control channel.
 
@@ -336,6 +340,7 @@ class App:
         try:
             return self.wait(there, seconds)
         except Failed:
+            self.alive()
             shown = {w["title"]: " | ".join(dict.fromkeys(
                          t for t, _ in reversed(w["texts"]) if 1 < len(t) < 40))[:400]
                      for w in screen._in(window)[:2]}
@@ -405,12 +410,13 @@ class App:
             time.sleep(seconds / steps)
 
     def _hold(self, keys):
+        """"Ctrl" is the command key, as in the manual."""
         for k in keys:
-            system.key(k, True)
+            system.key(COMMAND if k == "Ctrl" else k, True)
 
     def _release(self, keys):
         for k in reversed(keys):
-            system.key(k, False)
+            system.key(COMMAND if k == "Ctrl" else k, False)
 
     def click(self, target, holding=(), which="left", times=1, **where):
         """Clicks a thing, a place, or what has this name on the screen."""
@@ -472,7 +478,9 @@ class App:
             name = system.title(window) if window else None
             raise Failed(f"the keyboard goes to another application: {name!r}")
         *held, last = keys.split("+") if keys != "+" else ["+"]
-        held = [COMMAND if k == "Ctrl" else k for k in held]
+        # As the manual says too, some stay on the Control key on macOS.
+        if last in getattr(system, "CONTROL", ()):
+            held = ["Control" if k == "Ctrl" else k for k in held]
         self._hold(held)
         try:
             system.key(last, True)
@@ -481,6 +489,12 @@ class App:
         finally:
             self._release(held)
         time.sleep(0.06)
+
+    @staticmethod
+    def label(keys):
+        """A shortcut as the interface shows it: "Shift+F9", or "⇧F9" on macOS."""
+        signs = getattr(system, "SIGNS", None)
+        return "".join(signs.get(k, k) for k in keys.split("+")) if signs else keys
 
     def write(self, text):
         window = system.front()
@@ -598,6 +612,11 @@ class App:
 
     def pictures(self, folder):
         """Every window as it is on the screen, the frontmost first."""
+        for window in self.windows():
+            if system.is_dialog(window):
+                # It keeps the application from answering on macOS.
+                system.close(window)
+                self.wait(lambda: window not in self.windows(), 3, "the file dialog closed")
         for n, window in enumerate(self.look().windows, 1):
             self.picture(pathlib.Path(folder) / f"window {n}.png", window)
 

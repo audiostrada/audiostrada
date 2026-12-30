@@ -2,11 +2,12 @@
 floating here are the mixer, a built-in effect's and a plugin's, which another process draws."""
 
 import re
+import time
 
 from driver.app import TEST_PLUGIN, Skipped, check, inside, system
 
 from . import scenario
-from .common import on, open_mixer, strip, with_tone
+from .common import header, on, open_mixer, playing, strip, with_tone
 
 MIXER, EFFECT, PLUGIN = "Mixer", "tone: Strada-EQ", "tone: Test Gain"
 
@@ -109,6 +110,71 @@ def slot_menu(start):
     app.expect(lambda: app.track("tone")["inserts"][0]["bypass"], True, "bypassed")
 
 
+def open_menu(app):
+    """The Track menu of the main window, at one click."""
+    app.click("Track", window="")
+    return app.wait(lambda: listed(app, "Add bus") or listed(app, "Duplicate"), 3, "the menu")
+
+
+def no_menu(app, after):
+    app.wait(lambda: not app.look().menus() and not app.look().find("Duplicate", window=""), 2,
+             f"the menu closed by {after}")
+
+
+@scenario("a menu opens at the first click from another window, and closes at a click elsewhere")
+def menu_from_another(start):
+    app = floating(start)
+    app.front()
+    for title in (EFFECT, PLUGIN, MIXER):
+        app.click(grip(app, title))
+        app.wait(lambda: system.front() == app.named(title), 3, f"the keyboard in {title!r}")
+        open_menu(app)
+        app.click(grip(app, MIXER))
+        no_menu(app, "a click in the mixer")
+    open_menu(app)
+    app.click(on(app, "tone", 2.0))
+    no_menu(app, "a click in the timeline")
+
+
+@scenario("a list of a dialog opens over it, and Escape closes the list alone")
+def list_of_dialog(start):
+    app = floating(start)
+    app.front()
+    app.key("Ctrl+,")
+    app.wait(lambda: app.named("Preferences"), 4, "the preferences")
+    app.click("Appearance", window="Preferences")
+    app.still()
+    app.click(app.find("English", role="ComboBox", window="Preferences"))
+    app.wait(lambda: listed(app, "Français") and app.seen(listed(app, "Français")), 3, "the list")
+    app.key("Escape")
+    app.wait(lambda: not listed(app, "Français"), 2, "the list closed")
+    check(app.named("Preferences"), "the preferences stay")
+
+
+@scenario("in full screen, menus open under their name and the floating windows stay")
+def full_screen(start):
+    app = floating(start)
+    main = app.front()
+    before = system.area(main)
+    app.action("Full screen")
+    app.wait(lambda: system.area(main)[1] < before[1], 5, "the full screen")
+    app.still()
+    in_order(app, PLUGIN, EFFECT, MIXER, "")
+    app.front()
+    name = app.find("Track", window="")
+    app.click(name)
+    item = app.wait(lambda: listed(app, "Add"), 3, "the menu")
+    check(abs(item.area[1] - name.area[3]) < 30, f"the menu under its name, not {item.area}")
+    tracks = len(app.project()["tracks"])
+    app.choose("Add")
+    app.choose("Add bus")
+    app.wait(lambda: len(app.project()["tracks"]) == tracks + 1, 3, "its command run")
+    app.action("Full screen")
+    app.wait(lambda: system.area(main) == before, 5, "the window as before")
+    app.still()
+    in_order(app, PLUGIN, EFFECT, MIXER, "")
+
+
 @scenario("a dialog opens in front of every floating window")
 def dialogs(start):
     app = floating(start)
@@ -184,6 +250,109 @@ def minimized(start):
     for window in (EFFECT, PLUGIN):
         in_order(app, window, MIXER, "")
     app.expect(lambda: app.is_main(system.front()), True, "the keyboard in the main window")
+
+
+@scenario("the windows back with the main one are in the order they had")
+def order(start):
+    app = floating(start)
+    for first, second in ((EFFECT, PLUGIN), (PLUGIN, EFFECT)):
+        for title in (second, first):
+            check(system.activate(app.named(title)), f"{title} comes to the front")
+        main = app.front()
+        in_order(app, first, second, MIXER, "")
+        app.still()
+        system.minimize(main)
+        app.wait(lambda: not app.windows(), 4, "no window left on the screen")
+        system.restore(main)
+        app.wait(lambda: len(app.windows()) >= 4, 5, "every window back")
+        app.still()
+        in_order(app, first, second, MIXER, "")
+
+
+@scenario("the floating windows stay over the main one while a clip's editor is open in it")
+def clip_editor(start):
+    app = floating(start)
+    app.front()
+    app.double_click(on(app, "tone", 1.0))
+    app.find("Retouched")
+    app.still()
+    in_order(app, PLUGIN, EFFECT, MIXER, "")
+    app.key("Escape")
+    app.gone("Retouched")
+    in_order(app, PLUGIN, EFFECT, MIXER, "")
+
+
+@scenario("a window closed gives the keyboard back to the one used before it")
+def keyboard_back(start):
+    app = floating(start)
+    for title in (EFFECT, PLUGIN):
+        open_window(app, title)
+        app.wait(lambda: system.front() == app.named(title), 3, f"the keyboard in {title}")
+        system.close(app.named(title))
+        app.wait(lambda: not app.named(title), 3, f"{title} closed")
+        app.wait(lambda: system.front() == app.named(MIXER), 3, f"the keyboard back after {title}")
+        open_window(app, title)
+        put(app, title, 260, 90)
+    # The windows in front are not the one it was opened from.
+    app.front()
+    app.key("Ctrl+,")
+    app.wait(lambda: app.named("Preferences") and system.front() == app.named("Preferences"), 4,
+             "the preferences")
+    app.key("Escape")
+    app.wait(lambda: not app.named("Preferences"), 3, "the preferences closed")
+    app.wait(lambda: app.is_main(system.front()), 3, "the keyboard back in the main window")
+
+
+def opened_for_good(app, title):
+    """A window just opened has the keyboard: selecting its track does not take it back."""
+    open_window(app, title)
+    app.wait(lambda: system.front() == app.named(title), 3, f"the keyboard in {title!r}")
+    time.sleep(0.6)
+    check(system.front() == app.named(title), f"the keyboard still in {title!r}")
+
+
+@scenario("a plugin's window just opened has the keyboard and keeps it")
+def keyboard_kept(start):
+    app = with_tone(start, tracks=("other", "tone"), plugin=True)
+    app.call("add_insert", track="tone", effect=TEST_PLUGIN)
+    open_mixer(app)
+    left, top, right, bottom = header(app, "other")
+    app.click(((left + right) / 2, (top + bottom) / 2))
+    opened_for_good(app, PLUGIN)
+
+
+def plays_from(app, title):
+    """Space plays and stops from a window clicked."""
+    app.click(grip(app, title))
+    app.wait(lambda: system.front() == app.named(title), 3, f"the keyboard in {title!r}")
+    app.key("Space")
+    app.wait(lambda: playing(app), 2, f"the song playing from {title!r}")
+    app.key("Space")
+    app.wait(lambda: not playing(app), 2, f"the song stopped from {title!r}")
+
+
+@scenario("Space plays and stops from every window, a plugin's too")
+def space(start):
+    app = floating(start)
+    for title in (PLUGIN, EFFECT, MIXER):
+        plays_from(app, title)
+    app.front()
+    app.key("Ctrl+,")
+    # Clicked before it shows, the main window gets the click.
+    app.wait(lambda: app.named("Preferences") and system.front() == app.named("Preferences"), 4,
+             "the preferences in front")
+    plays_from(app, "Preferences")
+
+
+@scenario("an Audio Unit's window has the keyboard once opened, and Space plays from it")
+def audio_unit(start):
+    if not hasattr(system, "PLUGINS"):
+        raise Skipped("Audio Units are macOS's")
+    app = with_tone(start, plugin=True)
+    app.call("add_insert", track="tone", effect="au:aufx:dely:appl")
+    open_mixer(app)
+    opened_for_good(app, "tone: AUDelay")
+    plays_from(app, "tone: AUDelay")
 
 
 @scenario("on a second screen, the maximized mixer stays under the windows opened from it")

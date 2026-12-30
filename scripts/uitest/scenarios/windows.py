@@ -77,6 +77,17 @@ def close(start):
     check(app.clips("tone"), "the work is still there")
 
 
+@scenario("quitting with unsaved work asks first, and Cancel keeps everything")
+def quit_(start):
+    app = with_tone(start)
+    app.key("Ctrl+Q")
+    app.find("Cancel")
+    app.key("Escape")
+    app.gone("Cancel")
+    app.alive()
+    check(app.clips("tone"), "the work is still there")
+
+
 @scenario("a colour is chosen in the picker, which shows its gradients")
 def color_picker(start):
     app = start(preferences={"theme": "Custom"})
@@ -147,7 +158,7 @@ def shortcut(start):
     app.click("Change", role="Button", window="Preferences")
     app.key("Shift+F9")
     app.gone("Press a key… (Esc cancels)")
-    app.find("Shift+F9", window="Preferences")
+    app.find(app.label("Shift+F9"), window="Preferences")
     app.key("Escape")
     app.wait(lambda: not app.look().window("Preferences"), 3, "the preferences closed")
     before = len(app.project()["tracks"])

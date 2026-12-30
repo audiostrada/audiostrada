@@ -33,9 +33,9 @@ cannot play (a second screen is missing) is skipped, and says why.
 - [driver/app.py](driver/app.py) finds things by their names there, and uses the system's own
   mouse and keyboard events: nothing is clicked from inside the application. It refuses to click
   or type in another application's window.
-- What depends on the system is in one module for each: [driver/windows.py](driver/windows.py)
-  and [driver/linux.py](driver/linux.py). `macos.py`, with the same functions, is still to be
-  written.
+- What depends on the system is in one module for each, with the same functions:
+  [driver/windows.py](driver/windows.py), [driver/linux.py](driver/linux.py) and
+  [driver/macos.py](driver/macos.py).
 - [scenarios](scenarios) has a file for each chapter of the manual, and
   [floating.py](scenarios/floating.py) for which window is over which, as AGENTS.md wants it.
 
@@ -52,6 +52,19 @@ Written for GNOME on Wayland, AudioStrada's windows going through XWayland.
   arrive tells it, and nothing is clicked then.
 - It can be played without taking the mouse, in a GNOME without a screen (see AGENTS.md, "Trying
   it without touching the desktop"). Wait for the verdict on the real desktop all the same.
+
+## On macOS
+
+- The program it is started from (Terminal, an editor) needs two permissions, in System Settings,
+  Privacy & Security: Accessibility, for the mouse, the keyboard and the windows, and Screen &
+  System Audio Recording, for the titles of the windows and the pictures. Start that program
+  again once they are given.
+- The Python 3.9 of Apple's command line tools (`xcode-select --install`) is enough there.
+- The screen is kept on meanwhile; a locked session waits, as when someone is there.
+- The Dock takes no click from a program: `minimize` and `restore` go through accessibility, as a
+  screen reader does. Try the Dock by hand before a release.
+- "Ctrl" in a scenario is Cmd, but for the few shortcuts that macOS keeps for itself (`CONTROL` in
+  the driver), which are on Control there.
 
 ## Writing a scenario
 

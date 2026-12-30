@@ -1,6 +1,7 @@
 """What several scenarios start from."""
 
 import re
+import time
 
 from driver import sounds
 from driver.app import Failed, system
@@ -45,6 +46,14 @@ def render(app, name="render", **options):
     # The export's window took the keyboard, and gives it back.
     app.wait(lambda: system.front() == window, 3, "the keyboard back in the window used")
     return Sound(path)
+
+
+def playing(app):
+    """Whether the clock runs."""
+    clock = lambda: next(app.look().texts(re.compile(r"^\d\d:\d\d\.\d{3}$"), "")).name
+    before = clock()
+    time.sleep(0.3)
+    return clock() != before
 
 
 def on(app, track, at, **where):
