@@ -28,6 +28,7 @@ pub mod extension;
 mod favorites;
 mod files;
 mod frame_stats;
+pub mod graphics;
 mod hardware_editor;
 pub(crate) use audiostrada_editors::gear;
 mod host;
@@ -2446,6 +2447,7 @@ impl eframe::App for AudioStradaApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        graphics::frame();
         let ctx = ui.ctx().clone();
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -2802,8 +2804,8 @@ impl eframe::App for AudioStradaApp {
     }
 }
 
-/// Opens the main window; returns when it is closed.
-pub fn run(mut app: AudioStradaApp) -> eframe::Result {
+/// Opens the main window, drawn by `graphics`; returns when it is closed.
+pub fn run(mut app: AudioStradaApp, graphics: graphics::Graphics) -> eframe::Result {
     // Development aid for screenshots: AUDIOSTRADA_WINDOW_SIZE=1600x1000.
     let forced = std::env::var("AUDIOSTRADA_WINDOW_SIZE").ok().and_then(|s| {
         let (w, h) = s.split_once('x')?;
@@ -2854,14 +2856,18 @@ pub fn run(mut app: AudioStradaApp) -> eframe::Result {
         options.viewport.transparent = Some(true);
         options.window_builder = Some(Box::new(|window| window.with_transparent(false)));
     }
+    graphics::opening(graphics, &mut options);
     eframe::run_native(
         "AudioStrada",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            graphics::simulated_failure(graphics)?;
             menu_windows::check_surface(cc);
             Ok(Box::new(app))
         }),
-    )
+    )?;
+    graphics::closed();
+    Ok(())
 }
 
 /// The main window's screen refresh period (µs), for the other windows' pacing.

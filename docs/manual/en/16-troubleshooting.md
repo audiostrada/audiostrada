@@ -11,6 +11,7 @@
 | **Short dropouts every ten minutes** | That is the evaluation mode: enter a licence (Help › *License…*). |
 | **A plugin misbehaves** | Right-click its insert › *Reload plugin*, or remove it. Plugins cannot crash AudioStrada itself. |
 | **AudioStrada crashes at start because of a plugin** | Start it with `audiostrada --disable-third-party-plugins`, then remove the plugin. |
+| **On Windows, no window opens, or it stays black** | Start AudioStrada again: after a failed start it uses DirectX 12. If the window stays black, open *AudioStrada (compatibility mode)* from the Start menu, then choose *DirectX 12* in *Preferences > General > Graphics*. |
 | **A problem that may come from your settings** | Start with `audiostrada --fresh`: empty settings, as on the first start, yours left untouched. |
 | **Blurry windows on Wayland** | Untick *Several screens* in Preferences › General. |
 | **An assistant cannot connect** | Check that the robot button is green, then restart the assistant. |
@@ -29,6 +30,7 @@
 | `audiostrada render FILE… --output OUT.wav` | mixes audio files or a project into a WAV file |
 | `audiostrada compare A B` | compares two audio files sample by sample (null test) |
 | `audiostrada --fresh` | starts as on the very first start, with empty settings thrown away at the next start; yours are neither read nor changed |
+| `audiostrada --graphics dx12` | on Windows, draws this window with DirectX 12 (or `vulkan`, `auto`), whatever the preferences say |
 | `audiostrada --profile DIR` | keeps the settings, presets, caches and log in DIR instead of your own |
 
 ## Reporting a problem

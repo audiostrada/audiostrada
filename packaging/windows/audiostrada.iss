@@ -41,6 +41,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignor
 
 [Icons]
 Name: "{group}\AudioStrada"; Filename: "{app}\audiostrada.exe"
+Name: "{group}\AudioStrada (compatibility mode)"; Filename: "{app}\audiostrada.exe"; Parameters: "--graphics dx12"
 Name: "{group}\Uninstall AudioStrada"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\AudioStrada"; Filename: "{app}\audiostrada.exe"; Tasks: desktopicon
 

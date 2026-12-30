@@ -311,6 +311,8 @@ pub struct UiPrefs {
     /// on its screen and keep effect and plugin windows above it; the compositor places windows
     /// itself under Wayland. On by default, off for a sharp fractional display scale.
     pub x11_windows: bool,
+    /// Windows: what draws the windows, from the next start.
+    pub graphics: crate::graphics::Graphics,
     /// Projects open in tabs when AudioStrada was closed, reopened at the next start.
     pub tabs: Vec<std::path::PathBuf>,
     /// Index in `tabs` of the tab that was shown.
@@ -387,6 +389,7 @@ impl Default for UiPrefs {
             auto_monitoring: false,
             return_on_stop: true,
             x11_windows: true,
+            graphics: crate::graphics::Graphics::default(),
             tabs: Vec::new(),
             tab: 0,
             check_updates: None,

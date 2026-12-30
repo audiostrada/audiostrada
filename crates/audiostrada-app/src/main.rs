@@ -14,6 +14,9 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use audiostrada_ui::document::{AppDirs, Document};
+use audiostrada_ui::graphics::{self, LastStart};
+use audiostrada_ui::i18n::tr;
+use audiostrada_ui::trf;
 use cli::Command;
 
 audiostrada_rt::install_alloc_checker!();
@@ -31,7 +34,13 @@ fn main() -> ExitCode {
     }
     logging::init(matches!(command, Command::Run(_)));
     let result = match command {
-        Command::Run(run) => run_ui(&run),
+        Command::Run(run) => run_ui(&run).inspect_err(|e| {
+            tracing::error!("AudioStrada cannot start or go on: {e:#}");
+            alert(&trf!(
+                "AudioStrada has to close: {error}",
+                error = format!("{e:#}")
+            ));
+        }),
         Command::Help => {
             println!("{}", cli::USAGE);
             Ok(())
@@ -165,6 +174,49 @@ fn detach_own_console() {
     }
 }
 
+/// Shows what went wrong and where the log is, when no console shows it.
+fn alert(message: &str) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::GetConsoleProcessList;
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::HSTRING;
+
+        // SAFETY: a plain call with a valid buffer.
+        if unsafe { GetConsoleProcessList(&mut [0u32; 2]) } != 0 {
+            return;
+        }
+        let mut text = message.to_owned();
+        if let Some(log) = logging::path() {
+            text.push_str("\n\n");
+            text.push_str(&trf!("The log: {path}", path = log.display()));
+        }
+        // SAFETY: both texts outlive the call, which returns once the message is closed.
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(text),
+                &HSTRING::from("AudioStrada"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = message;
+}
+
+/// Starts AudioStrada again as it was started, after its graphics failed: the new process falls
+/// back on DirectX 12.
+fn start_again(run: &cli::RunArgs) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(std::env::args_os().skip(1));
+    if run.fresh {
+        // Its profile, new again, does not know of the failure.
+        command.args(["--graphics", graphics::Graphics::DirectX12.id()]);
+    }
+    command.spawn().map(|_| ())
+}
+
 fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
     let files = &run.files;
     #[cfg(windows)]
@@ -172,7 +224,25 @@ fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "AudioStrada starting");
     audiostrada_ui::install_crash_reports(logging::path());
     let first_start = prefs::Prefs::first_start();
-    let prefs = Rc::new(RefCell::new(prefs::Prefs::load()));
+    let mut prefs = prefs::Prefs::load();
+    audiostrada_ui::i18n::set_language(prefs.ui.language);
+    let (graphics, last_start) = graphics::begin(run.graphics, prefs.ui.graphics);
+    match last_start {
+        LastStart::Fine => {}
+        LastStart::FellBack => {
+            tracing::warn!("the last start failed: DirectX 12 from now on");
+            prefs.ui.graphics = graphics;
+            prefs.save();
+        }
+        LastStart::Failed => {
+            tracing::warn!("the last start failed, with DirectX 12 already");
+            alert(tr(
+                "The last start failed while the window was opening. AudioStrada tries again; if \
+                 nothing appears, update the driver of your graphics card.",
+            ));
+        }
+    }
+    let prefs = Rc::new(RefCell::new(prefs));
     let dirs = app_dirs();
     let project_file = files.iter().find(|f| audio::is_project(f));
     let recovery = audiostrada_ui::RecoveryOffer::find(project_file.map(|p| p.as_path()), &dirs);
@@ -186,6 +256,12 @@ fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
         audio::load_document(files, dirs.clone(), database)?
     };
     let doc = Rc::new(RefCell::new(doc));
+    if last_start == LastStart::FellBack {
+        doc.borrow_mut().notify(
+            tr("The last start failed: AudioStrada now draws with DirectX 12 (Preferences, General).")
+                .to_owned(),
+        );
+    }
     let mut host = audiostrada_ui::AudioHost::new({
         let doc = Rc::clone(&doc);
         Box::new(move |info| {
@@ -273,7 +349,13 @@ fn run_ui(run: &cli::RunArgs) -> anyhow::Result<()> {
     if first_start {
         app.open_setup();
     }
-    audiostrada_ui::run(app).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Err(e) = audiostrada_ui::run(app, graphics) {
+        if graphics::start_again() {
+            tracing::error!("the window cannot open, starting again with DirectX 12: {e}");
+            return Ok(start_again(run)?);
+        }
+        anyhow::bail!("{e}");
+    }
     // Updated AppImage: the new version starts once this one has let the sound card go.
     if let Some(program) = audiostrada_ui::appimage::take_restart() {
         std::process::Command::new(program).spawn()?;

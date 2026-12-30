@@ -1698,6 +1698,34 @@ fn general(ui: &mut egui::Ui, prefs: &mut UiPrefs) -> bool {
             );
         });
     }
+    if cfg!(windows) {
+        card(ui, Some(tr("Display")), |ui| {
+            row(
+                ui,
+                tr("Graphics"),
+                Some(tr(
+                    "What draws the windows. AudioStrada chooses DirectX 12 by itself after a \
+                     start that failed. Takes effect when AudioStrada starts again.",
+                )),
+                |ui| {
+                    egui::ComboBox::from_id_salt("graphics")
+                        .width(200.0)
+                        .selected_text(prefs.graphics.name())
+                        .show_ui(ui, |ui| {
+                            for graphics in crate::graphics::Graphics::ALL {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut prefs.graphics,
+                                        graphics,
+                                        graphics.name(),
+                                    )
+                                    .changed();
+                            }
+                        });
+                },
+            );
+        });
+    }
     if crate::updates::offered() {
         card(ui, Some(tr("Updates")), |ui| {
             row(ui, tr("New versions"), None, |ui| {

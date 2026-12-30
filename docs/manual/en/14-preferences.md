@@ -30,6 +30,8 @@ command's name opens the keyboard shortcuts already searched.
 
 - **Play key**: *Stop goes back to where playback started*, or stays where it is.
 - **Several screens**: puts each window back on its screen (X11 mode, see *Plugins*).
+- **Graphics** (Windows): what draws the windows. *Automatic* suits most computers; after a start
+  that failed, AudioStrada chooses *DirectX 12* by itself. Applied at the next start.
 - **New versions**: *Check once a day* tells you when a new official build is out. Nothing is
   installed on its own: the update window installs it when you ask (see *Licence and updates*).
 

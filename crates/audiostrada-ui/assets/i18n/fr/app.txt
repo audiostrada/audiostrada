@@ -1707,3 +1707,24 @@ Plugin sans ses réglages : {name}
 
 Audio file not found: {file}
 Fichier audio introuvable : {file}
+
+Display
+Affichage
+
+Graphics
+Moteur graphique
+
+What draws the windows. AudioStrada chooses DirectX 12 by itself after a start that failed. Takes effect when AudioStrada starts again.
+Ce qui dessine les fenêtres. AudioStrada choisit DirectX 12 de lui-même après un démarrage raté. Prend effet au prochain démarrage d'AudioStrada.
+
+AudioStrada has to close: {error}
+AudioStrada doit se fermer : {error}
+
+The log: {path}
+Le journal : {path}
+
+The last start failed while the window was opening. AudioStrada tries again; if nothing appears, update the driver of your graphics card.
+Le dernier démarrage a échoué à l'ouverture de la fenêtre. AudioStrada réessaie ; si rien n'apparaît, mettez à jour le pilote de votre carte graphique.
+
+The last start failed: AudioStrada now draws with DirectX 12 (Preferences, General).
+Le dernier démarrage a échoué : AudioStrada utilise maintenant DirectX 12 (Préférences, Général).

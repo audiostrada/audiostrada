@@ -127,6 +127,9 @@ comments on public items and modules, in the same plain style. No emojis, no em 
 
 ## Looking at the interface
 
+- `AUDIOSTRADA_GRAPHICS_FAIL=crash` or `error` makes the main window fail to open unless it is
+  drawn with DirectX 12, `crash-all` or `error-all` always: to try the fallback of `graphics.rs`
+  on Windows (with `--profile`, so that your own preferences keep their choice).
 - `AUDIOSTRADA_SCREENSHOT=out.ppm audiostrada project.strada` saves the main window after a few
   frames and quits. Combine with `XDG_CONFIG_HOME=<folder>` to start from a configuration of
   your own instead of the user's (a `Dummy` audio backend leaves the user's sound card alone;

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use audiostrada_io::{BackendKind, StreamConfig};
+use audiostrada_ui::graphics::Graphics;
 
 pub const USAGE: &str = "\
 Usage: audiostrada [WINDOW OPTIONS] [FILE...]
@@ -11,6 +12,8 @@ Window options:
   --control <PORT>    Let `audiostrada mcp --connect <PORT>` drive this window
   --disable-third-party-plugins
                       Neither scan nor load CLAP, VST3, LV2 or AU plugins (built-in effects stay)
+  --graphics <NAME>   Draw this window with auto, dx12 or vulkan, whatever the preferences say
+                      (Windows only)
   --fresh             Start as on the very first launch, with empty settings: your own are
                       neither read nor changed, and these are thrown away at the next start
   --profile <DIR>     Keep the settings, presets, caches and log in DIR instead of your own
@@ -160,6 +163,8 @@ pub struct RunArgs {
     /// Port of the control channel.
     pub control: Option<u16>,
     pub disable_plugins: bool,
+    /// What draws the window, in place of the preference (Windows).
+    pub graphics: Option<Graphics>,
     /// A new, empty profile for this run only.
     pub fresh: bool,
     /// A profile folder in place of the user's own.
@@ -542,6 +547,12 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Command, String> 
         match arg.as_str() {
             "--control" => run.control = Some(port(args.next(), "--control")?),
             "--disable-third-party-plugins" => run.disable_plugins = true,
+            "--graphics" => {
+                let name = args.next().ok_or("--graphics needs auto, dx12 or vulkan")?;
+                let graphics = Graphics::from_id(&name)
+                    .ok_or_else(|| format!("unknown graphics '{name}': auto, dx12 or vulkan"))?;
+                run.graphics = Some(graphics);
+            }
             "--fresh" => run.fresh = true,
             "--profile" => {
                 let dir = args.next().ok_or("--profile needs a folder")?;
@@ -611,6 +622,20 @@ mod tests {
         );
         assert!(parse_str("--profile").is_err());
         assert!(parse_str("--fresh --profile /tmp/tester").is_err());
+    }
+
+    #[test]
+    fn the_graphics_are_chosen_by_name() {
+        assert_eq!(
+            parse_str("--graphics dx12 song.strada"),
+            Ok(Command::Run(RunArgs {
+                files: vec!["song.strada".into()],
+                graphics: Some(Graphics::DirectX12),
+                ..RunArgs::default()
+            }))
+        );
+        assert!(parse_str("--graphics").is_err());
+        assert!(parse_str("--graphics glide").is_err());
     }
 
     #[test]
