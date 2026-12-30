@@ -421,12 +421,17 @@ pub(crate) fn sidechain_menu(ui: &mut Ui, doc: &mut Document, channel: Channel, 
         chosen = Some(None);
         ui.close();
     }
-    for (id, track) in key_tracks(doc, channel) {
-        if ui.selectable_label(current == Some(id), track).clicked() {
-            chosen = Some(Some(id));
-            ui.close();
-        }
-    }
+    // A long list scrolls: past the bottom of its window, it was not drawn.
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .show(ui, |ui| {
+            for (id, track) in key_tracks(doc, channel) {
+                if ui.selectable_label(current == Some(id), track).clicked() {
+                    chosen = Some(Some(id));
+                    ui.close();
+                }
+            }
+        });
     if let Some(source) = chosen {
         let id = insert.id;
         doc.history_mut().edit(tr("Sidechain"), |p| {
@@ -479,5 +484,30 @@ mod tests {
         );
         assert_eq!(step(&mut doc, PresetStep::Number(3)), list[order[3]].name);
         assert_eq!(insert(&doc).params, list[order[3]].params);
+    }
+
+    #[test]
+    fn a_long_list_of_sidechain_tracks_fits_in_a_window() {
+        let mut doc = Document::new(AppDirs::default());
+        let mut id = None;
+        doc.history_mut().edit("Tracks", |p| {
+            let t = p.add_track("Bass");
+            id = routing::add_insert(p, Channel::Track(t), "compressor", Default::default());
+            for n in 0..60 {
+                p.add_track(&format!("Track {n}"));
+            }
+        });
+        let channel = Channel::Track(doc.project().tracks[0].id);
+        let insert = routing::find_insert(doc.project(), channel, id.unwrap())
+            .unwrap()
+            .clone();
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        ctx.run_ui(Default::default(), |ui| {
+            let shown = ui.scope(|ui| sidechain_menu(ui, &mut doc, channel, &insert));
+            height = shown.response.rect.height();
+        })
+        .drop_without_applying_deltas();
+        assert!((200.0..450.0).contains(&height), "{height}");
     }
 }
