@@ -2370,6 +2370,13 @@ impl eframe::App for AudioStradaApp {
         self.frame_started = Instant::now();
         if !self.prefs_applied {
             set_plugin_window_parent(frame);
+            #[cfg(target_os = "macos")]
+            {
+                let ctx = ctx.clone();
+                audiostrada_plugins::window::watch_quit(move || {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                });
+            }
             windowing::install(ctx);
             probe::install(ctx);
             self.prefs.keymap.upgrade();
@@ -2399,6 +2406,11 @@ impl eframe::App for AudioStradaApp {
         {
             let minimized = keep_windows_above(ctx, frame, &self.shown_detached());
             self.inbox.borrow_mut().closed.extend(minimized);
+        }
+        // Cmd+Q, the Dock or the end of the session, as the window's own close button.
+        #[cfg(target_os = "macos")]
+        if audiostrada_plugins::window::quit_asked(self.any_unsaved()) && self.pending.is_none() {
+            self.quit(ctx);
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {

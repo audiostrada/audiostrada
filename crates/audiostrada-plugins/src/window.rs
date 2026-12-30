@@ -2147,16 +2147,18 @@ mod imp {
 mod imp {
     use std::ptr::NonNull;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, Bool, Imp, NSObjectProtocol, Sel};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
-        NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags,
-        NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSRunningApplication,
-        NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
-        NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+        NSApplication, NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventMask,
+        NSEventModifierFlags, NSFloatingWindowLevel, NSNormalWindowLevel, NSPopUpMenuWindowLevel,
+        NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+        NSWindowLevel, NSWindowNumberListOptions, NSWindowOrderingMode, NSWindowStyleMask,
+        NSWorkspace,
     };
     use objc2_core_foundation::{
         CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
@@ -2657,6 +2659,119 @@ mod imp {
         })
     }
 
+    /// Makes this process the active application, at its user's request.
+    fn take_front(app: &NSApplication) {
+        if !app.isActive() {
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    /// Whether something would be lost if AudioStrada ended now.
+    static UNSAVED: AtomicBool = AtomicBool::new(false);
+    /// The system asked AudioStrada to end while it could not.
+    static QUIT: AtomicBool = AtomicBool::new(false);
+
+    thread_local! {
+        /// Wakes the interface, which reads `QUIT`.
+        static WAKE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Has the system ask before it ends AudioStrada (Cmd+Q, Quit in the Dock, the end of the
+    /// session): winit's delegate says nothing, and what was not saved was lost. `wake` is
+    /// called when the interface has to ask its user (see [`quit_asked`]).
+    pub fn watch_quit(wake: impl Fn() + 'static) {
+        if WAKE.replace(Some(Box::new(wake))).is_some() {
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(delegate) = app.delegate() else {
+            return;
+        };
+        if !answer_quit(AsRef::<AnyObject>::as_ref(&*delegate).class()) {
+            tracing::warn!("winit now answers the system asking to quit");
+        }
+        // AppKit notes what its delegate answers when it is given.
+        app.setDelegate(None);
+        app.setDelegate(Some(&delegate));
+    }
+
+    /// Adds the answer to a request to quit to the class of the application's delegate, unless
+    /// it has one.
+    fn answer_quit(delegate: &'static AnyClass) -> bool {
+        extern "C-unwind" fn should_terminate(
+            _: &AnyObject,
+            _: Sel,
+            _: *const NSApplication,
+        ) -> NSApplicationTerminateReply {
+            if may_end() {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+        // SAFETY: the method takes the application and returns an unsigned integer, as its
+        // types say.
+        unsafe {
+            objc2::ffi::class_addMethod(
+                std::ptr::from_ref(delegate).cast_mut(),
+                sel!(applicationShouldTerminate:),
+                std::mem::transmute::<
+                    extern "C-unwind" fn(
+                        &AnyObject,
+                        Sel,
+                        *const NSApplication,
+                    ) -> NSApplicationTerminateReply,
+                    Imp,
+                >(should_terminate),
+                c"Q@:@".as_ptr(),
+            )
+        }
+        .as_bool()
+    }
+
+    /// AudioStrada in front and out of the Dock, to be seen asking.
+    #[cfg(not(test))]
+    fn come_to_front() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        if let Some(main) = app.windowWithWindowNumber(super::parent() as isize)
+            && main.isMiniaturized()
+        {
+            main.deminiaturize(None);
+        }
+        take_front(&app);
+    }
+
+    /// Whether nothing would be lost if AudioStrada ended now; else the interface is woken.
+    fn may_end() -> bool {
+        if !UNSAVED.load(Ordering::Relaxed) {
+            return true;
+        }
+        QUIT.store(true, Ordering::Relaxed);
+        #[cfg(not(test))]
+        come_to_front();
+        WAKE.with_borrow(|wake| {
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        false
+    }
+
+    /// Whether the system asked AudioStrada to end since the last call; it may end at once from
+    /// now on unless there is `unsaved` work.
+    pub fn quit_asked(unsaved: bool) -> bool {
+        UNSAVED.store(unsaved, Ordering::Relaxed);
+        QUIT.swap(false, Ordering::Relaxed)
+    }
+
     /// Lets the plugin host `pid` make itself the active application when it raises its
     /// window: since macOS 14 the active application has to yield it.
     pub fn allow_foreground(pid: u32) {
@@ -2825,6 +2940,35 @@ mod imp {
         }
 
         #[test]
+        fn the_system_never_ends_audiostrada_over_unsaved_work() {
+            // A delegate as winit's, which has no answer of its own.
+            let superclass = <objc2::runtime::NSObject as objc2::ClassType>::class();
+            let delegate = objc2::runtime::ClassBuilder::new(c"TestDelegate", superclass)
+                .unwrap()
+                .register();
+            assert!(answer_quit(delegate));
+            assert!(!answer_quit(delegate), "only once");
+            // SAFETY: an object of the class just made, which answers this message.
+            let ask = || -> NSApplicationTerminateReply {
+                unsafe {
+                    let object: Retained<AnyObject> = objc2::msg_send![delegate, new];
+                    let app: *const NSApplication = std::ptr::null();
+                    objc2::msg_send![&*object, applicationShouldTerminate: app]
+                }
+            };
+            let woken = std::rc::Rc::new(std::cell::Cell::new(0));
+            let count = std::rc::Rc::clone(&woken);
+            WAKE.set(Some(Box::new(move || count.set(count.get() + 1))));
+            assert!(!quit_asked(false));
+            assert_eq!(ask(), NSApplicationTerminateReply::TerminateNow);
+            assert!(!quit_asked(true));
+            assert_eq!(ask(), NSApplicationTerminateReply::TerminateCancel);
+            assert_eq!(woken.get(), 1);
+            assert!(quit_asked(true), "the interface asks its user");
+            assert!(!quit_asked(false), "once");
+        }
+
+        #[test]
         fn windows_lifted_for_a_menu_keep_their_order_above_the_window_showing_it() {
             assert!(panel_level() < band_level() && band_level() < over_all_level());
             assert!(lifted_level(panel_level()) > over_all_level());
@@ -2851,7 +2995,7 @@ pub use imp::{
 #[cfg(windows)]
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
-pub use imp::{application_active, keep_windows_above, window_number};
+pub use imp::{application_active, keep_windows_above, quit_asked, watch_quit, window_number};
 
 impl std::fmt::Debug for HostWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
