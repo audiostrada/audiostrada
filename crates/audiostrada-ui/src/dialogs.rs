@@ -110,6 +110,20 @@ fn key(id: impl Hash + Debug) -> egui::Id {
     egui::Id::unique(("file-dialog", id))
 }
 
+/// Notes every key as let go of. A panel of macOS took the releases, and egui, told that the
+/// window lost the keyboard once it has it again, kept them held: the next Cmd+S passed for a
+/// repeat and saved nothing.
+#[cfg(any(target_os = "macos", test))]
+fn let_go_of_keys(ctx: &egui::Context) {
+    let windows: Vec<_> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+    for id in windows {
+        ctx.input_mut_for(id, |i| {
+            i.keys_down.clear();
+            i.modifiers = egui::Modifiers::NONE;
+        });
+    }
+}
+
 /// Opens `dialog` (a blocking rfd call) without blocking the interface, unless one with the
 /// same `id` is already open.
 pub fn start<T: Send + 'static>(
@@ -141,6 +155,8 @@ pub fn start<T: Send + 'static>(
         #[cfg(target_os = "macos")]
         audiostrada_plugins::window::stop_floating();
         let _ = tx.send(dialog());
+        #[cfg(target_os = "macos")]
+        let_go_of_keys(ctx);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
@@ -393,6 +409,38 @@ pub(crate) mod tests {
         assert_eq!(last_folder("test-audio"), Some(dir.clone()));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(last_folder("test-audio"), None);
+    }
+
+    #[test]
+    fn a_key_held_as_a_dialog_opened_is_pressed_anew_after_it() {
+        let ctx = egui::Context::default();
+        let repeats = |dialog: bool| {
+            let raw = egui::RawInput {
+                events: vec![crate::dialog::key_press(
+                    egui::Key::S,
+                    egui::Modifiers::COMMAND,
+                )],
+                ..Default::default()
+            };
+            let mut repeats = None;
+            ctx.run_ui(raw, |ui| {
+                repeats = ui.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Key { repeat, .. } => Some(*repeat),
+                        _ => None,
+                    })
+                });
+                if dialog {
+                    let_go_of_keys(ui.ctx());
+                }
+            })
+            .drop_without_applying_deltas();
+            repeats
+        };
+        assert_eq!(repeats(false), Some(false));
+        // Its release was never seen.
+        assert_eq!(repeats(true), Some(true));
+        assert_eq!(repeats(false), Some(false));
     }
 
     #[test]
