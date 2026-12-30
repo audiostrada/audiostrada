@@ -1,5 +1,6 @@
-//! Menus in windows of their own, which no floating window or plugin window can cover. egui still runs each menu inside its window: this shows what it
-//! drew in a small window exactly over it, and hands the pointer back to it.
+//! Menus in windows of their own, which no floating window or plugin window can cover. egui
+//! still runs each menu inside its window: this shows what it drew in a small window exactly
+//! over it, and hands the pointer back to it.
 //!
 //! These windows never take the focus. With transparency (X11 with a compositor, macOS) they
 //! show the menu's shadow and round corners, and the menu is no longer drawn underneath; on
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use audiostrada_plugins::window::MENU_TITLE;
 use eframe::egui;
 use egui::emath::TSTransform;
-use egui::epaint::ClippedShape;
+use egui::epaint::{ClippedShape, Shape};
 
 use crate::windowing::{self, Area};
 
@@ -21,6 +22,8 @@ use crate::windowing::{self, Area};
 #[derive(Default)]
 struct Copied {
     shapes: Vec<ClippedShape>,
+    /// Keeps the textures of `shapes`.
+    textures: Vec<egui::TextureHandle>,
     /// The window's corner in the window the menu belongs to, whose scale is `scale`.
     corner: egui::Vec2,
     scale: f32,
@@ -295,6 +298,7 @@ impl egui::Plugin for MenuWindows {
                 .or_insert_with(|| (owner, Arc::default()));
             let (shown, placed) = {
                 let mut copy = locked(copy);
+                copy.textures = textures(&ctx, &shapes);
                 copy.shapes = shapes;
                 copy.corner = rect.min.to_vec2();
                 copy.scale = ctx.pixels_per_point();
@@ -370,6 +374,34 @@ impl egui::Plugin for MenuWindows {
             .retain(|e| !matches!(e, egui::Event::PointerGone));
         if !showing && self.left.remove(&owner) {
             input.events.push(egui::Event::PointerGone);
+        }
+    }
+}
+
+/// The textures `shapes` are painted with, kept as long as these handles. egui frees those of a
+/// colour picker's gradients once a pass goes without them, and the pass of the menu's window
+/// is one.
+fn textures(ctx: &egui::Context, shapes: &[ClippedShape]) -> Vec<egui::TextureHandle> {
+    let mut used = HashSet::new();
+    shapes
+        .iter()
+        .for_each(|s| add_textures(&s.shape, &mut used));
+    let manager = ctx.tex_manager();
+    {
+        let mut manager = manager.write();
+        used.retain(|&id| manager.meta(id).is_some());
+        used.iter().for_each(|&id| manager.retain(id));
+    }
+    used.into_iter()
+        .map(|id| egui::TextureHandle::new(Arc::clone(&manager), id))
+        .collect()
+}
+
+fn add_textures(shape: &Shape, to: &mut HashSet<egui::TextureId>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|s| add_textures(s, to)),
+        _ => {
+            to.insert(shape.texture_id());
         }
     }
 }
@@ -455,6 +487,8 @@ mod tests {
     struct Fixture {
         ctx: egui::Context,
         hovered: bool,
+        /// The menu holds a colour picker.
+        color: Option<egui::Color32>,
     }
 
     impl Fixture {
@@ -465,6 +499,7 @@ mod tests {
             Self {
                 ctx,
                 hovered: false,
+                color: None,
             }
         }
 
@@ -482,7 +517,13 @@ mod tests {
                 let id = egui::Id::unique("menu");
                 egui::Popup::new(id, ui.ctx().clone(), at, ui.layer_id())
                     .open(open)
-                    .show(|ui| self.hovered = ui.button("An entry of the menu").hovered());
+                    .show(|ui| {
+                        self.hovered = ui.button("An entry of the menu").hovered();
+                        if let Some(color) = &mut self.color {
+                            let alpha = egui::color_picker::Alpha::Opaque;
+                            egui::color_picker::color_picker_color32(ui, color, alpha);
+                        }
+                    });
             });
             output.textures_delta.clear();
             output
@@ -523,6 +564,42 @@ mod tests {
         };
         let (plain, shadow) = (size(false), size(true));
         assert!(shadow.x > plain.x && shadow.y > plain.y);
+    }
+
+    #[test]
+    fn a_colour_picker_keeps_its_gradients_while_its_window_draws() {
+        let mut f = Fixture::new(false);
+        f.color = Some(egui::Color32::from_rgb(30, 33, 38));
+        f.open(true);
+        let (window, shapes) = f
+            .ctx
+            .with_plugin(|m: &mut MenuWindows| {
+                let (id, (_, copy)) = m.copies.iter().next().unwrap();
+                (*id, locked(copy).shapes.clone())
+            })
+            .unwrap();
+        let mut used = HashSet::new();
+        shapes
+            .iter()
+            .for_each(|s| add_textures(&s.shape, &mut used));
+        assert!(used.len() > 2, "the font and the gradients: {used:?}");
+        // The passes of the menu's own window, where the picker itself is not run.
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                viewport_id: window,
+                viewports: [ViewportId::ROOT, window]
+                    .map(|id| (id, egui::ViewportInfo::default()))
+                    .into_iter()
+                    .collect(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 300.0))),
+                ..Default::default()
+            };
+            f.ctx.clone().run_ui(raw, |_| {}).textures_delta.clear();
+        }
+        let manager = f.ctx.tex_manager();
+        let manager = manager.read();
+        let gone = used.iter().filter(|id| manager.meta(**id).is_none());
+        assert_eq!(gone.count(), 0, "textures freed while they are shown");
     }
 
     #[test]
