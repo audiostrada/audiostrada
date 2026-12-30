@@ -317,10 +317,15 @@ impl EffectBrowser {
     fn shown<'a>(&self, entries: &'a [Entry]) -> Vec<&'a Entry> {
         let filter = fold(&self.filter);
         if !filter.trim().is_empty() {
-            return entries
-                .iter()
-                .filter(|e| filter.split_whitespace().all(|w| e.words.contains(w)))
-                .collect();
+            let has_words = |text: &str| filter.split_whitespace().all(|w| text.contains(w));
+            let mut found: Vec<&Entry> = entries.iter().filter(|e| has_words(&e.words)).collect();
+            // What is called so first, then what only speaks of it.
+            found.sort_by_cached_key(|e| {
+                let name = fold(&e.name);
+                let wanted = filter.trim();
+                (name != wanted, !name.starts_with(wanted), !has_words(&name))
+            });
+            return found;
         }
         match self.family.as_deref() {
             Some(RECENT) => crate::favorites::with(|f| {
@@ -1472,5 +1477,22 @@ mod tests {
                 "{search}"
             );
         }
+    }
+
+    #[test]
+    fn the_effect_called_so_comes_first() {
+        let doc = Document::new(AppDirs::default());
+        let all = entries(&doc, &[], &BTreeMap::new(), false);
+        let first = |search: &str| {
+            let browser = EffectBrowser {
+                filter: search.into(),
+                ..Default::default()
+            };
+            browser.shown(&all)[0].name.clone()
+        };
+        // The mastering chain speaks of them all.
+        assert_eq!(first("Strada-EQ"), "Strada-EQ");
+        assert_eq!(first("strada-tape "), "Strada-Tape");
+        assert!(fold(&first("limit")).contains("limit"));
     }
 }
