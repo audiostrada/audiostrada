@@ -58,7 +58,7 @@
 | [[Ctrl+Shift+Delete]] | remove section |
 | [[Shift+Delete]] | clear section |
 | [[Ctrl+U]] | strip silence |
-| [[Ctrl+H]] | heal |
+| [[Ctrl+H]] ([[Control+H]] on macOS) | heal |
 | [[Ctrl+Shift+C]] | consolidate |
 | [[Alt+P]] | process clips |
 
@@ -122,7 +122,7 @@
 | [[Ctrl+I]] | import audio |
 | [[Ctrl+Shift+E]] | export |
 | [[Ctrl+Alt+N]] | new project tab |
-| [[Ctrl+Tab]] | next tab |
+| [[Ctrl+Tab]] ([[Control+Tab]] on macOS) | next tab |
 | [[Ctrl+Shift+P]] | command palette |
 | [[Ctrl+,]] | preferences |
 | [[Ctrl+/]] | every shortcut |

@@ -58,7 +58,7 @@
 | [[Ctrl+Shift+Delete]] | supprimer le passage |
 | [[Shift+Delete]] | vider le passage |
 | [[Ctrl+U]] | supprimer les silences |
-| [[Ctrl+H]] | recoller |
+| [[Ctrl+H]] ([[Contrôle+H]] sur macOS) | recoller |
 | [[Ctrl+Shift+C]] | consolider |
 | [[Alt+P]] | traiter les clips |
 
@@ -122,7 +122,7 @@
 | [[Ctrl+I]] | importer de l'audio |
 | [[Ctrl+Shift+E]] | exporter |
 | [[Ctrl+Alt+N]] | nouvel onglet de projet |
-| [[Ctrl+Tab]] | onglet suivant |
+| [[Ctrl+Tab]] ([[Contrôle+Tab]] sur macOS) | onglet suivant |
 | [[Ctrl+Shift+P]] | palette de commandes |
 | [[Ctrl+,]] | préférences |
 | [[Ctrl+/]] | tous les raccourcis |

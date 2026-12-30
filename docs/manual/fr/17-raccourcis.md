@@ -1,7 +1,9 @@
 # Raccourcis clavier
 
 Voici les raccourcis par défaut du jeu **AudioStrada**. Préférences › Clavier change n'importe
-lequel, ou choisit le jeu Pro Tools, Logic ou Reaper. Sous macOS, [[Cmd]] remplace [[Ctrl]].
+lequel, ou choisit le jeu Pro Tools, Logic ou Reaper. Sous macOS, [[Cmd]] remplace [[Ctrl]],
+sauf dans [[Ctrl+H]], [[Ctrl+Tab]] et [[Ctrl+Shift+Tab]], qui restent sur la touche
+[[Contrôle]].
 
 ## Transport
 

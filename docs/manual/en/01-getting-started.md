@@ -73,4 +73,6 @@ by name and shows its shortcut. **Help › Keyboard shortcuts** ([[Ctrl+/]]) lis
 right-clicking almost anything shows its options: clips, track headers, the ruler, mixer strips,
 inserts, faders and knobs. **Help › Manual** opens this manual on the web site.
 
-> **Note** On macOS, [[Cmd]] replaces [[Ctrl]] in every shortcut of this manual.
+> **Note** On macOS, [[Cmd]] replaces [[Ctrl]] in every shortcut of this manual, but for
+> [[Ctrl+H]], [[Ctrl+Tab]] and [[Ctrl+Shift+Tab]]: the system keeps these for itself with
+> [[Cmd]], so they stay on the [[Control]] key.

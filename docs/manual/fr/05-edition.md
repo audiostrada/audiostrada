@@ -153,8 +153,8 @@ Par le menu Édition, ou par un clic droit sur des clips ou une plage :
   Voix parlée, Toms) ; la timeline assombrit ce qui va partir, et le bas de la fenêtre compte les
   parties gardées et les secondes de silence. Gardez le son, les silences, ou coupez seulement
   aux silences.
-- **Recoller** ([[Ctrl+H]]) réunit en un seul les clips coupés dans le même audio quand ils sont
-  encore à leur place.
+- **Recoller** ([[Ctrl+H]], [[Contrôle+H]] sur macOS) réunit en un seul les clips coupés dans le
+  même audio quand ils sont encore à leur place.
 - **Consolider** ([[Ctrl+Shift+C]]) rend les clips sélectionnés (ou la plage) de chaque piste en
   un seul nouveau fichier, avec volume, fondus, étirement et hauteur appliqués.
 - **Traiter les clips…** ([[Alt+P]]) rend des clips à travers un effet intégré, les inverse ou

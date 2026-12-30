@@ -138,6 +138,16 @@ impl Shortcut {
         }
     }
 
+    /// A shortcut of the presets. macOS keeps Cmd+H (hide) and Cmd+Tab (change application) for
+    /// itself: there, these stay on the Control key.
+    fn preset((command, shift, alt, key): (bool, bool, bool, Key)) -> Self {
+        let kept = MAC && command && !alt && matches!(key, Key::H | Key::Tab);
+        Self {
+            ctrl: kept,
+            ..Self::new(command && !kept, shift, alt, key)
+        }
+    }
+
     pub fn key(&self) -> Option<Key> {
         Key::from_name(&self.key)
     }
@@ -242,8 +252,8 @@ pub struct Keymap {
     pub version: u32,
 }
 
-/// Bumped when default bindings are added, so saved keymaps get them.
-const VERSION: u32 = 18;
+/// Bumped when default bindings are added, so saved keymaps get them; 19 is macOS's alone.
+const VERSION: u32 = if MAC { 19 } else { 18 };
 
 impl Default for Keymap {
     fn default() -> Self {
@@ -467,9 +477,7 @@ impl Keymap {
             .iter()
             .chain(PANELS)
             .chain(specific)
-            .map(|&((command, shift, alt, key), action)| {
-                (Shortcut::new(command, shift, alt, key), action)
-            })
+            .map(|&(keys, action)| (Shortcut::preset(keys), action))
             .chain([(full_screen(), Action::ToggleFullscreen)])
             .collect();
         Self {
@@ -519,6 +527,23 @@ impl Keymap {
                 }
             }
         }
+        if self.version < 19 && MAC {
+            // The keys macOS keeps for itself never came (see `Shortcut::preset`).
+            for &(keys, action) in PANELS {
+                let (command, shift, alt, key) = keys;
+                let (never, instead) = (
+                    Shortcut::new(command, shift, alt, key),
+                    Shortcut::preset(keys),
+                );
+                if never != instead && !self.bindings.iter().any(|(s, _)| *s == instead) {
+                    for (shortcut, bound) in &mut self.bindings {
+                        if *shortcut == never && *bound == action {
+                            *shortcut = instead.clone();
+                        }
+                    }
+                }
+            }
+        }
         for (version, key, action) in [
             (9, Key::N, Action::AddTracks),
             (10, Key::G, Action::ToggleGroups),
@@ -529,8 +554,8 @@ impl Keymap {
             }
         }
         if self.version < VERSION {
-            for &((command, shift, alt, key), action) in PANELS {
-                let shortcut = Shortcut::new(command, shift, alt, key);
+            for &(keys, action) in PANELS {
+                let shortcut = Shortcut::preset(keys);
                 if !self.bindings.iter().any(|(s, _)| *s == shortcut) {
                     self.bindings.push((shortcut, action));
                 }
@@ -812,6 +837,34 @@ mod tests {
             assert_eq!(fresh.action_for(Key::F11, Modifiers::NONE), None);
         } else {
             assert_eq!(full_screen(), f11);
+        }
+    }
+
+    #[test]
+    fn the_keys_macos_keeps_for_itself_stay_on_control() {
+        let moved = [
+            (Key::H, false, Action::Heal),
+            (Key::Tab, false, Action::NextTab),
+            (Key::Tab, true, Action::PreviousTab),
+        ];
+        let mut saved = Keymap::preset(Preset::ProTools);
+        for (key, shift, action) in moved {
+            saved.clear(action);
+            saved.bind(Shortcut::new(true, shift, false, key), action);
+        }
+        saved.version = 18;
+        saved.upgrade();
+        let control = |shift| Modifiers {
+            ctrl: true,
+            ..mods(!MAC, shift, false)
+        };
+        for map in [saved, Keymap::preset(Preset::ProTools)] {
+            for (key, shift, action) in moved {
+                assert_eq!(map.action_for(key, control(shift)), Some(action));
+                assert_eq!(map.shortcuts_for(action).count(), 1, "{action:?}");
+            }
+            let label = if MAC { "⌃⇧Tab" } else { "Ctrl+Shift+Tab" };
+            assert_eq!(map.label(Action::PreviousTab, MAC).as_deref(), Some(label));
         }
     }
 

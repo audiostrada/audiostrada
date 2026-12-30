@@ -70,9 +70,9 @@ l'état où ils ont été laissés. Sous Wayland, c'est le système qui place le
 Plusieurs projets peuvent être ouverts à la fois, chacun dans son onglet : Fichier › *Nouvel
 onglet de projet* ([[Ctrl+Alt+N]]) ou *Ouvrir un projet dans un nouvel onglet*
 ([[Ctrl+Alt+O]]). Un seul projet joue à la fois ; les autres attendent en arrière-plan avec
-leurs panneaux tels quels. [[Ctrl+Tab]] passe à l'onglet suivant, [[Ctrl+W]] ferme l'onglet
-actuel ; dans une autre fenêtre (un éditeur, un dialogue, un panneau détaché), il ferme cette
-fenêtre.
+leurs panneaux tels quels. [[Ctrl+Tab]] ([[Contrôle+Tab]] sur macOS) passe à l'onglet suivant,
+[[Ctrl+W]] ferme l'onglet actuel ; dans une autre fenêtre (un éditeur, un dialogue, un panneau
+détaché), il ferme cette fenêtre.
 
 ## Palette de commandes
 

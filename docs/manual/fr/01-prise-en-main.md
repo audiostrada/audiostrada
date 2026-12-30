@@ -76,4 +76,6 @@ liste tous, et le clic droit montre les options de presque tout : clips, en-têt
 règle, tranches du Mixer, inserts, faders et boutons. **Aide › Manuel** ouvre ce manuel sur le
 site.
 
-> **Remarque** Sous macOS, [[Cmd]] remplace [[Ctrl]] dans tous les raccourcis de ce manuel.
+> **Remarque** Sous macOS, [[Cmd]] remplace [[Ctrl]] dans tous les raccourcis de ce manuel,
+> sauf [[Ctrl+H]], [[Ctrl+Tab]] et [[Ctrl+Shift+Tab]] : le système se les réserve avec
+> [[Cmd]], ils restent donc sur la touche [[Contrôle]].

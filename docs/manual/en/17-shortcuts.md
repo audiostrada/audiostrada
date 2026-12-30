@@ -1,7 +1,8 @@
 # Keyboard shortcuts
 
 These are the defaults of the **AudioStrada** preset. Preferences › Keyboard changes any of
-them, or picks the Pro Tools, Logic or Reaper preset. On macOS, [[Cmd]] replaces [[Ctrl]].
+them, or picks the Pro Tools, Logic or Reaper preset. On macOS, [[Cmd]] replaces [[Ctrl]],
+but for [[Ctrl+H]], [[Ctrl+Tab]] and [[Ctrl+Shift+Tab]], which stay on the [[Control]] key.
 
 ## Transport
 

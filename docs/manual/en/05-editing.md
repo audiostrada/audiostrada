@@ -145,8 +145,8 @@ From the Edit menu, or by right-clicking clips or a range:
   kept before and after the sound, or takes ready-made settings (General, Vocals, Speech, Toms);
   the timeline darkens what will go, and the bottom of the window counts the parts kept and the
   seconds of silence. Keep the sound, the silences, or only cut at the silences.
-- **Heal** ([[Ctrl+H]]) joins clips cut from the same audio back into one when they still sit
-  in place.
+- **Heal** ([[Ctrl+H]], [[Control+H]] on macOS) joins clips cut from the same audio back into one
+  when they still sit in place.
 - **Consolidate** ([[Ctrl+Shift+C]]) renders the selected clips (or the range) of each track into
   a single new file, with volume, fades, stretch and pitch applied.
 - **Process clips…** ([[Alt+P]]) renders clips through a built-in effect, reverses them or
