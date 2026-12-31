@@ -615,11 +615,17 @@ def _fill(window, name, text):
     if not _until(lambda: _part(window, name), 3):
         raise RuntimeError(f"the file dialog has no {name}")
     field = _part(window, name)
-    _press("Cmd", "a")
-    write(text)
-    # The name of a file to save may keep its extension.
-    known = (text, text + pathlib.Path(_get(field, "AXValue") or "").suffix)
-    if not _until(lambda: _get(field, "AXValue") in known, 3):
+    if name == "PathTextField":
+        _press("Cmd", "a")
+        kept = ""
+    else:
+        # The panel selects the name it proposes, often without its extension, which then stays.
+        _until(lambda: _get(field, "AXSelectedText"), 3)
+        chosen, proposed = _get(field, "AXSelectedText") or "", _get(field, "AXValue") or ""
+        kept = proposed[len(chosen):] if proposed.startswith(chosen) else ""
+    typed = text[:-len(kept)] if kept and text.endswith(kept) else text
+    write(typed)
+    if not _until(lambda: _get(field, "AXValue") == typed + kept, 3):
         raise RuntimeError(f"the file dialog holds {_get(field, 'AXValue')!r}")
     if name == "PathTextField":
         _press("Enter")
