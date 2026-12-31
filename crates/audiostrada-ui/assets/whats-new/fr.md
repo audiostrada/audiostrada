@@ -1,3 +1,25 @@
+## 1.1.0
+
+- Modèles de projets et de pistes : partez d'un modèle d'AudioStrada ou d'un des vôtres, avec ses pistes, ses effets, son routage et ses entrées.
+- Timeline : les changements de tempo et de signature ont leur propre piste.
+- Insert matériel : un appareil externe sur une piste, un bus ou le master, son retard mesuré et compensé, l'export en temps réel.
+- Mixer : les sorties séparées d'un plugin (boîte à rythmes, sampler) ont chacune leur tranche.
+- Transport : horloge MIDI et timecode, envoyés à d'autres appareils ou suivis, et Ableton Link.
+- Surfaces de contrôle à faders motorisés, par Mackie Control (expérimental).
+- Express Mix : les pistes et les bus se rangent en les faisant glisser, et les bus se renomment.
+- L'ajout de pistes peut leur donner des effets, des sends et une sortie ; l'import propose la fréquence d'échantillonnage des fichiers quand l'interface audio tourne à une autre.
+- Les plugins se chargent à plusieurs à la fois, et l'export et Express Mix ne figent plus la fenêtre pendant que les leurs se chargent.
+- Les menus s'ouvrent au-dessus de toutes les fenêtres, plugins compris. Les dialogues s'affichent d'un coup à leur taille, et les fenêtres de plugins s'ouvrent où elles étaient.
+- Windows : quand l'affichage ne démarre pas, AudioStrada passe à DirectX 12, avec un réglage dans les Préférences.
+- Linux et macOS : les fenêtres flottantes ne passent plus derrière la principale quand un éditeur de clip est ouvert. Elles reviennent dans le même ordre quand la fenêtre principale revient, et le clavier va à la bonne.
+- Linux : la fenêtre d'un plugin prend le clavier en s'ouvrant, et le plein écran se quitte aussi sur un écran sans barre supérieure. Les paquets .deb et .rpm apportent les bibliothèques dont AudioStrada a besoin pour démarrer.
+- macOS : quitter demande toujours d'enregistrer le travail en cours, Cmd+S marche à nouveau juste après un dialogue de fichiers, les touches du transport marchent depuis les fenêtres des Audio Units, et un panneau détaché sur un second écran passe aussi en plein écran.
+- Un clic fait pendant que l'ordinateur est occupé ne tombe plus dans une autre fenêtre, comme le mixer détaché.
+- Clavier : les raccourcis se modifient à nouveau dans les Préférences, Échap ferme la bonne fenêtre, et les chiffres marchent sur les claviers AZERTY.
+- Clips étirés : les notes tenues gardent leur niveau et leur hauteur, là où certaines baissaient par moments. Les projets avec des clips étirés peuvent sonner un peu différemment.
+- Affichage › Suivre la lecture se désactive, et Ctrl-glisser copie les clips.
+- De nombreuses corrections dans l'édition, le gel, l'export, l'enregistrement, DAWproject, les appareils MIDI et les effets quand la fréquence d'échantillonnage change.
+
 ## 1.0.2
 
 - Linux : Préférences › Audio peut démarrer le serveur JACK avec votre propre ligne de commande, et l'arrête quand AudioStrada se ferme.

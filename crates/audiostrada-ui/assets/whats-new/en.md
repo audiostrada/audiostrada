@@ -1,3 +1,25 @@
+## 1.1.0
+
+- Templates of projects and of tracks: start from one of AudioStrada's or your own, with its tracks, effects, routing and inputs.
+- Timeline: tempo and time signature changes have a lane of their own.
+- Hardware insert: external gear on a track, a bus or the master, its delay measured and compensated, exports in real time.
+- Mixer: the separate outputs of a plugin (drum machine, sampler) each get a strip of their own.
+- Transport: MIDI clock and timecode, sent to other devices or followed, and Ableton Link.
+- Control surfaces with motorized faders, through Mackie Control (experimental).
+- Express Mix: tracks and buses are arranged by dragging, and buses renamed.
+- Adding tracks can give them effects, sends and an output; importing offers the sample rate of the files when the audio interface runs at another.
+- Plugins load several at a time, and exports and Express Mix no longer freeze the window while theirs load.
+- Menus open above every window, plugins included. Dialogs show at once at their size, and plugin windows open where they were left.
+- Windows: when the graphics fail to start, AudioStrada falls back on DirectX 12, with a setting in Preferences.
+- Linux and macOS: floating windows no longer go behind the main one while a clip's editor is open. They come back in the same order when the main window does, and the keyboard goes to the right one.
+- Linux: a plugin's window takes the keyboard when it opens, and full screen can also be left on a screen without a top bar. The .deb and .rpm packages bring the libraries AudioStrada needs to start.
+- macOS: quitting always asks about unsaved work, Cmd+S works again right after a file dialog, the transport's keys work from the windows of Audio Units, and a panel detached on a second screen goes full screen too.
+- A click made while the computer is busy no longer lands in another window, such as the detached mixer.
+- Keyboard: shortcuts can be changed in Preferences again, Escape closes the right window, and the digits work on AZERTY keyboards.
+- Stretched clips: held notes keep their level and their pitch, where some dropped now and then. Projects with stretched clips may sound a little different.
+- View › Follow the playhead can be turned off, and Ctrl-drag copies clips.
+- Many fixes in edits, freezes, exports, recording, DAWproject, MIDI devices and effects when the sample rate changes.
+
 ## 1.0.2
 
 - Linux: Preferences › Audio can start the JACK server with your own command line, and stops it when AudioStrada quits.
