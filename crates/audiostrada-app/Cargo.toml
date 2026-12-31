@@ -57,7 +57,8 @@ Neural Amp Modeler amp, time stretching, WAV, FLAC, MP3 and Opus export. Plays t
 configuration, and also supports JACK and ALSA."""
 section = "sound"
 priority = "optional"
-depends = "$auto"
+# Opened at the start, so unseen by $auto: AudioStrada stops without them.
+depends = "$auto, libx11-6, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
 recommends = "pipewire, liblilv-0-0"
 profile = "dist"
 assets = [
@@ -112,6 +113,14 @@ assets = [
     { source = "../../packaging/linux/audiostrada.repo", dest = "/etc/yum.repos.d/audiostrada.repo", mode = "644", config = "noreplace" },
     { source = "../../packaging/linux/audiostrada-packages.asc", dest = "/etc/pki/rpm-gpg/RPM-GPG-KEY-audiostrada", mode = "644" },
 ]
+
+# Opened at the start, so unseen in the executable: AudioStrada stops without them.
+[package.metadata.generate-rpm.requires]
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
 
 [package.metadata.generate-rpm.recommends]
 pipewire = "*"
