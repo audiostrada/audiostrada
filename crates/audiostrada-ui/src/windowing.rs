@@ -96,6 +96,11 @@ pub(crate) fn title_of(ctx: &egui::Context, id: egui::ViewportId) -> Option<Stri
 /// Watches every window's passes for open menus (once, at startup).
 pub(crate) fn install(ctx: &egui::Context) {
     crate::menu_windows::install(ctx);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ctx.on_begin_pass(
+        "audiostrada-window-used",
+        std::sync::Arc::new(|ui: &mut egui::Ui| note_used(ui.ctx())),
+    );
     // With windows of their own, menus are never covered: nothing steps aside.
     if crate::menu_windows::enabled() {
         return;
@@ -104,6 +109,29 @@ pub(crate) fn install(ctx: &egui::Context) {
         "audiostrada-menus",
         std::sync::Arc::new(|ui: &mut egui::Ui| note_menus(ui.ctx())),
     );
+}
+
+/// Linux: a click or a key makes the current window the last one used, which has the focus
+/// back once a window opened from it closes.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn note_used(ctx: &egui::Context) {
+    let pressed = |e: &egui::Event| {
+        matches!(
+            e,
+            egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Key { pressed: true, .. }
+        )
+    };
+    if !ctx.input(|i| i.raw.events.iter().any(pressed)) {
+        return;
+    }
+    let main = audiostrada_plugins::window::parent();
+    let viewport = ctx.viewport_id();
+    if viewport == egui::ViewportId::ROOT {
+        audiostrada_plugins::window::window_used(main, None);
+    } else if let Some(title) = title_of(ctx, viewport) {
+        audiostrada_plugins::window::window_used(main, Some(&title));
+    }
 }
 
 /// The menus open in every window, as of their last pass.

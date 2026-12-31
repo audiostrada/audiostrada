@@ -321,6 +321,27 @@ mod imp {
         with_follower(|f| f.main_hidden = true);
     }
 
+    /// The window with that title (`None` for the main one) is being used: [`follow_main`], which
+    /// looks ten times a second, may not see it before another one opens from it.
+    pub fn window_used(main: u64, title: Option<&str>) {
+        let Some(main) = u32::try_from(main).ok().filter(|&m| m != 0) else {
+            return;
+        };
+        with_follower(|f| {
+            let c = &f.connection;
+            let named = |w: &u32| title.is_none_or(|t| name_of(c, *w).as_deref() == Some(t));
+            let window = match title {
+                None => Some(main),
+                Some(_) => (f.used.last().copied().filter(|&w| w != main && named(&w)))
+                    .or_else(|| own_clients(c, f.root).into_iter().find(named)),
+            };
+            if let Some(window) = window {
+                f.used.retain(|&w| w != window);
+                f.used.push(window);
+            }
+        });
+    }
+
     /// A compositor runs: windows may be transparent.
     pub fn composited() -> bool {
         let Ok((connection, screen)) = x11rb::connect(None) else {
@@ -3295,7 +3316,7 @@ pub fn allow_foreground(pid: u32) {
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
     Followed, composited, follow_main, main_window_minimized, publish_dialog, publish_menu,
-    raise_parent, raise_titled, window_back_from_aside, window_titled,
+    raise_parent, raise_titled, window_back_from_aside, window_titled, window_used,
 };
 #[cfg(windows)]
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
@@ -3714,6 +3735,18 @@ mod tests {
         assert_eq!(kept, Some(mixer), "the one closed never had the focus");
         assert_eq!(asked(&[main, mixer], mixer), None, "nothing more to ask");
         assert_eq!(asked(&[main], main), None, "the main one was used before");
+        // Clicked, and another window opened from it before anyone looked.
+        asked(&[main, mixer], main);
+        let name = atom(b"_NET_WM_NAME");
+        c.change_property8(PropMode::REPLACE, mixer, name, AtomEnum::STRING, b"Mixer")
+            .unwrap();
+        c.sync().unwrap();
+        window_used(u64::from(main), Some("Mixer"));
+        asked(&[main, mixer, export], export);
+        assert_eq!(asked(&[main, mixer], main), Some(mixer), "just clicked");
+        window_used(u64::from(main), None);
+        asked(&[main, mixer, export], export);
+        assert_eq!(asked(&[main, mixer], main), None, "the main one was");
         for w in [main, mixer, export] {
             c.destroy_window(w).unwrap();
         }

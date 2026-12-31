@@ -423,7 +423,9 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   (`_NET_WM_USER_TIME` at 0). Restored within its 100 ms between two looks, the main window was
   never seen minimized: the interface tells it (`main_window_minimized`).
 - **A window closed:** Mutter gives its focus to the window it is transient for, always the main
-  one. `follow_main` gives it to the window used before, as Windows does.
+  one. `follow_main` gives it to the window used before, as Windows does. It looks ten times a
+  second only: a click or a key notes the window at once (`window_used`), or the mixer that has
+  just opened an effect is not known to have been used.
 - **Taskbar, pager, Alt+Tab:** `follow_main` adds `_NET_WM_STATE_SKIP_TASKBAR`, `SKIP_PAGER` and
   `_KDE_NET_WM_STATE_SKIP_SWITCHER` to every window but the main one; plugin windows get them
   before they are mapped. Mutter refuses to minimize a window skipping the taskbar (and a
