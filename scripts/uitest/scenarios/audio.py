@@ -154,6 +154,7 @@ def stretch(start):
     app.right_click(on(app, "tone", 2.0))
     app.click("Pitch")
     app.click("+12 st")
+    app.wait(lambda: not app.look().menus(), 3, "the pitch chosen, its menu closed")
     app.still()
     heard = render(app)
     pitch = heard.frequency(1.0, 3.5)

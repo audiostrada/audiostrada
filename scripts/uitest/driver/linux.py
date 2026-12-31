@@ -497,9 +497,20 @@ def _drag(window, x, y):
     """Moves a window by its title bar: the window manager lets a hand alone put one partly out
     of the screen."""
     back = cursor()
+    # A press on a window the slow manager still has at its old place takes hold of nothing.
+    for hover in (0.05, 0.4, 0.8):
+        if _dragged(window, x, y, hover):
+            break
+    move(*back)
+    if not _near(area(window), (int(x), int(y))):
+        raise RuntimeError(f"{title(window)!r} went to {area(window)[:2]}, not {int(x), int(y)}")
+
+
+def _dragged(window, x, y, hover):
     a, b, *_ = area(window)
     grip = a + 120, b + 14
     move(*grip)
+    time.sleep(hover)
     if at(*grip) != window and not (activate(window) and at(*grip) == window):
         raise RuntimeError(f"the title bar of {title(window)!r} is covered")
     button("left", True)
@@ -509,16 +520,14 @@ def _drag(window, x, y):
         move(grip[0] + (x + 60 - a) * n / 12, grip[1] + (y + 60 - b) * n / 12)
     stopped = _follows(window, (a, b))
     for _ in range(6):
-        if _near(stopped, (int(x), int(y))):
+        if stopped == (a, b) or _near(stopped, (int(x), int(y))):
             break
         here = cursor()
         move(here[0] + int(x) - stopped[0], here[1] + int(y) - stopped[1])
         stopped = _follows(window, stopped)
     button("left", False)
     time.sleep(0.05)
-    move(*back)
-    if not _near(area(window), (int(x), int(y))):
-        raise RuntimeError(f"{title(window)!r} went to {area(window)[:2]}, not {int(x), int(y)}")
+    return _near(area(window), (int(x), int(y)))
 
 
 def minimize(window):
@@ -723,6 +732,16 @@ def answer_dialog(window, name):
         # The file is chosen in its folder, then opened.
         _until(lambda: not _field(window))
         _press("Enter")
+    elif not _until(lambda: _closed(window)):
+        # The system's dialog, on a busy machine, may miss a key.
+        _press("Enter")
+
+
+def _closed(dialog):
+    try:
+        return not _field(dialog)
+    except RuntimeError:
+        return True
 
 
 # Figures and pictures.

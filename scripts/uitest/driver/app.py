@@ -373,6 +373,10 @@ class App:
         """Stops when someone else moves the mouse."""
         here = system.cursor()
         if self.last and max(abs(a - b) for a, b in zip(here, self.last)) > 3:
+            x, y = self.last
+            # The edge of a screen stopped it, not a hand.
+            check(any(a <= x < c and b <= y < d for a, b, c, d in system.screens()),
+                  f"{x}, {y} is out of the screens: {system.screens()}")
             raise UserIsHere(f"the mouse is at {here}, it was left at {self.last}")
 
     def _ours(self, window):

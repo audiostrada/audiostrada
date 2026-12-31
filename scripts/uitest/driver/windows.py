@@ -249,12 +249,16 @@ def front():
 
 
 def activate(window):
-    if front() != window:
+    end = time.perf_counter() + 2
+    while front() != window and time.perf_counter() < end:
         # Windows lets a program take the front only just after a key.
         key("Alt", True)
         user.SetForegroundWindow(window)
         key("Alt", False)
         time.sleep(0.12)
+        shown = time.perf_counter() + 0.4
+        while front() != window and time.perf_counter() < shown:
+            time.sleep(0.02)
     return front() == window
 
 
