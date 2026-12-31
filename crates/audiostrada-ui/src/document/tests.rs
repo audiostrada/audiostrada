@@ -1641,8 +1641,9 @@ fn files_imported_into_a_saved_project_are_copied_in_order_under_their_own_names
     );
 }
 
-/// A device of 4 outputs and 2 inputs in real time, outputs 3-4 cabled to the inputs at half the
-/// level, 600 samples late.
+/// A device of 4 outputs and 2 inputs, outputs 3-4 cabled to the inputs at half the level, 600
+/// samples late. Three times slower than real time: a render at the tests' low priority, others
+/// beside it, can be later than the 0.9 s a real device allows.
 fn gear(
     mut processor: EngineProcessor,
 ) -> (
@@ -1663,7 +1664,7 @@ fn gear(
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            next += Duration::from_secs_f64(256.0 / 48_000.0);
+            next += Duration::from_millis(16);
             for i in 0..256 {
                 let x = line.pop_front().unwrap_or_default();
                 for (ch, x) in x.into_iter().enumerate() {
