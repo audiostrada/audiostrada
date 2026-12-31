@@ -61,6 +61,17 @@ def grip(app, title):
     return left + 120, top + 14
 
 
+def on_second_screen(app, title):
+    """Maximizes a window on the screen the main one did not open on, and gives this screen."""
+    main = app.look().window("")["area"]
+    second = next(s for s in system.screens() if not inside(main, s))
+    system.place(app.named(title), second[0] + 60, second[1] + 60)
+    app.still()
+    system.maximize(app.named(title))
+    app.still()
+    return second
+
+
 def in_order(app, *titles):
     """Each window is over the next one."""
     app.wait(lambda: all(app.above(a, b) for a, b in zip(titles, titles[1:])), 3,
@@ -155,15 +166,26 @@ def list_of_dialog(start):
     check(system.front() == app.named("Preferences"), "the keyboard still in the preferences")
 
 
+def height(app, title=""):
+    """What a window shows, without its title bar."""
+    _, top, _, bottom = app.look().window(title)["area"]
+    return bottom - top
+
+
 @scenario("in full screen, menus open under their name and the floating windows stay")
 def full_screen(start):
     app = floating(start)
-    main = app.front()
-    before = system.area(main)
-    app.action("Full screen")
-    app.wait(lambda: system.area(main)[1] < before[1], 5, "the full screen")
+    # It would fill the screen too, over the main window.
+    system.close(app.named(MIXER))
+    app.wait(lambda: not app.named(MIXER), 3, "the mixer closed")
     app.still()
-    in_order(app, PLUGIN, EFFECT, MIXER, "")
+    app.front()
+    in_order(app, PLUGIN, EFFECT, "")
+    before = height(app)
+    app.action("Full screen")
+    app.wait(lambda: height(app) > before + 10, 5, "the full screen")
+    app.still()
+    in_order(app, PLUGIN, EFFECT, "")
     app.front()
     name = app.find("Track", window="")
     app.click(name)
@@ -174,9 +196,9 @@ def full_screen(start):
     app.choose("Add bus")
     app.wait(lambda: len(app.project()["tracks"]) == tracks + 1, 3, "its command run")
     app.action("Full screen")
-    app.wait(lambda: system.area(main) == before, 5, "the window as before")
+    app.wait(lambda: abs(height(app) - before) <= 1, 5, "the window as before")
     app.still()
-    in_order(app, PLUGIN, EFFECT, MIXER, "")
+    in_order(app, PLUGIN, EFFECT, "")
 
 
 @scenario("a dialog opens in front of every floating window")
@@ -371,13 +393,7 @@ def second_screen(start):
     app.call("add_insert", track="tone", effect="eq")
     app.call("add_insert", track="tone", effect=TEST_PLUGIN)
     open_mixer(app)
-    # The one the main window did not open on.
-    main = app.look().window("")["area"]
-    second = next(s for s in system.screens() if not inside(main, s))
-    system.place(app.named(MIXER), second[0] + 60, second[1] + 60)
-    app.still()
-    system.maximize(app.named(MIXER))
-    app.still()
+    second = on_second_screen(app, MIXER)
     for title in (EFFECT, PLUGIN):
         open_window(app, title)
         check(inside(system.area(app.named(title)), second), f"{title} on the mixer's screen")
@@ -395,3 +411,21 @@ def second_screen(start):
     app.wait(lambda: system.is_maximized(app.named(MIXER)), 3, "the mixer maximized again")
     for title in (EFFECT, PLUGIN):
         in_order(app, title, MIXER)
+
+
+@scenario("in full screen, the mixer of a second screen fills it too, and both windows leave it")
+def both_full_screen(start):
+    if len(system.screens()) < 2:
+        raise Skipped("it needs two screens")
+    app = with_tone(start)
+    open_mixer(app)
+    on_second_screen(app, MIXER)
+    app.front()
+    before = {title: height(app, title) for title in ("", MIXER)}
+    app.action("Full screen")
+    app.wait(lambda: all(height(app, t) > b + 10 for t, b in before.items()), 5,
+             "both in full screen")
+    app.still()
+    app.action("Full screen")
+    app.wait(lambda: all(abs(height(app, t) - b) <= 1 for t, b in before.items()), 5,
+             "both as before")

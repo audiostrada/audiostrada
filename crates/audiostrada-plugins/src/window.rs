@@ -255,7 +255,8 @@ mod imp {
         pub active: bool,
         /// Titles of the panels minimized while the main window is not.
         pub minimized: Vec<String>,
-        /// Windows are still coming back with the main one: look again soon.
+        /// Windows are still coming back with the main one, or leaving full screen: look again
+        /// soon.
         pub settling: bool,
     }
 
@@ -289,6 +290,8 @@ mod imp {
         /// one was minimized, and whether they must find that order again.
         order: Vec<u32>,
         unordered: bool,
+        /// The windows leaving full screen, by title (`None` for the main one), and since when.
+        leaving: Option<(std::time::Instant, Vec<Option<String>>)>,
         /// The windows of the plugin hosts, among those of the others.
         plugins: std::collections::HashMap<u32, bool>,
         /// The last answer, given again for 100 ms while `behind` stays the same.
@@ -347,6 +350,18 @@ mod imp {
                 f.used.retain(|&w| w != window);
                 f.used.push(window);
             }
+        });
+    }
+
+    /// These windows leave full screen (`None` for the main one), or none does any more. winit
+    /// asks for their place right after: still as large as the screen, Mutter takes it for an old
+    /// application's way to ask for full screen. [`follow_main`] asks again.
+    pub fn leaving_full_screen(titles: Vec<Option<String>>) {
+        if super::parent() == 0 {
+            return;
+        }
+        with_follower(|f| {
+            f.leaving = (!titles.is_empty()).then(|| (std::time::Instant::now(), titles));
         });
     }
 
@@ -436,6 +451,7 @@ mod imp {
                     before: None,
                     order: Vec::new(),
                     unordered: false,
+                    leaving: None,
                     plugins: Default::default(),
                     last: None,
                     published: None,
@@ -653,14 +669,34 @@ mod imp {
                 self.used.push(active_window);
             }
             self.reraise = lifted || std::mem::take(&mut self.back);
+            if let Some((_, titles)) = &self.leaving
+                && let Some(full) = atom(c, b"_NET_WM_STATE_FULLSCREEN")
+            {
+                let ours = clients.iter().filter(|&w| self.ours.get(w) == Some(&true));
+                for &w in ours.filter(|&&w| titles.contains(&name_unless(c, w, main))) {
+                    if cardinals(c, w, b"_NET_WM_STATE").contains(&full) {
+                        // Action 0: remove.
+                        let event = ClientMessageEvent::new(32, w, state, [0, full, 0, 1, 0]);
+                        let _ = c.send_event(
+                            false,
+                            self.root,
+                            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                            event,
+                        );
+                    }
+                }
+            }
             let _ = c.flush();
+            let second = std::time::Duration::from_secs(1);
+            self.leaving.take_if(|(at, _)| at.elapsed() >= second);
             if !main_hidden && behind.is_empty() {
                 self.keep_order(main, panels, active);
             }
             Followed {
                 active,
                 minimized,
-                settling: self.unordered && !main_hidden && behind.is_empty(),
+                settling: self.leaving.is_some()
+                    || self.unordered && !main_hidden && behind.is_empty(),
             }
         }
 
@@ -701,6 +737,11 @@ mod imp {
                 activate(c, self.root, main);
             }
         }
+    }
+
+    /// The title of a window, `None` for the main one.
+    fn name_unless(connection: &RustConnection, window: u32, main: u32) -> Option<String> {
+        (window != main).then(|| name_of(connection, window).unwrap_or_default())
     }
 
     /// The windows to raise, one after the other, for those of `now` to be in the order of
@@ -3383,8 +3424,8 @@ pub fn allow_foreground(pid: u32) {
 }
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use imp::{
-    Followed, composited, follow_main, main_window_minimized, publish_dialog, publish_menu,
-    raise_parent, raise_titled, window_back_from_aside, window_titled, window_used,
+    Followed, composited, follow_main, leaving_full_screen, main_window_minimized, publish_dialog,
+    publish_menu, raise_parent, raise_titled, window_back_from_aside, window_titled, window_used,
 };
 #[cfg(windows)]
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
@@ -3916,6 +3957,76 @@ mod tests {
         for property in lists.into_iter().chain([active]) {
             c.delete_property(root, property).unwrap();
         }
+        c.sync().unwrap();
+    }
+
+    /// The window manager put the main window back in full screen as it left it: it is asked
+    /// again, unless the user went back to full screen. The test stands in for the window
+    /// manager. Needs AUDIOSTRADA_TEST_X11_KEYS and a display (Xvfb).
+    #[test]
+    fn leaving_full_screen_is_asked_again_until_it_is_done() {
+        use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, PropMode};
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
+        let (clients, state) = (atom(b"_NET_CLIENT_LIST"), atom(b"_NET_WM_STATE"));
+        let full = atom(b"_NET_WM_STATE_FULLSCREEN");
+        let main = c.generate_id().unwrap();
+        let aux = CreateWindowAux::new();
+        let (depth, visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+        let class = WindowClass::INPUT_OUTPUT;
+        c.create_window(depth, main, root, 0, 0, 100, 100, 0, class, visual, &aux)
+            .unwrap();
+        for (window, property, kind, value) in [
+            (
+                main,
+                atom(b"_NET_WM_PID"),
+                AtomEnum::CARDINAL,
+                std::process::id(),
+            ),
+            (root, clients, AtomEnum::WINDOW, main),
+        ] {
+            c.change_property32(PropMode::REPLACE, window, property, kind, &[value])
+                .unwrap();
+        }
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        c.change_window_attributes(root, &aux).unwrap();
+        // What is asked of the window manager while the main window has these states.
+        let asked = |states: &[u32]| {
+            c.change_property32(PropMode::REPLACE, main, state, AtomEnum::ATOM, states)
+                .unwrap();
+            c.sync().unwrap();
+            while c.poll_for_event().unwrap().is_some() {}
+            // Its answers hold for 100 ms.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            follow_main(u64::from(main), &[], &[]);
+            c.sync().unwrap();
+            let mut asked = Vec::new();
+            while let Some(event) = c.poll_for_event().unwrap() {
+                if let Event::ClientMessage(e) = event
+                    && e.type_ == state
+                {
+                    asked.push((e.window, e.data.as_data32()[..2].to_vec()));
+                }
+            }
+            asked
+        };
+        set_parent(u64::from(main));
+        let remove = vec![(main, vec![0, full])];
+        assert!(asked(&[full]).is_empty(), "it stays in full screen");
+        leaving_full_screen(vec![None]);
+        assert_eq!(asked(&[full]), remove);
+        assert_eq!(asked(&[full]), remove, "again");
+        assert!(asked(&[]).is_empty(), "done");
+        leaving_full_screen(Vec::new());
+        assert!(asked(&[full]).is_empty(), "back in full screen");
+        set_parent(0);
+        c.destroy_window(main).unwrap();
+        c.delete_property(root, clients).unwrap();
         c.sync().unwrap();
     }
 

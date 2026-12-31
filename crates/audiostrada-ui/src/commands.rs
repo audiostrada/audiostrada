@@ -499,6 +499,14 @@ impl AudioStradaApp {
                 for window in windows {
                     ctx.send_viewport_cmd_to(window, screens::fullscreen(ctx, window, on));
                 }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    let panels = self.shown_detached().into_iter();
+                    let titles = std::iter::once(None)
+                        .chain(panels.map(|p| Some(pane_window_title(p))))
+                        .filter(|_| !on);
+                    audiostrada_plugins::window::leaving_full_screen(titles.collect());
+                }
             }
             Action::CommandPalette => self.palette.open(),
             Action::Preferences => self.preferences.open(),

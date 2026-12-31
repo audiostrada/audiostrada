@@ -436,6 +436,9 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   closed (the mixer and the piano roll: through View). Window managers that allow it report
   `_NET_WM_STATE_HIDDEN`, which `follow_main` returns and docks after 300 ms: a panel coming back
   with the main window has it for an instant.
+- **Leaving full screen:** winit asks for the window's place right after. Still as large as the
+  screen, and on one without a top bar, Mutter takes that for an old application's way to ask
+  for full screen, which could not be left there: `leaving_full_screen` asks again for a second.
 - Plugin windows are `WM_TRANSIENT_FOR` the main window; the transport's keys are grabbed.
 - **Plugin windows open where they were left** (`places`, by title, as long as their process
   runs; macOS too, Windows with its own `PLACES`): the visible frame's corner is kept and asked
@@ -457,7 +460,8 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`,
   `the_window_used_before_the_one_closed_gets_the_focus_back`,
   `plugin_windows_take_the_focus_when_they_open_but_not_from_another_application`,
-  `plugin_windows_find_their_order_again_when_the_main_window_comes_back`.
+  `plugin_windows_find_their_order_again_when_the_main_window_comes_back`,
+  `leaving_full_screen_is_asked_again_until_it_is_done`.
 
 ### macOS
 
