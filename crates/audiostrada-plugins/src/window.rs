@@ -2532,9 +2532,46 @@ mod imp {
         }
     }
 
+    /// The panels filling a screen of their own beside the main window's, by number.
+    static FILLING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    /// Before the panel titled `title` enters full screen (`on`) or leaves it with the main
+    /// window. macOS refuses it to the windows that join the main one's, as they all do: a panel
+    /// on another screen stops meanwhile. On the same one it stays over the main window.
+    pub fn fill_the_screen(title: &str, on: bool) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let mut filling = FILLING.lock().unwrap_or_else(|e| e.into_inner());
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let Some(window) = windows.iter().find(|w| w.title().to_string() == title) else {
+            return;
+        };
+        let number = window.windowNumber();
+        filling.retain(|&n| n != number);
+        let main = super::parent() as isize;
+        let beside = windows
+            .iter()
+            .find(|w| w.windowNumber() == main)
+            .is_some_and(|main| main.screen() != window.screen());
+        if on && beside && NSScreen::screensHaveSeparateSpaces(mtm) {
+            window.setCollectionBehavior(
+                window.collectionBehavior() & !NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::FullScreenPrimary,
+            );
+            filling.push(number);
+        }
+    }
+
     /// Shown over the main window in full screen too, which has a Space of its own.
     fn join_full_screen(window: &NSWindow) {
-        let behavior = window.collectionBehavior();
+        let filling = FILLING.lock().unwrap_or_else(|e| e.into_inner());
+        if filling.contains(&window.windowNumber())
+            || window.styleMask().contains(NSWindowStyleMask::FullScreen)
+        {
+            return;
+        }
+        let behavior = window.collectionBehavior() & !NSWindowCollectionBehavior::FullScreenPrimary;
         if !behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary) {
             window
                 .setCollectionBehavior(behavior | NSWindowCollectionBehavior::FullScreenAuxiliary);
@@ -3235,8 +3272,8 @@ pub use imp::{
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
 pub use imp::{
-    application_active, dress_menu_window, keep_windows_above, quit_asked, stop_floating,
-    watch_keyboard, watch_quit, window_number,
+    application_active, dress_menu_window, fill_the_screen, keep_windows_above, quit_asked,
+    stop_floating, watch_keyboard, watch_quit, window_number,
 };
 
 impl std::fmt::Debug for HostWindow {

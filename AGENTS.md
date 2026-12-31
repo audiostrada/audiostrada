@@ -514,7 +514,8 @@ all screens.
   opened from, whole, rather than in the middle of that window.
 - **Full screen:** every floating window and plugin window gets
   `NSWindowCollectionBehaviorFullScreenAuxiliary`, and shows over the main window in its full
-  screen Space.
+  screen Space. macOS refuses full screen to such a window: `fill_the_screen` takes the mark off
+  a panel on another screen first, so that it fills its own.
 - **Keys:** a local key monitor (`watch_keys`) takes the transport's keys from plugin windows
   before the plugin sees them; Space was checked in a plugin window, Preferences, an editor
   and Express Mix.

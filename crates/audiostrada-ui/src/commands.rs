@@ -497,6 +497,12 @@ impl AudioStradaApp {
                 let windows = std::iter::once(egui::ViewportId::ROOT)
                     .chain(self.shown_detached().into_iter().map(pane_window));
                 for window in windows {
+                    #[cfg(target_os = "macos")]
+                    if window != egui::ViewportId::ROOT
+                        && let Some(title) = windowing::title_of(ctx, window)
+                    {
+                        audiostrada_plugins::window::fill_the_screen(&title, on);
+                    }
                     ctx.send_viewport_cmd_to(window, screens::fullscreen(ctx, window, on));
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
