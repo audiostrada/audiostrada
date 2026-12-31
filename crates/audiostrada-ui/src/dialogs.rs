@@ -110,14 +110,23 @@ fn key(id: impl Hash + Debug) -> egui::Id {
     egui::Id::unique(("file-dialog", id))
 }
 
-/// Notes every key as let go of. A panel of macOS took the releases, and egui, told that the
-/// window lost the keyboard once it has it again, kept them held: the next Cmd+S passed for a
-/// repeat and saved nothing.
+/// Set once a panel of macOS closed: it took the releases of the keys held.
 #[cfg(any(target_os = "macos", test))]
-fn let_go_of_keys(ctx: &egui::Context) {
-    let windows: Vec<_> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
-    for id in windows {
-        ctx.input_mut_for(id, |i| {
+#[derive(Clone, Default)]
+struct KeysToLetGo;
+
+/// Notes every key as let go of after a panel of macOS, at the start of the next pass. egui, told
+/// that the window lost the keyboard once it has it again, kept them held: the next Cmd+S passed
+/// for a repeat and saved nothing. Not during the pass of the panel: egui opens again, empty, a
+/// window closed meanwhile whose input is asked for.
+#[cfg(any(target_os = "macos", test))]
+pub fn let_go_of_keys(ctx: &egui::Context, raw_input: &egui::RawInput) {
+    let after = ctx.data_mut(|d| d.remove_temp::<KeysToLetGo>(egui::Id::NULL));
+    if after.is_none() {
+        return;
+    }
+    for &window in raw_input.viewports.keys() {
+        ctx.input_mut_for(window, |i| {
             i.keys_down.clear();
             i.modifiers = egui::Modifiers::NONE;
         });
@@ -156,7 +165,7 @@ pub fn start<T: Send + 'static>(
         audiostrada_plugins::window::stop_floating();
         let _ = tx.send(dialog());
         #[cfg(target_os = "macos")]
-        let_go_of_keys(ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, KeysToLetGo));
         ctx.request_repaint_of(egui::ViewportId::ROOT);
         return;
     }
@@ -423,6 +432,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let mut repeats = None;
+            let_go_of_keys(&ctx, &raw);
             ctx.run_ui(raw, |ui| {
                 repeats = ui.input(|i| {
                     i.events.iter().find_map(|e| match e {
@@ -431,7 +441,7 @@ pub(crate) mod tests {
                     })
                 });
                 if dialog {
-                    let_go_of_keys(ui.ctx());
+                    ui.data_mut(|d| d.insert_temp(egui::Id::NULL, KeysToLetGo));
                 }
             })
             .drop_without_applying_deltas();

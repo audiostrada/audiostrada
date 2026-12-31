@@ -2296,6 +2296,8 @@ impl eframe::App for AudioStradaApp {
     /// back the main window's redraws until eframe ran it logic only, its clicks then kept for
     /// the next pass and played in the mixer on the other screen.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "macos")]
+        dialogs::let_go_of_keys(_ctx, raw_input);
         let id = raw_input.viewport_id;
         if let Some(shot) = &self.screenshot
             && id == egui::ViewportId::ROOT
