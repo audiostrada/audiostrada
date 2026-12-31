@@ -1,7 +1,7 @@
 """Editing audio in the timeline and in the audio editor (manual, chapter 5)."""
 
 from driver import sounds
-from driver.app import check
+from driver.app import check, system
 
 from . import scenario
 from .common import import_files, on, render, shape, with_tone
@@ -168,9 +168,10 @@ def strip_silence(start):
     import_files(app, [path])
     app.click(on(app, "hits", 0.55))
     app.key("Ctrl+U")
-    app.wait(lambda: app.look().window("Strip Silence"), 4, "the window")
+    app.settled("Strip Silence")
     before = render(app).starts()
     app.click("Strip", window="Strip Silence")
+    app.wait(lambda: app.is_main(system.front()), 3, "the window closed, the keyboard back")
     app.wait(lambda: len(app.clips("hits")) == 3, 5, "a clip for each hit")
     after = render(app).starts()
     check(len(after) == 3 and all(abs(a - b) < 0.01 for a, b in zip(before, after)),
@@ -256,6 +257,8 @@ def tracks(start):
     app.key("Ctrl+Shift+D")
     app.wait(lambda: len(names()) == len(first) + 1, 3, "the track duplicated")
     app.key("Ctrl+Z")
+    app.wait(lambda: len(names()) == len(first), 3, "the copy undone")
+    app.still()
     app.click("Lead")
     app.key("Ctrl+Delete")
     app.wait(lambda: "Lead" not in names(), 3, "the track deleted")

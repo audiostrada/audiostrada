@@ -36,8 +36,7 @@ def slot(app, title):
 
 def open_window(app, title):
     app.click(slot(app, title))
-    app.wait(lambda: app.named(title), 10, f"the window {title!r}")
-    app.still()
+    app.settled(title, 10)
 
 
 def put(app, title, right, down):
@@ -99,13 +98,9 @@ def menus(start):
 
 
 def listed(app, item):
-    """An item of the menu open, in a window of its own or inside the one it belongs to."""
+    """An item of the menus open, in their own windows."""
     seen = app.look()
-    for menu in seen.menus():
-        found = next(seen.texts(item, menu["title"]), None)
-        if found:
-            return found
-    return None if seen.menus() else seen.find(item)
+    return next((t for m in seen.menus() for t in seen.texts(item, m["title"])), None)
 
 
 @scenario("the menu of a slot of the mixer opens over the effect's window")
@@ -213,8 +208,7 @@ def dialogs(start):
             system.place(app.named(window), (left + right) / 2 - 200, (top + bottom) / 2 - 150)
         app.still()
         open_()
-        app.wait(lambda: app.look().window(title), 4, title)
-        app.still()
+        app.settled(title)
         for window in (EFFECT, PLUGIN, MIXER, ""):
             in_order(app, title, window)
         app.key("Escape")

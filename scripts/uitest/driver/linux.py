@@ -479,6 +479,20 @@ def place(window, x, y, width=None, height=None):
         _drag(window, x, y)
 
 
+def _follows(window, place):
+    """Where a window stops, away from `place`, after the mouse: late on a slow machine."""
+    _until(lambda: area(window)[:2] != place, 2)
+    end, before, since = time.perf_counter() + 2, None, 0
+    while time.perf_counter() < end:
+        now = area(window)[:2]
+        if now != before:
+            before, since = now, time.perf_counter()
+        elif time.perf_counter() - since > 0.15:
+            break
+        time.sleep(0.02)
+    return before
+
+
 def _drag(window, x, y):
     """Moves a window by its title bar: the window manager lets a hand alone put one partly out
     of the screen."""
@@ -493,12 +507,13 @@ def _drag(window, x, y):
     for n in range(1, 13):
         time.sleep(0.02)
         move(grip[0] + (x + 60 - a) * n / 12, grip[1] + (y + 60 - b) * n / 12)
-    for _ in range(4):
-        time.sleep(0.08)
-        a, b, *_ = area(window)
+    stopped = _follows(window, (a, b))
+    for _ in range(6):
+        if _near(stopped, (int(x), int(y))):
+            break
         here = cursor()
-        move(here[0] + int(x) - a, here[1] + int(y) - b)
-    _until(lambda: _near(area(window), (int(x), int(y))))
+        move(here[0] + int(x) - stopped[0], here[1] + int(y) - stopped[1])
+        stopped = _follows(window, stopped)
     button("left", False)
     time.sleep(0.05)
     move(*back)

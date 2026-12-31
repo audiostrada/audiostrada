@@ -36,6 +36,7 @@ def recover(start):
     app.close()
     app = start(keep=app.profile, project=file)
     app.click("Recover", window="Recover unsaved work?")
+    app.wait(lambda: any(t["name"] == "tone" for t in app.project()["tracks"]), 10, "the song")
     app.expect(lambda: app.track("tone")["gain_db"], -7, "the unsaved change back", seconds=10)
 
 

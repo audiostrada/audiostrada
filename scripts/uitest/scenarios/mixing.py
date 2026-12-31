@@ -104,7 +104,7 @@ def express(start):
     # The one at the top is for every track.
     top = min(app.look().texts("Express Mix", "Mixer"), key=lambda t: t.area[1])
     app.click(top)
-    app.wait(lambda: app.look().window("Express Mix"), 5, "its window")
+    app.settled("Express Mix", 5)
     app.click("Continue", window="Express Mix", seconds=20)
     app.find("After", window="Express Mix", seconds=20)
     app.wait(lambda: not app.shows(re.compile("^Listening"), "Express Mix"), 30, "the analysis")

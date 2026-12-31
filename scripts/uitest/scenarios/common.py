@@ -48,12 +48,17 @@ def render(app, name="render", **options):
     return Sound(path)
 
 
+def clock(app):
+    """Where the playhead is, in seconds, as the transport shows it."""
+    shown = next(app.look().texts(re.compile(r"^\d\d:\d\d\.\d{3}$"), "")).name
+    return int(shown[:2]) * 60 + float(shown[3:])
+
+
 def playing(app):
     """Whether the clock runs."""
-    clock = lambda: next(app.look().texts(re.compile(r"^\d\d:\d\d\.\d{3}$"), "")).name
-    before = clock()
+    before = clock(app)
     time.sleep(0.3)
-    return clock() != before
+    return clock(app) != before
 
 
 def on(app, track, at, **where):
@@ -95,5 +100,4 @@ def beside(app, title, area):
 def open_mixer(app):
     """The mixer in its own window, where every slot shows."""
     app.key("Ctrl+M")
-    app.wait(lambda: app.look().window("Mixer"), 4, "the mixer's window")
-    app.still()
+    app.settled("Mixer")

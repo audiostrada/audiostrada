@@ -38,8 +38,7 @@ def effects(start):
         slot = "CHANNEL STRIP" if effect == "channel" else re.compile(f"^tone: {name}")
         app.click(slot, window="Mixer", within=strip(app, "tone"))
         shown = lambda: app.look().window(f"tone: {name}")
-        app.wait(shown, 6, f"the window of {name}")
-        app.still()
+        app.settled(f"tone: {name}", 6)
         if render(app, effect).level(1.0, 3.0) < -60:
             silent.append(name)
         app.call("remove_insert", track="tone", insert=insert)

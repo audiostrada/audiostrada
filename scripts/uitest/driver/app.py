@@ -511,12 +511,8 @@ class App:
         """Clicks an item of the menu open."""
         def there():
             seen = self.look()
-            for menu in seen.menus():
-                found = next(seen.texts(item, menu["title"]), None)
-                if found:
-                    return found
-            # Where menus are drawn inside their window, theirs are the texts in front.
-            return None if seen.menus() else seen.find(item)
+            # In the menu's own window: the one it belongs to shows the same texts before it opens.
+            return next((t for m in seen.menus() for t in seen.texts(item, m["title"])), None)
 
         found = self.wait(there, 4, f"{item!r} in a menu")
         # Along the item that opened a submenu, or the pointer would cross the others.
@@ -544,6 +540,16 @@ class App:
         window = self.wait(lambda: self.named(name), 5, f"the window {name!r}")
         check(system.activate(window), f"{name!r} does not come to the front")
         time.sleep(0.1)
+        return window
+
+    def settled(self, title, seconds=4):
+        """The window just opened, once it has the keyboard and has found its place."""
+        def there():
+            window = self.named(title)
+            return window if window and system.front() == window else None
+
+        window = self.wait(there, seconds, f"the window {title!r} opened in front")
+        self.still()
         return window
 
     def named(self, title):

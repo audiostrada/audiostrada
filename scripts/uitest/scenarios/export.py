@@ -11,8 +11,7 @@ from .common import with_tone
 def mix(start):
     app = with_tone(start)
     app.key("Ctrl+Shift+E")
-    app.wait(lambda: app.look().window("Export"), 4, "the export window")
-    app.still()
+    app.settled("Export")
     app.click("CD", window="Export")
     # The window gets shorter, and its buttons move.
     app.still()

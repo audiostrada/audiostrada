@@ -1,11 +1,9 @@
 """Recording, on the silent device of the suite (manual, chapter 4)."""
 
-import time
-
 from driver.app import check
 
 from . import scenario
-from .common import header, ready, render, with_tone
+from .common import clock, header, ready, render, with_tone
 
 
 def with_track(start, tracks=("Voice",)):
@@ -18,9 +16,19 @@ def with_track(start, tracks=("Voice",)):
     return app
 
 
-def record(app, seconds):
+def record(app, seconds, loop=None):
+    """Records that much of the song, which a slow machine plays late."""
+    passed, before = 0.0, clock(app)
+
+    def done():
+        nonlocal passed, before
+        now = clock(app)
+        passed += (now - before) % loop if loop else max(now - before, 0)
+        before = now
+        return passed >= seconds
+
     app.key("R")
-    time.sleep(seconds)
+    app.wait(done, seconds * 3 + 5, f"{seconds} s recorded")
     app.key("Space")
 
 
@@ -43,7 +51,7 @@ def loop(start):
     app.call("transport", action="loop", start=0.0, end=1.0)
     app.call("transport", action="stop")
     app.key("Home")
-    record(app, 2.6)
+    record(app, 2.6, loop=1.0)
     app.wait(lambda: app.clips("Voice"), 5, "a take")
     app.wait(lambda: app.shows("Take 2", ""), 4, "a lane for each pass")
 
