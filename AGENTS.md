@@ -403,7 +403,8 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   (the window only demands attention): `activate` sends the server's time, and checks the
   request: XWayland may drop one sent on a connection closed right after it. The last window
   opened is activated by `follow_main` once it is listed, since its own request may come
-  before it is transient; not those mapped again with the main window.
+  before it is transient; not those mapped again with the main window. A plugin's window asks
+  for it itself, once mapped, unless another application came in front (`HostWindow::poll`).
 - **Menus**, on Wayland itself only: the floating windows over a menu drop to the normal level (`uncover_main`); over
   one of the main window's they also stop being transient meanwhile, so that it can come above
   them. The window showing the menu is activated 200 ms later, once the window manager has
@@ -446,7 +447,8 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
 - Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`, one at a time; run by CI):
   `plugin_windows_hide_while_the_main_window_is_minimized`,
   `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`,
-  `the_window_used_before_the_one_closed_gets_the_focus_back`.
+  `the_window_used_before_the_one_closed_gets_the_focus_back`,
+  `plugin_windows_take_the_focus_when_they_open_but_not_from_another_application`.
 
 ### macOS
 

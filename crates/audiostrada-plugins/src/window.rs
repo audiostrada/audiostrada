@@ -713,6 +713,8 @@ mod imp {
         pub(super) above: bool,
         /// Stepped aside for a menu of this window of AudioStrada's (see [`publish_menu`]).
         aside: Option<u32>,
+        /// Not on the screen yet: it takes the focus once it is, if AudioStrada is in front.
+        opening: bool,
     }
 
     impl HostWindow {
@@ -822,6 +824,7 @@ mod imp {
                 checked: std::time::Instant::now(),
                 above: false,
                 aside: None,
+                opening: true,
             })
         }
 
@@ -857,20 +860,27 @@ mod imp {
             }
         }
 
-        /// Floats while AudioStrada's main window, one of its windows or a plugin window
-        /// is active, as AudioStrada's floating windows do; under another application else.
-        fn follow_parent(&mut self, parent: u32) {
+        /// Whether AudioStrada's main window, one of its windows or a plugin window is active,
+        /// with none of its system dialogs open.
+        fn in_front(&self, parent: u32) -> bool {
             let c = &self.connection;
             let active = cardinals(c, self.root, b"_NET_ACTIVE_WINDOW")
                 .first()
                 .copied()
                 .unwrap_or(0);
             let pid = |w| cardinals(c, w, b"_NET_WM_PID").first().copied();
-            let ours = active != 0
+            active != 0
                 && (active == parent
                     || pid(active).is_some_and(|p| Some(p) == pid(parent))
                     || cardinals(c, active, b"WM_TRANSIENT_FOR").first() == Some(&parent))
-                && cardinals(c, parent, DIALOG).is_empty();
+                && cardinals(c, parent, DIALOG).is_empty()
+        }
+
+        /// Floats while AudioStrada is in front, as its floating windows do; under another
+        /// application else.
+        fn follow_parent(&mut self, parent: u32) {
+            let ours = self.in_front(parent);
+            let c = &self.connection;
             if ours == self.above {
                 return;
             }
@@ -1021,6 +1031,17 @@ mod imp {
                         self.closed = true
                     }
                     Event::DestroyNotify(d) if d.window == self.window => self.closed = true,
+                    // Asked for sooner, the window manager does not know the window yet.
+                    Event::MapNotify(m) if m.window == self.window && self.opening => {
+                        self.opening = false;
+                        let parent = u32::try_from(super::parent()).unwrap_or(0);
+                        // Another application may have come in front while the plugin loaded.
+                        if self.in_front(parent)
+                            && let Ok((other, _)) = x11rb::connect(None)
+                        {
+                            activate(&other, self.root, self.window);
+                        }
+                    }
                     Event::KeyPress(k) => {
                         if let Some(&(_, sym)) = self.grabbed.iter().find(|(c, _)| *c == k.detail) {
                             let mods = u16::from(k.state)
@@ -3697,6 +3718,64 @@ mod tests {
             c.destroy_window(w).unwrap();
         }
         c.delete_property(root, clients).unwrap();
+        c.delete_property(root, active).unwrap();
+        c.sync().unwrap();
+    }
+
+    /// A plugin's window asks for the focus once, when it shows, and leaves it to another
+    /// application in front by then. The test stands in for the window manager. Needs
+    /// AUDIOSTRADA_TEST_X11_KEYS and a display (Xvfb).
+    #[test]
+    fn plugin_windows_take_the_focus_when_they_open_but_not_from_another_application() {
+        use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, PropMode};
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let name = c.intern_atom(false, b"_NET_ACTIVE_WINDOW").unwrap();
+        let active = name.reply().unwrap().atom;
+        let [main, other] = [(); 2].map(|()| {
+            let w = c.generate_id().unwrap();
+            let aux = CreateWindowAux::new();
+            let (depth, visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+            let class = WindowClass::INPUT_OUTPUT;
+            c.create_window(depth, w, root, 0, 0, 100, 100, 0, class, visual, &aux)
+                .unwrap();
+            w
+        });
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        c.change_window_attributes(root, &aux).unwrap();
+        set_parent(u64::from(main));
+        // How many times a plugin's window asks for the focus while `used` has it.
+        let asked = |used: u32| {
+            c.change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[used])
+                .unwrap();
+            c.sync().unwrap();
+            let mut host = HostWindow::new("opened", 200, 100).unwrap();
+            let NativeHandle::X11(window) = host.handle() else {
+                unreachable!()
+            };
+            for _ in 0..30 {
+                host.poll();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            c.sync().unwrap();
+            let mut times = 0;
+            while let Some(event) = c.poll_for_event().unwrap() {
+                if let Event::ClientMessage(e) = event {
+                    times += usize::from(e.type_ == active && e.window == window);
+                }
+            }
+            times
+        };
+        assert_eq!(asked(main), 1);
+        assert_eq!(asked(other), 0);
+        set_parent(0);
+        for w in [main, other] {
+            c.destroy_window(w).unwrap();
+        }
         c.delete_property(root, active).unwrap();
         c.sync().unwrap();
     }

@@ -319,6 +319,10 @@ def keyboard_kept(start):
     left, top, right, bottom = header(app, "other")
     app.click(((left + right) / 2, (top + bottom) / 2))
     opened_for_good(app, PLUGIN)
+    # Again, its track selected already.
+    system.close(app.named(PLUGIN))
+    app.wait(lambda: not app.named(PLUGIN), 3, "its window closed")
+    opened_for_good(app, PLUGIN)
 
 
 def plays_from(app, title):
