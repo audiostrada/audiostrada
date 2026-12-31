@@ -190,18 +190,18 @@ fn native_scale(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// A window's outer rectangle on the desktop, in the system's units.
+/// A window's outer rectangle on the desktop, in the system's units. From this pass's input:
+/// `input_for` would open again a window closed during the pass.
 pub(crate) fn outer_area(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<Area> {
-    let rect = ctx.input_for(viewport, |i| i.viewport().outer_rect)?;
-    let scale = ctx.input_for(viewport, |i| {
-        if cfg!(target_os = "macos") {
-            i.viewport()
-                .native_pixels_per_point
-                .map_or(1.0, |n| i.pixels_per_point / n)
-        } else {
-            i.pixels_per_point
-        }
-    });
+    let (rect, native) = ctx.input(|i| {
+        let window = i.raw.viewports.get(&viewport)?;
+        Some((window.outer_rect?, window.native_pixels_per_point))
+    })?;
+    let scale = if cfg!(target_os = "macos") {
+        ctx.zoom_factor()
+    } else {
+        ctx.zoom_factor() * native.unwrap_or(1.0)
+    };
     Some([
         rect.min.x * scale,
         rect.min.y * scale,
@@ -261,6 +261,55 @@ mod tests {
         assert_eq!(give_title(&ctx, first, wanted), wanted);
         assert_eq!(give_title(&ctx, second, wanted), numbered);
         assert_eq!(title_of(&ctx, second).as_deref(), Some(numbered));
+    }
+
+    /// A list closed in a dialog, whose pass is over before the main window's is.
+    #[test]
+    fn a_window_closed_during_the_pass_is_not_opened_again_by_asking_where_it_is() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let [dialog, list] = ["dialog", "list"].map(egui::ViewportId::from_hash_of);
+        let input = move |id| {
+            let info = egui::ViewportInfo {
+                native_pixels_per_point: Some(2.0),
+                outer_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(10.0, 20.0),
+                    egui::vec2(30.0, 40.0),
+                )),
+                ..Default::default()
+            };
+            egui::RawInput {
+                viewport_id: id,
+                viewports: [egui::ViewportId::ROOT, dialog, list]
+                    .map(|v| (v, info.clone()))
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }
+        };
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let mut output = ctx.run_ui(input(viewport.ids.this), |ui| {
+                (viewport.viewport_ui_cb)(ui);
+            });
+            output.textures_delta.clear();
+        });
+        let mut found = None;
+        let mut pass = |open: bool| {
+            let mut output = ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+                let builder = egui::ViewportBuilder::default();
+                ui.show_viewport_immediate(dialog, builder.clone(), |ui, _| {
+                    if open {
+                        ui.show_viewport_deferred(list, builder.clone(), |_, _| {});
+                    }
+                });
+                found = outer_area(ui.ctx(), list);
+            });
+            output.textures_delta.clear();
+            output.viewport_output.contains_key(&list)
+        };
+        assert!(pass(true));
+        assert!(!pass(false));
+        assert_eq!(found, Some([20.0, 40.0, 80.0, 120.0]));
     }
 
     #[test]

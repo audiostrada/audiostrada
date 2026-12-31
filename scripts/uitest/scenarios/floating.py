@@ -148,7 +148,9 @@ def list_of_dialog(start):
     app.wait(lambda: listed(app, "Français") and app.seen(listed(app, "Français")), 3, "the list")
     app.key("Escape")
     app.wait(lambda: not listed(app, "Français"), 2, "the list closed")
+    app.still()
     check(app.named("Preferences"), "the preferences stay")
+    check(system.front() == app.named("Preferences"), "the keyboard still in the preferences")
 
 
 @scenario("in full screen, menus open under their name and the floating windows stay")

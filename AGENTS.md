@@ -267,6 +267,9 @@ Windowing changes have broken another system almost every time, so:
 - The system's windows are found by their titles, which are therefore unique: `floating_builder`
   numbers a second window wanting the same one ("Bass: Strada-EQ (2)", `windowing::give_title`).
   Read a window's title with `windowing::title_of`, never from egui.
+- egui's `input_for` and `input_mut_for` open again a window closed during the pass, empty and
+  taking the focus: a list closed in a dialog is, before the main window's pass ends. Read what
+  is known of another window in `i.raw.viewports`, as `windowing::outer_area` does.
 - System file dialogs are made by `dialogs::file_dialog()`, never `rfd::FileDialog::new()`: on
   Windows and Linux they belong to the window they are asked from (`dialogs::start` notes it).
   On Linux the main window has `_AUDIOSTRADA_DIALOG` meanwhile: plugin windows go down to the
