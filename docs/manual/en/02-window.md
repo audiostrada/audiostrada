@@ -47,8 +47,8 @@ The other windows (effects, plugins, the effect browser, Express Mix, Preference
 dialogs) float above the main window and the panels, the last one opened in front, and go to any
 screen. Menus open over all of them, and a click in another window closes them (on Wayland with
 *Several screens* unticked, a window over a menu steps aside instead). They hide with the main
-window when it is minimized: the taskbar, the Dock and [[Alt+Tab]] show AudioStrada's main window
-only.
+window when it is minimized, and come back in the same order: the taskbar, the Dock and
+[[Alt+Tab]] show AudioStrada's main window only.
 
 View › *Layout* switches between the arrangements offered at the first start, also in the
 command palette:

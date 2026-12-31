@@ -49,8 +49,9 @@ Les autres fenêtres (effets, plugins, navigateur d'effets, Express Mix, Préfé
 dialogues) flottent au-dessus de la fenêtre principale et des panneaux, la dernière ouverte
 devant, et vont sur n'importe quel écran. Les menus s'ouvrent par-dessus toutes, et un clic dans
 une autre fenêtre les ferme (sous Wayland avec *Plusieurs écrans* décoché, une fenêtre posée sur
-un menu s'écarte à la place). Elles se masquent avec la fenêtre principale quand elle est réduite :
-la barre des tâches, le Dock et [[Alt+Tab]] ne montrent que la fenêtre principale d'AudioStrada.
+un menu s'écarte à la place). Elles se masquent avec la fenêtre principale quand elle est réduite,
+et reviennent dans le même ordre : la barre des tâches, le Dock et [[Alt+Tab]] ne montrent que la
+fenêtre principale d'AudioStrada.
 
 Affichage › *Disposition* passe d'un agencement à l'autre parmi ceux proposés au premier
 lancement, aussi depuis la palette de commandes :

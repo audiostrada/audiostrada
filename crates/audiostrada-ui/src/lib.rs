@@ -1981,6 +1981,9 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
     if APP_ACTIVE.swap(followed.active, Ordering::Relaxed) != followed.active {
         ctx.request_repaint();
     }
+    if followed.settling {
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
     // A plugin window or another application taking the front tells this process nothing.
     if viewports.len() > 1 {
         ctx.request_repaint_after(Duration::from_millis(250));

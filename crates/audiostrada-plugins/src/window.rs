@@ -255,6 +255,8 @@ mod imp {
         pub active: bool,
         /// Titles of the panels minimized while the main window is not.
         pub minimized: Vec<String>,
+        /// Windows are still coming back with the main one: look again soon.
+        pub settling: bool,
     }
 
     struct Follower {
@@ -283,6 +285,12 @@ mod imp {
         /// when a window just closed, which keeps the focus.
         used: Vec<u32>,
         before: Option<(std::time::Instant, u32)>,
+        /// The floating windows, the plugins' too, from the back to the front before the main
+        /// one was minimized, and whether they must find that order again.
+        order: Vec<u32>,
+        unordered: bool,
+        /// The windows of the plugin hosts, among those of the others.
+        plugins: std::collections::HashMap<u32, bool>,
         /// The last answer, given again for 100 ms while `behind` stays the same.
         last: Option<(std::time::Instant, Vec<String>, Followed)>,
         /// The menu last published (see [`publish_menu`]).
@@ -426,6 +434,9 @@ mod imp {
                     alone: Default::default(),
                     used: Vec::new(),
                     before: None,
+                    order: Vec::new(),
+                    unordered: false,
+                    plugins: Default::default(),
                     last: None,
                     published: None,
                     dialog: false,
@@ -515,6 +526,7 @@ mod imp {
             let main_hidden = cardinals(c, main, b"_NET_WM_STATE").contains(&hidden);
             if std::mem::replace(&mut self.main_hidden, main_hidden) && !main_hidden {
                 self.returned = Some(std::time::Instant::now());
+                self.unordered = true;
             }
             let returned = self.returned.map(|at| at.elapsed());
             let restoring = returned.is_some_and(|t| t < std::time::Duration::from_secs(2));
@@ -642,8 +654,64 @@ mod imp {
             }
             self.reraise = lifted || std::mem::take(&mut self.back);
             let _ = c.flush();
-            Followed { active, minimized }
+            if !main_hidden && behind.is_empty() {
+                self.keep_order(main, panels, active);
+            }
+            Followed {
+                active,
+                minimized,
+                settling: self.unordered && !main_hidden && behind.is_empty(),
+            }
         }
+
+        /// Notes the order of the floating windows, and gives it back to them once, after the
+        /// main window was minimized: each comes back in front, whenever its process shows it.
+        fn keep_order(&mut self, main: u32, panels: &[String], active: bool) {
+            let c = &self.connection;
+            let stacked = cardinals(c, self.root, b"_NET_CLIENT_LIST_STACKING");
+            self.plugins.retain(|w, _| stacked.contains(w));
+            let mut now = stacked;
+            now.retain(|w| {
+                let plugin = || cardinals(c, *w, b"WM_TRANSIENT_FOR").first() == Some(&main);
+                *w != main
+                    && (self.ours.get(w) == Some(&true)
+                        || *self.plugins.entry(*w).or_insert_with(plugin))
+            });
+            if !self.unordered {
+                self.order = now;
+                return;
+            }
+            // A window comes in front once more as it gets its level.
+            let above = atom(c, b"_NET_WM_STATE_ABOVE").unwrap_or(0);
+            let settled = self.order.iter().all(|w| {
+                now.contains(w)
+                    && (cardinals(c, *w, b"_NET_WM_STATE").contains(&above)
+                        || name_of(c, *w).is_some_and(|n| panels.contains(&n)))
+            });
+            let waited = self.returned.map(|at| at.elapsed());
+            if active && !settled && waited.is_some_and(|t| t < std::time::Duration::from_secs(1)) {
+                return;
+            }
+            self.unordered = false;
+            let raised = out_of_order(&self.order, &now);
+            if active && !raised.is_empty() {
+                for w in raised {
+                    activate(c, self.root, w);
+                }
+                activate(c, self.root, main);
+            }
+        }
+    }
+
+    /// The windows to raise, one after the other, for those of `now` to be in the order of
+    /// `before`, both from the back to the front.
+    pub(super) fn out_of_order(before: &[u32], now: &[u32]) -> Vec<u32> {
+        let kept = |list: &[u32], other: &[u32]| -> Vec<u32> {
+            list.iter().copied().filter(|w| other.contains(w)).collect()
+        };
+        let (before, now) = (kept(before, now), kept(now, before));
+        let same = before.iter().zip(&now).take_while(|(a, b)| a == b).count();
+        before[same..].to_vec()
     }
 
     /// True while AudioStrada's main window `parent` is minimized.
@@ -3752,6 +3820,102 @@ mod tests {
         }
         c.delete_property(root, clients).unwrap();
         c.delete_property(root, active).unwrap();
+        c.sync().unwrap();
+    }
+
+    #[test]
+    fn only_the_windows_out_of_their_order_are_raised() {
+        use super::imp::out_of_order;
+        assert!(out_of_order(&[1, 2, 3], &[1, 2, 3]).is_empty());
+        assert_eq!(out_of_order(&[1, 2, 3], &[1, 3, 2]), [2, 3]);
+        assert_eq!(out_of_order(&[1, 2, 3], &[3, 1, 2]), [1, 2, 3]);
+        // One closed meanwhile, one opened since.
+        assert!(out_of_order(&[1, 2, 3], &[1, 4, 3]).is_empty());
+    }
+
+    /// The windows shown again with the main one, in any order, find theirs once they are all
+    /// back. The test stands in for the window manager. Needs AUDIOSTRADA_TEST_X11_KEYS and a
+    /// display (Xvfb).
+    #[test]
+    fn plugin_windows_find_their_order_again_when_the_main_window_comes_back() {
+        use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, PropMode};
+        if std::env::var_os("AUDIOSTRADA_TEST_X11_KEYS").is_none() {
+            eprintln!("AUDIOSTRADA_TEST_X11_KEYS not set, skipping");
+            return;
+        }
+        let (c, screen) = x11rb::connect(None).unwrap();
+        let root = c.setup().roots[screen].root;
+        let atom = |n: &[u8]| c.intern_atom(false, n).unwrap().reply().unwrap().atom;
+        let active = atom(b"_NET_ACTIVE_WINDOW");
+        let lists = [
+            atom(b"_NET_CLIENT_LIST"),
+            atom(b"_NET_CLIENT_LIST_STACKING"),
+        ];
+        let state = atom(b"_NET_WM_STATE");
+        let (above, hidden) = (atom(b"_NET_WM_STATE_ABOVE"), atom(b"_NET_WM_STATE_HIDDEN"));
+        let set = |window: u32, property: u32, kind: AtomEnum, values: &[u32]| {
+            c.change_property32(PropMode::REPLACE, window, property, kind, values)
+                .unwrap();
+        };
+        let [main, effect, plugin] = [(); 3].map(|()| {
+            let w = c.generate_id().unwrap();
+            let aux = CreateWindowAux::new();
+            let (depth, visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+            let class = WindowClass::INPUT_OUTPUT;
+            c.create_window(depth, w, root, 0, 0, 100, 100, 0, class, visual, &aux)
+                .unwrap();
+            w
+        });
+        for w in [main, effect] {
+            let own = [std::process::id()];
+            set(w, atom(b"_NET_WM_PID"), AtomEnum::CARDINAL, &own);
+        }
+        for w in [effect, plugin] {
+            set(w, state, AtomEnum::ATOM, &[above]);
+        }
+        let transient = AtomEnum::WM_TRANSIENT_FOR.into();
+        set(plugin, transient, AtomEnum::WINDOW, &[main]);
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        c.change_window_attributes(root, &aux).unwrap();
+        // The windows on the screen from the back to the front, then those raised since.
+        let raised = |stacked: &[u32], minimized: bool| {
+            let states: &[u32] = if minimized { &[hidden] } else { &[] };
+            set(main, state, AtomEnum::ATOM, states);
+            for list in lists {
+                set(root, list, AtomEnum::WINDOW, stacked);
+            }
+            set(root, active, AtomEnum::WINDOW, &[main]);
+            c.sync().unwrap();
+            while c.poll_for_event().unwrap().is_some() {}
+            // Its answers hold for 100 ms.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let followed = follow_main(u64::from(main), &[], &[]);
+            c.sync().unwrap();
+            let mut raised = Vec::new();
+            while let Some(event) = c.poll_for_event().unwrap() {
+                if let Event::ClientMessage(e) = event
+                    && e.type_ == active
+                {
+                    raised.push(e.window);
+                }
+            }
+            (raised, followed.settling)
+        };
+        let nothing = (Vec::new(), false);
+        raised(&[main, effect, plugin], false);
+        assert_eq!(raised(&[main, effect, plugin], false), nothing);
+        assert_eq!(raised(&[main], true), nothing);
+        let waiting = (Vec::new(), true);
+        assert_eq!(raised(&[main, plugin], false), waiting, "one is missing");
+        let (order, again) = raised(&[main, plugin, effect], false);
+        assert_eq!((order, again), (vec![effect, plugin, main], false));
+        assert_eq!(raised(&[main, plugin, effect], false), nothing, "once");
+        for w in [main, effect, plugin] {
+            c.destroy_window(w).unwrap();
+        }
+        for property in lists.into_iter().chain([active]) {
+            c.delete_property(root, property).unwrap();
+        }
         c.sync().unwrap();
     }
 

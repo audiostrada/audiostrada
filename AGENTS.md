@@ -422,6 +422,9 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   takes the focus: `follow_main` gives it back to the main one, and plugin windows ask for none
   (`_NET_WM_USER_TIME` at 0). Restored within its 100 ms between two looks, the main window was
   never seen minimized: the interface tells it (`main_window_minimized`).
+- **Back in the same order:** each window comes back in front, whenever its process shows it.
+  `keep_order` notes their order (`_NET_CLIENT_LIST_STACKING`), the plugins' among them, and
+  once they are all back with their levels raises, once, those that lost it.
 - **A window closed:** Mutter gives its focus to the window it is transient for, always the main
   one. `follow_main` gives it to the window used before, as Windows does. It looks ten times a
   second only: a click or a key notes the window at once (`window_used`), or the mixer that has
@@ -453,7 +456,8 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   `plugin_windows_hide_while_the_main_window_is_minimized`,
   `floating_windows_stay_transient_for_the_main_window_but_while_stepping_behind`,
   `the_window_used_before_the_one_closed_gets_the_focus_back`,
-  `plugin_windows_take_the_focus_when_they_open_but_not_from_another_application`.
+  `plugin_windows_take_the_focus_when_they_open_but_not_from_another_application`,
+  `plugin_windows_find_their_order_again_when_the_main_window_comes_back`.
 
 ### macOS
 
