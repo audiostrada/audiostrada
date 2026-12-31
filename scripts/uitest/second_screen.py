@@ -52,6 +52,6 @@ def second_screen():
 if __name__ == "__main__":
     second_screen()
     time.sleep(4)
-    print("screens:", *macos.screens(), flush=True)
+    print("a second screen", flush=True)
     while True:
         time.sleep(60)

@@ -49,16 +49,27 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p audiostrada-app -p audiostrada-test-plugin
-      # The runner's own console covers the desktop and takes the clicks.
+      # Its screen is small, and the runner's own console covers it and takes the clicks.
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: (New-Object -ComObject Shell.Application).MinimizeAll()
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Get-DisplayResolution
+      # Without a graphics card, DirectX shows two frames a second on some of these machines.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sSfLo mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          echo '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c  mesa.7z' | sha256sum -c
+          7z e -y mesa.7z -otarget/release x64/opengl32.dll x64/libgallium_wgl.dll
+          printf 'WGPU_BACKEND=gl\nGALLIUM_DRIVER=llvmpipe\n' >> "$GITHUB_ENV"
       # Its screen is small, until it has a second one, and the Dock covers windows.
       - if: runner.os == 'macOS'
         run: |
           defaults write com.apple.dock autohide -bool true && killall Dock
           nohup python3 -u scripts/uitest/second_screen.py > second_screen.log 2>&1 &
-          sleep 8 && grep screens: second_screen.log
+          sleep 8 && cat second_screen.log && grep -q 'a second screen' second_screen.log
       - name: Play the scenarios
         shell: bash
         env:
