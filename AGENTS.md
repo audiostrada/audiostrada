@@ -271,6 +271,9 @@ Windowing changes have broken another system almost every time, so:
 - egui's `input_for` and `input_mut_for` open again a window closed during the pass, empty and
   taking the focus: a list closed in a dialog is, before the main window's pass ends. Read what
   is known of another window in `i.raw.viewports`, as `windowing::outer_area` does.
+- eframe (0.37, 0.38 too) runs the main window logic only once its redraw is 250 ms late, and gives
+  what came to it to the next window drawn: a click on the timeline was played in the detached
+  mixer. [late_input.rs](crates/audiostrada-ui/src/late_input.rs) takes it back.
 - System file dialogs are made by `dialogs::file_dialog()`, never `rfd::FileDialog::new()`: on
   Windows and Linux they belong to the window they are asked from (`dialogs::start` notes it).
   On Linux the main window has `_AUDIOSTRADA_DIALOG` meanwhile: plugin windows go down to the

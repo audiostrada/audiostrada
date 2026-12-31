@@ -39,6 +39,7 @@ mod import_rates;
 mod inspector;
 mod integrations;
 mod keymap;
+mod late_input;
 mod layout;
 mod license_window;
 mod link;
@@ -462,6 +463,7 @@ pub struct AudioStradaApp {
     held_keys: (Option<egui::ViewportId>, egui::Modifiers),
     /// The window those keys were lent to with a wheel, to give them back once.
     lent_keys: Option<egui::ViewportId>,
+    late_input: late_input::LateInput,
     /// Messages of the document shown in a corner, with when they came.
     toasts: Vec<(String, Instant)>,
     import_rates: import_rates::ImportRates,
@@ -667,6 +669,7 @@ impl AudioStradaApp {
             prefs_applied: false,
             held_keys: (None, egui::Modifiers::NONE),
             lent_keys: None,
+            late_input: late_input::LateInput::default(),
             layout_checked: Instant::now(),
             mac: cfg!(target_os = "macos"),
             screenshot: Screenshot::from_env(),
@@ -2260,24 +2263,15 @@ pub(crate) fn floating_level(
     }
 }
 
-impl eframe::App for AudioStradaApp {
-    /// Behind the panels, which cover the main window; the menus' windows need nothing there.
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if menu_windows::transparent() {
-            return [0.0; 4];
-        }
-        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
-    }
-
+impl AudioStradaApp {
     /// The keyboard goes to one window only: another one under the pointer gets its wheel
     /// with the modifier keys held there (Ctrl+wheel over the timeline after a move on the
     /// mixer on another screen).
     ///
     /// Only a pass with a wheel gets them, and the next one gives them back: an event added
     /// to every pass made egui repaint the windows without the keyboard nonstop, which held
-    /// back the main window's redraws until eframe ran it logic only, its clicks then kept for
-    /// the next pass and played in the mixer on the other screen.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    /// back the main window's redraws.
+    fn share_keys(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         #[cfg(target_os = "macos")]
         dialogs::let_go_of_keys(_ctx, raw_input);
         let id = raw_input.viewport_id;
@@ -2340,6 +2334,22 @@ impl eframe::App for AudioStradaApp {
             .events
             .insert(0, egui::Event::ModifiersChanged(modifiers));
         self.lent_keys = Some(id);
+    }
+}
+
+impl eframe::App for AudioStradaApp {
+    /// Behind the panels, which cover the main window; the menus' windows need nothing there.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if menu_windows::transparent() {
+            return [0.0; 4];
+        }
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.late_input.sort(raw_input);
+        self.share_keys(ctx, raw_input);
+        self.late_input.note(raw_input);
     }
 
     /// Everything that must go on while the main window is hidden (covered, minimized) and
@@ -2499,6 +2509,7 @@ impl eframe::App for AudioStradaApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         graphics::frame();
+        self.late_input.drawn();
         let ctx = ui.ctx().clone();
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
