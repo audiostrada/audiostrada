@@ -8,6 +8,9 @@ use crate::resample::Resampler;
 
 const SIZE: usize = 4096;
 const SYNTH_HOP: usize = SIZE / 4;
+/// The least share of the sound that rises at once in an attack: what a steady note varies by
+/// between two frames is under half of it.
+const ATTACK: f32 = 0.03;
 
 fn wrap(phase: f32) -> f32 {
     let tau = std::f32::consts::TAU;
@@ -63,11 +66,12 @@ pub fn stretch(input: &[f32], ratio: f64) -> Vec<f32> {
             phase[k] = spectrum[k].arg();
             flux += (magnitude[k] - last_magnitude[k]).max(0.0);
         }
-        // A sudden rise of energy above the recent median marks a transient.
+        // A sudden rise of energy, for the sound and above the recent median, marks a transient.
         let mut sorted = flux_history.clone();
         sorted.sort_by(f32::total_cmp);
         let median = sorted.get(sorted.len() / 2).copied().unwrap_or(f32::MAX);
-        let transient = flux > 2.5 * median && flux > 1e-3;
+        let least = (ATTACK * magnitude.iter().sum::<f32>()).max(1e-3);
+        let transient = flux > 2.5 * median && flux > least;
         flux_history.push(flux);
         if flux_history.len() > 12 {
             flux_history.remove(0);
@@ -202,6 +206,22 @@ mod tests {
                 "{ratio}: {}",
                 rms(&out)
             );
+        }
+    }
+
+    #[test]
+    fn a_steady_note_keeps_its_pitch_and_level_whatever_the_ratio() {
+        for note in [97.3, 220.0, 1000.0] {
+            let input = sine(note, 96_000);
+            for ratio in [0.8, 0.93, 1.07, 1.333, 1.482, 1.501, 1.75] {
+                let out = stretch(&input, ratio);
+                let heard = frequency(&out);
+                assert!((heard - note).abs() < 2.0, "{note} x{ratio}: {heard}");
+                for part in out[4800..out.len() - 4800].as_chunks::<1920>().0 {
+                    let level = (part.iter().map(|s| s * s).sum::<f32>() / 1920.0).sqrt();
+                    assert!(level > 0.31, "{note} x{ratio}: down to {level}");
+                }
+            }
         }
     }
 
