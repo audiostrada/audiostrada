@@ -337,7 +337,9 @@ mod tests {
         };
         assert!(pass(true));
         assert!(!pass(false));
-        assert_eq!(found, Some([20.0, 40.0, 80.0, 120.0]));
+        // In points on macOS, in pixels elsewhere.
+        let scale = if cfg!(target_os = "macos") { 1.0 } else { 2.0 };
+        assert_eq!(found, Some([10.0, 20.0, 40.0, 60.0].map(|v| v * scale)));
     }
 
     #[test]
