@@ -286,6 +286,8 @@ mod imp {
         /// when a window just closed, which keeps the focus.
         used: Vec<u32>,
         before: Option<(std::time::Instant, u32)>,
+        /// The main window had the focus the last time.
+        in_main: bool,
         /// The floating windows, the plugins' too, from the back to the front before the main
         /// one was minimized, and whether they must find that order again.
         order: Vec<u32>,
@@ -449,6 +451,7 @@ mod imp {
                     alone: Default::default(),
                     used: Vec::new(),
                     before: None,
+                    in_main: false,
                     order: Vec::new(),
                     unordered: false,
                     leaving: None,
@@ -656,6 +659,9 @@ mod imp {
             if opened.is_some() {
                 self.before = None;
             }
+            // It gives it just before telling of the window closed: the main one is only used
+            // if it still has it the next time (`window_used` tells of a click).
+            let in_main = std::mem::replace(&mut self.in_main, active_window == main);
             let before = self
                 .before
                 .filter(|(at, _)| at.elapsed() < std::time::Duration::from_millis(400));
@@ -664,7 +670,7 @@ mod imp {
                     activate(c, self.root, w);
                     self.before = None;
                 }
-            } else if active {
+            } else if active && (active_window != main || in_main) {
                 self.used.retain(|&w| w != active_window);
                 self.used.push(active_window);
             }
@@ -3694,6 +3700,11 @@ mod tests {
         window_used(u64::from(main), Some("Mixer"));
         asked(&[main, mixer, export], export);
         assert_eq!(asked(&[main, mixer], main), Some(mixer), "just clicked");
+        asked(&[main, mixer, export], mixer);
+        asked(&[main, mixer, export], export);
+        assert_eq!(asked(&[main, mixer, export], main), None, "not closed yet");
+        let late = asked(&[main, mixer], main);
+        assert_eq!(late, Some(mixer), "told of after the focus moved");
         window_used(u64::from(main), None);
         asked(&[main, mixer, export], export);
         assert_eq!(asked(&[main, mixer], main), None, "the main one was");
