@@ -177,6 +177,18 @@ fn open_menus(ctx: &egui::Context) -> Vec<(egui::LayerId, egui::Rect)> {
     layers
 }
 
+/// Closes the menus of the current window alone. egui's `close_all` closes those of every window:
+/// on a busy machine, the one just opened in the window clicked.
+fn close_menus(ctx: &egui::Context) {
+    let shown: Vec<egui::Id> = ctx.memory(|m| {
+        let areas = m.areas().visible_layer_ids();
+        areas.into_iter().map(|l| l.id).collect()
+    });
+    for id in shown {
+        egui::Popup::close_id(ctx, id);
+    }
+}
+
 impl MenuWindows {
     fn new(transparent: bool) -> Self {
         Self {
@@ -250,7 +262,7 @@ impl egui::Plugin for MenuWindows {
         let ctx = ui.ctx();
         let focused = ctx.input(|i| i.focused);
         if self.left_for_another(ctx.viewport_id(), focused) {
-            egui::Popup::close_all(ctx);
+            close_menus(ctx);
         }
         #[cfg(windows)]
         if self.showing(ctx.viewport_id()) {
@@ -630,6 +642,45 @@ mod tests {
         menus.left_for_another(window, true);
         menus.clicked = Some(Instant::now());
         assert!(!menus.left_for_another(window, false));
+    }
+
+    #[test]
+    fn a_window_left_closes_its_menus_and_not_the_one_opened_elsewhere() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        ctx.add_plugin(MenuWindows::new(false));
+        let (main, effect) = (ViewportId::ROOT, ViewportId::from_hash_of("effect"));
+        let pass = |window: ViewportId, focused: bool, opens: bool| {
+            let raw = egui::RawInput {
+                viewport_id: window,
+                viewports: [(main, Default::default()), (effect, Default::default())]
+                    .into_iter()
+                    .collect(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                focused,
+                ..Default::default()
+            };
+            let mut open = false;
+            let mut output = ctx.run_ui(raw, |ui| {
+                let id = egui::Id::unique(("menu", window));
+                if opens {
+                    egui::Popup::open_id(ui.ctx(), id);
+                }
+                let at = egui::PopupAnchor::Position(pos2(20.0, 30.0));
+                open = egui::Popup::new(id, ui.ctx().clone(), at, ui.layer_id())
+                    .open_memory(None)
+                    .show(|ui| ui.label("An entry"))
+                    .is_some();
+            });
+            output.textures_delta.clear();
+            open
+        };
+        assert!(pass(effect, true, true));
+        // The click in the main window opens its menu before the effect knows it lost the focus.
+        assert!(pass(main, false, true));
+        assert!(!pass(effect, false, false), "its own closes");
+        assert!(pass(main, true, false), "the one just opened stays");
+        assert!(!pass(main, false, false));
     }
 
     #[test]
