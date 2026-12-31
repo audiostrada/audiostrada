@@ -1,0 +1,82 @@
+name: Acceptance
+
+# Plays the acceptance suite (scripts/uitest) with the mouse and the keyboard of GitHub's
+# machines, started by hand from the Actions tab. They have no graphics card, and Windows one
+# screen: before a release, the suite is still played on real computers.
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Where to play it
+        type: choice
+        options: [all, ubuntu-latest, windows-latest, macos-latest]
+        default: all
+      scenarios:
+        description: Words of the scenarios' names, separated by commas (every scenario if empty)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Quicker to build than what is released, as optimized.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+  CARGO_PROFILE_RELEASE_LTO: false
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.system == 'all' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || format('["{0}"]', inputs.system)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libpipewire-0.3-dev libspa-0.2-dev libclang-dev libasound2-dev libjack-jackd2-dev
+          gnome-shell xwayland dbus-daemon at-spi2-core xdg-desktop-portal-gnome nautilus
+          python3-gi gir1.2-atspi-2.0 libxtst6 libxrandr2 libxres1 libxcursor1 libxi6
+          libxkbcommon-x11-0 mesa-vulkan-drivers
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p audiostrada-app -p audiostrada-test-plugin
+      # The runner's own console covers the desktop and takes the clicks.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: (New-Object -ComObject Shell.Application).MinimizeAll()
+      # Its screen is small, until it has a second one, and the Dock covers windows.
+      - if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.dock autohide -bool true && killall Dock
+          nohup python3 -u scripts/uitest/second_screen.py > second_screen.log 2>&1 &
+          sleep 8 && grep screens: second_screen.log
+      - name: Play the scenarios
+        shell: bash
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          IFS=, read -ra words <<< "$SCENARIOS"
+          # The speed of a shared machine without a graphics card says nothing.
+          arguments=(--without performance: --results results -- "${words[@]# }")
+          case "$RUNNER_OS" in
+            Linux) python3 scripts/uitest/headless.py --sessions 2 "${arguments[@]}" ;;
+            Windows) python scripts/uitest/run.py "${arguments[@]}" ;;
+            macOS) python3 scripts/uitest/run.py "${arguments[@]}" ;;
+          esac
+      # The log and the pictures of the windows of each scenario.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: acceptance-${{ runner.os }}
+          path: results
+          retention-days: 7
+          if-no-files-found: ignore

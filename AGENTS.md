@@ -137,7 +137,8 @@ comments on public items and modules, in the same plain style. No emojis, no em 
   with its scenario, written from its section of the manual, and a bug found by hand with the
   scenario that shows it. It takes the mouse and the keyboard for minutes: run it only when the
   user agrees, `python scripts/uitest/run.py <words>` for what you changed, everything before a
-  release. `AUDIOSTRADA_PROBE=1` turns on what it sees with, `probe.rs`.
+  release. On Linux, `scripts/uitest/headless.py` takes neither; on GitHub's machines, the
+  Acceptance workflow. `AUDIOSTRADA_PROBE=1` turns on what it sees with, `probe.rs`.
 
 ## Looking at the interface
 
@@ -443,14 +444,14 @@ place nor the size of a window there (`inner_rect`): take the size from `viewpor
   for with `USPosition`. Mutter shifts a window opened within a few milliseconds of the previous
   one's closing: leave a delay when testing it. The first time, one opened from another window
   than the main one is centered on it (`over_opener`), so on its screen.
-- **Trying it without touching the desktop:** `dbus-run-session gnome-shell --headless
-  --wayland --wayland-display=<name> --virtual-monitor 1920x1080 --virtual-monitor 1920x1080`
-  runs the same Mutter with two screens and its own XWayland (its display and auth file are in
-  its log and in `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Give it a runtime folder, a home
-  and XDG folders of its own, and several run side by side. XTEST goes through the remote desktop
-  portal, which asks permission, again after some ten idle minutes: its dialog is accepted there
-  through the accessibility bus (`Atspi`), then the acceptance suite plays as on a real desktop.
-  A new session starts on the Activities overview, which keeps the keyboard: Escape first.
+- **Trying it without touching the desktop:** `scripts/uitest/headless.py` plays the acceptance
+  suite in sessions of the same Mutter without a screen (`gnome-shell --headless --wayland`), with
+  two virtual screens and an XWayland each (its display is in the shell's log, its auth file is
+  `$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*`). Several run side by side, each with a runtime
+  folder, a home and XDG folders of its own. XTEST goes through the remote desktop portal, which
+  asks permission, again after some ten idle minutes: accepted there through the accessibility bus
+  (`Atspi`). A session starts on the Activities overview, which keeps the keyboard, and the mouse
+  starts in the hot corner, which opens it again.
 - **Moving a window from a script:** Mutter keeps a window moved by `_NET_MOVERESIZE_WINDOW`
   whole on the screen; one dragged by its title bar goes past the edge.
 - Tests (Xvfb, `AUDIOSTRADA_TEST_X11_KEYS`, one at a time; run by CI):

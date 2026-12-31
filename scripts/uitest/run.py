@@ -27,13 +27,13 @@ from driver.app import App, Failed, Skipped, UserIsHere, clean, wait_for_quiet  
 from scenarios import FILES, SCENARIOS  # noqa: E402
 
 
-def play(scenario, app, folder):
+def play(scenario, app, folder, port):
     """Plays a scenario on an application of its own; gives what went wrong, or None."""
     clean(folder)
     running = []
 
     def start(**options):
-        running.append(App(app, folder, **options))
+        running.append(App(app, folder, port=port, **options))
         return running[-1]
 
     try:
@@ -66,19 +66,27 @@ def main():
         stream.reconfigure(encoding="utf-8", errors="replace")
     arguments = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     arguments.add_argument("only", nargs="*", help="words found in a file's or scenario's name")
+    arguments.add_argument("--without", help="leaves out those with this in their name")
     arguments.add_argument("--app", type=pathlib.Path, help="the executable to test")
     arguments.add_argument("--list", action="store_true", help="names the scenarios")
     arguments.add_argument("--once", action="store_true", help="does not play failures again")
     arguments.add_argument("--results", type=pathlib.Path, help="where the folders are kept")
+    arguments.add_argument("--port", type=int, default=47855, help="of the control channel")
     options = arguments.parse_args()
 
     for file in FILES:
         importlib.import_module(f"scenarios.{file}")
     chosen = [s for s in SCENARIOS
               if not options.only or any(w.lower() in s.label.lower() for w in options.only)]
+    if options.without:
+        chosen = [s for s in chosen if options.without.lower() not in s.label.lower()]
     if options.list:
-        print("\n".join(s.label for s in chosen))
+        for s in chosen:
+            print(s.label)
         return 0
+    if not chosen:
+        print("no scenario has these words in its name")
+        return 2
     name = "audiostrada.exe" if sys.platform == "win32" else "audiostrada"
     app = (options.app or ROOT / "target" / "release" / name).resolve()
     if not app.exists():
@@ -96,7 +104,7 @@ def main():
             wait_for_quiet()
             before = time.perf_counter()
             try:
-                problem = play(scenario, app, folder)
+                problem = play(scenario, app, folder, options.port)
             except UserIsHere as e:
                 print(f"  disturbed: {e}", flush=True)
                 continue

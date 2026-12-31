@@ -50,8 +50,11 @@ Written for GNOME on Wayland, AudioStrada's windows going through XWayland.
   is read as a screen reader does, through `libatspi`, and only while AudioStrada waits for it.
 - X11 does not see the windows of Wayland over AudioStrada's either: the pointer that does not
   arrive tells it, and nothing is clicked then.
-- It can be played without taking the mouse, in a GNOME without a screen (see AGENTS.md, "Trying
-  it without touching the desktop"). Wait for the verdict on the real desktop all the same.
+- `python3 scripts/uitest/headless.py --sessions 4` plays it without taking the mouse, in GNOMEs
+  without a screen, two virtual screens each, and gives each a part of the scenarios. It takes the
+  words and the options of `run.py`, and needs `gnome-shell`, `xwayland`,
+  `xdg-desktop-portal-gnome`, `nautilus`, `python3-gi` and `gir1.2-atspi-2.0`. Before a release,
+  play the suite on the real desktop all the same.
 
 ## On macOS
 
@@ -65,6 +68,13 @@ Written for GNOME on Wayland, AudioStrada's windows going through XWayland.
   screen reader does. Try the Dock by hand before a release.
 - "Ctrl" in a scenario is Cmd, but for the few shortcuts that macOS keeps for itself (`CONTROL` in
   the driver), which are on Control there.
+
+## On GitHub's machines
+
+The Acceptance workflow, started by hand from the Actions tab, plays it on Linux, Windows and
+macOS, or one of them, whole or by words separated by commas. The logs and the pictures of the
+scenarios are kept a week with the run. These machines have no graphics card, and Windows one screen
+(`second_screen.py` gives macOS a virtual one): it does not replace real computers before a release.
 
 ## Writing a scenario
 
