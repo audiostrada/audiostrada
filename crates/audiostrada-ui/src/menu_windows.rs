@@ -249,8 +249,7 @@ impl egui::Plugin for MenuWindows {
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx();
         let focused = ctx.input(|i| i.focused);
-        let left = self.left_for_another(ctx.viewport_id(), focused);
-        if left && cfg!(any(windows, target_os = "macos")) {
+        if self.left_for_another(ctx.viewport_id(), focused) {
             egui::Popup::close_all(ctx);
         }
         #[cfg(windows)]

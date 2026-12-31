@@ -47,10 +47,10 @@ propre fenêtre*) le remet en place. Fermer la fenêtre d'un autre panneau le re
 
 Les autres fenêtres (effets, plugins, navigateur d'effets, Express Mix, Préférences et les autres
 dialogues) flottent au-dessus de la fenêtre principale et des panneaux, la dernière ouverte
-devant, et vont sur n'importe quel écran. Tant qu'un menu est ouvert, une fenêtre posée dessus
-s'écarte jusqu'à sa fermeture. Elles se masquent avec la fenêtre principale quand elle est
-réduite : la barre des tâches, le Dock et [[Alt+Tab]] ne montrent que la fenêtre principale
-d'AudioStrada.
+devant, et vont sur n'importe quel écran. Les menus s'ouvrent par-dessus toutes, et un clic dans
+une autre fenêtre les ferme (sous Wayland avec *Plusieurs écrans* décoché, une fenêtre posée sur
+un menu s'écarte à la place). Elles se masquent avec la fenêtre principale quand elle est réduite :
+la barre des tâches, le Dock et [[Alt+Tab]] ne montrent que la fenêtre principale d'AudioStrada.
 
 Affichage › *Disposition* passe d'un agencement à l'autre parmi ceux proposés au premier
 lancement, aussi depuis la palette de commandes :

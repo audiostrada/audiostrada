@@ -113,11 +113,11 @@ def slot_menu(start):
 def open_menu(app):
     """The Track menu of the main window, at one click."""
     app.click("Track", window="")
-    return app.wait(lambda: listed(app, "Add bus") or listed(app, "Duplicate"), 3, "the menu")
+    return app.wait(lambda: listed(app, "Duplicate selected tracks"), 3, "the menu")
 
 
 def no_menu(app, after):
-    app.wait(lambda: not app.look().menus() and not app.look().find("Duplicate", window=""), 2,
+    app.wait(lambda: not app.look().menus() and not listed(app, "Duplicate selected tracks"), 2,
              f"the menu closed by {after}")
 
 
@@ -125,7 +125,9 @@ def no_menu(app, after):
 def menu_from_another(start):
     app = floating(start)
     app.front()
-    for title in (EFFECT, PLUGIN, MIXER):
+    # The effect, once clicked, covers the plugin's title bar. The mixer's, clicked twice in a
+    # row, would maximize it.
+    for title in (MIXER, PLUGIN, EFFECT):
         app.click(grip(app, title))
         app.wait(lambda: system.front() == app.named(title), 3, f"the keyboard in {title!r}")
         open_menu(app)
