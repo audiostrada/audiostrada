@@ -1656,7 +1656,14 @@ fn gear(
         let mut line: std::collections::VecDeque<[f32; 2]> =
             std::iter::repeat_n([0.0; 2], 600).collect();
         let mut storage = audiostrada_io::ChannelBuffers::new(2, 4, 256);
+        // Paced by the clock: macOS makes a sleep of 5 ms last 80 at the tests' low priority.
+        let mut next = std::time::Instant::now();
         while !stopped.load(Ordering::Relaxed) {
+            if next > std::time::Instant::now() {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            next += Duration::from_secs_f64(256.0 / 48_000.0);
             for i in 0..256 {
                 let x = line.pop_front().unwrap_or_default();
                 for (ch, x) in x.into_iter().enumerate() {
@@ -1665,7 +1672,6 @@ fn gear(
             }
             processor.render(&mut storage.buffers(256));
             line.extend((0..256).map(|i| [2, 3].map(|ch| storage.output(ch)[i] * 0.5)));
-            std::thread::sleep(Duration::from_millis(5));
         }
     });
     (stop, handle)
