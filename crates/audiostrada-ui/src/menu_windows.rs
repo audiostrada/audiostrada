@@ -354,6 +354,12 @@ impl egui::Plugin for MenuWindows {
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         let owner = input.viewport_id;
+        #[cfg(target_os = "macos")]
+        if self.showing(owner)
+            && let Some(at) = audiostrada_plugins::window::pointer()
+        {
+            put_moves_back(input, egui::Pos2::from(at) / _ctx.zoom_factor());
+        }
         let events = locked(&self.pointer).remove(&owner);
         if let Some(events) = events {
             let click = |e: &egui::Event| matches!(e, egui::Event::PointerButton { .. });
@@ -385,6 +391,21 @@ impl egui::Plugin for MenuWindows {
             .retain(|e| !matches!(e, egui::Event::PointerGone));
         if !showing && self.left.remove(&owner) {
             input.events.push(egui::Event::PointerGone);
+        }
+    }
+}
+
+/// The moves told to a window showing a menu, where the pointer is: `at` on the desktop, in
+/// egui's points. As it enters a submenu's window, macOS may tell the other window of a move in
+/// the submenu's coordinates: that was over "File", which opened in place of the submenu.
+#[cfg(any(target_os = "macos", test))]
+fn put_moves_back(input: &mut egui::RawInput, at: egui::Pos2) {
+    let Some(inner) = input.viewport().inner_rect else {
+        return;
+    };
+    for event in &mut input.events {
+        if let egui::Event::PointerMoved(pos) = event {
+            *pos = at - inner.min.to_vec2();
         }
     }
 }
@@ -754,6 +775,18 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(found, [ids[1], ids[2], ids[0]]);
+    }
+
+    #[test]
+    fn a_move_told_in_the_coordinates_of_a_submenu_is_put_back_where_the_pointer_is() {
+        let mut input = egui::RawInput::default();
+        let window = Rect::from_min_size(pos2(0.0, 62.0), vec2(3008.0, 1540.0));
+        let root = input.viewports.entry(ViewportId::ROOT).or_default();
+        root.inner_rect = Some(window);
+        input.events = vec![Event::PointerMoved(pos2(42.0, 6.0)), Event::Copy];
+        put_moves_back(&mut input, pos2(436.0, 107.0));
+        let expected = [Event::PointerMoved(pos2(436.0, 45.0)), Event::Copy];
+        assert_eq!(input.events, expected);
     }
 
     #[test]

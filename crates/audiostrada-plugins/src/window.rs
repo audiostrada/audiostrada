@@ -2339,6 +2339,13 @@ mod imp {
             .map_or(0, |w| w.windowNumber() as u64)
     }
 
+    /// Where the pointer is on the desktop, in points from the top left of the main screen.
+    pub fn pointer() -> Option<[f32; 2]> {
+        let main = NSScreen::screens(MainThreadMarker::new()?).firstObject()?;
+        let at = NSEvent::mouseLocation();
+        Some([at.x as f32, (main.frame().size.height - at.y) as f32])
+    }
+
     /// The numbers of the windows of every application on the screens, from the front to the
     /// back.
     fn shown_windows(mtm: MainThreadMarker) -> Option<Vec<isize>> {
@@ -3278,8 +3285,8 @@ pub use imp::{
 pub use imp::{MenuPlace, own_windows, panels_opening, place_menu_windows, window_titled};
 #[cfg(target_os = "macos")]
 pub use imp::{
-    application_active, dress_menu_window, fill_the_screen, keep_windows_above, quit_asked,
-    stop_floating, watch_keyboard, watch_quit, window_number,
+    application_active, dress_menu_window, fill_the_screen, keep_windows_above, pointer,
+    quit_asked, stop_floating, watch_keyboard, watch_quit, window_number,
 };
 
 impl std::fmt::Debug for HostWindow {

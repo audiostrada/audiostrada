@@ -313,8 +313,10 @@ its window; the small one shows a copy of what it drew and sends the pointer bac
   (`dress_menu_window`). winit's windows all accept the keyboard, so `canBecomeKeyWindow` is
   replaced to refuse it for these; the system then sends them no moves of the pointer without a
   tracking area. In full screen it moves windows opened at the top of the screen down, so
-  `constrainFrameRect:toScreen:` leaves these where they are put. Tried by the acceptance suite,
-  in full screen and on a second screen of another scale.
+  `constrainFrameRect:toScreen:` leaves these where they are put. It may tell the window with the
+  keyboard of a move over a menu's in the latter's coordinates: `put_moves_back` takes the
+  pointer's real place. Tried by the acceptance suite, in full screen and on a second screen of
+  another scale.
 - Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
 
 ### Windows
