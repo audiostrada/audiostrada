@@ -313,9 +313,7 @@ its window; the small one shows a copy of what it drew and sends the pointer bac
   replaced to refuse it for these; the system then sends them no moves of the pointer without a
   tracking area. In full screen it moves windows opened at the top of the screen down, so
   `constrainFrameRect:toScreen:` leaves these where they are put. Tried by the acceptance suite,
-  in full screen and on a second screen of another scale. What came before, windows stepping
-  aside, sleeps under it (see macOS below): take macOS out of `menu_windows::enabled` to go back
-  to it, and out of the code once these menus have been lived with.
+  in full screen and on a second screen of another scale.
 - Captures (`AUDIOSTRADA_SCREENSHOT*`, `AUDIOSTRADA_RECORD*`) keep the menus in their window.
 
 ### Windows
@@ -484,19 +482,9 @@ all screens.
   clicked never covers them and the last one clicked or raised is in front. The main window
   rises one level above the band while it shows a dialog drawn inside it. Levels hold across
   processes, so the plugin hosts' windows need no message.
-- **Menus without windows of their own** (asleep, see above): a window of this process over a
-  menu drops behind the window showing it, at that window's level (not lower, or a window over
-  the mixer's menu would go behind the main window too). Once the menu closes it goes to the back of the band (`orderBack`) and the key window
-  (About, chosen from the menu) is ordered front again. The main window is redrawn every 50 ms
-  while a menu or an inner dialog is noted: the pass closing a menu does not see it closed, and
-  without another one the windows stayed aside and About under them for a second.
-- **Sandboxed plugin windows over a menu** cannot be told to move: `plugin_host_frames` reads
-  the frames of the windows of AudioStrada's executable in other processes from
-  `CGWindowListCopyWindowInfo` (no permission needed for frames), and the window showing a
-  menu that one of them covers rises above the band until it closes. This process's windows
-  not over the menu are lifted along (`lifted_level`), in the same order, so they stay where
-  they were; only the plugin windows go under it meanwhile. No request was added to the
-  sandbox protocol.
+- **A dialog drawn inside the main window** (captures and tests only: every dialog has a window
+  of its own) raises it above the band; it is redrawn every 50 ms meanwhile, as the pass closing
+  the dialog does not see it closed.
 - **Bringing a plugin window to the front:** since macOS 14 activation is cooperative.
   `allow_foreground` yields the activation to the plugin host before `OpenGui` and `RaiseGui`
   (`yieldActivationToApplication`), and `HostWindow::raise` calls `activate`; older systems
@@ -538,7 +526,7 @@ all screens.
 - Tests: `winit_windows_are_found_under_key_value_observing`,
   `windows_back_with_the_main_one_find_their_order_again`,
   `the_system_never_ends_audiostrada_over_unsaved_work`,
-  `windows_lifted_for_a_menu_keep_their_order_above_the_window_showing_it`.
+  `panels_floating_windows_dialogs_and_menus_are_one_above_the_other`.
 
 ## Commits and documentation
 

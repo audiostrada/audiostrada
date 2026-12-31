@@ -2313,9 +2313,6 @@ mod imp {
         NSWindowDidBecomeKeyNotification, NSWindowLevel, NSWindowNumberListOptions,
         NSWindowOrderingMode, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace,
     };
-    use objc2_core_foundation::{
-        CFArray, CFDictionary, CFNumber, CFNumberType, CFRetained, CFString,
-    };
     use objc2_foundation::{
         NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
     };
@@ -2374,28 +2371,6 @@ mod imp {
     /// The application's windows ordered out while the main window is minimized, and the windows
     /// they were over.
     static HIDDEN: Mutex<Vec<(isize, Vec<isize>)>> = Mutex::new(Vec::new());
-    /// Windows stepped aside for a menu, by number.
-    static ASIDE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
-    /// A window's frame from the top left of the main screen, in points: left, top, right,
-    /// bottom, as AudioStrada's interface gives the menus' areas.
-    fn top_left_frame(window: &NSWindow, mtm: MainThreadMarker) -> [f64; 4] {
-        let screens = NSScreen::screens(mtm);
-        let height = (screens.count() > 0).then(|| screens.objectAtIndex(0).frame().size.height);
-        let f = window.frame();
-        let top = height.unwrap_or(0.0) - (f.origin.y + f.size.height);
-        [
-            f.origin.x,
-            top,
-            f.origin.x + f.size.width,
-            top + f.size.height,
-        ]
-    }
-
-    fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
-        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-    }
-
     /// True while AudioStrada is the active application: the application itself or one of its
     /// plugin hosts (the same executable), whose windows take the focus from it.
     fn audiostrada_active() -> bool {
@@ -2409,8 +2384,8 @@ mod imp {
     /// The levels of AudioStrada's windows while it is in use, from the bottom: detached panels
     /// float above the main window, the other floating windows (editors, browser, dialogs and
     /// plugin windows) in one band above them, so that clicking a panel never covers them and
-    /// the last one clicked is in front; a window showing a menu or a dialog drawn inside it
-    /// rises above them all. Levels hold across processes, so the plugin hosts' windows need
+    /// the last one clicked is in front; the main window showing a dialog drawn inside it rises
+    /// above them all. Levels hold across processes, so the plugin hosts' windows need
     /// no message.
     fn panel_level() -> NSWindowLevel {
         NSFloatingWindowLevel
@@ -2528,12 +2503,6 @@ mod imp {
         view.addTrackingArea(&area);
     }
 
-    /// A window kept above one rising above the plugin hosts' windows for its menu, in the same
-    /// order as at rest.
-    fn lifted_level(level: NSWindowLevel) -> NSWindowLevel {
-        level + over_all_level() + 1 - panel_level()
-    }
-
     /// The class of winit's windows, which key-value observing renames
     /// (`NSKVONotifying_WinitWindow`): an exact match missed every floating window.
     fn is_winit_window(class: &[u8]) -> bool {
@@ -2572,103 +2541,15 @@ mod imp {
         }
     }
 
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut CFArray;
-    }
-
-    /// The frames on screen of the plugin hosts' windows (the processes of AudioStrada's
-    /// executable but this one), from the top left of the main screen, in points.
-    fn plugin_host_frames() -> Vec<[f64; 4]> {
-        // On screen only, without the desktop's own windows.
-        const OPTIONS: u32 = 1 | 16;
-        // SAFETY: a plain query; the array returned is ours to release.
-        let Some(list) = NonNull::new(unsafe { CGWindowListCopyWindowInfo(OPTIONS, 0) }) else {
-            return Vec::new();
-        };
-        // SAFETY: a +1 reference from a Copy function.
-        let list = unsafe { CFRetained::from_raw(list) };
-        let ours = NSRunningApplication::currentApplication().executableURL();
-        let me = std::process::id() as i64;
-        let bounds_key = CFString::from_static_str("kCGWindowBounds");
-        let number = |dict: &CFDictionary, key: &str| -> Option<f64> {
-            let key = CFString::from_str(key);
-            // SAFETY: the window list's values are CFNumbers under these keys.
-            unsafe {
-                let value = dict.value((&*key as *const CFString).cast());
-                let value = value.cast::<CFNumber>().as_ref()?;
-                let mut out = 0.0f64;
-                value
-                    .value(CFNumberType::Float64Type, (&mut out as *mut f64).cast())
-                    .then_some(out)
-            }
-        };
-        let mut hosts: Vec<(i64, bool)> = Vec::new();
-        let mut frames = Vec::new();
-        for i in 0..list.count() {
-            // SAFETY: the window list holds dictionaries.
-            let Some(dict) = (unsafe { list.value_at_index(i).cast::<CFDictionary>().as_ref() })
-            else {
-                continue;
-            };
-            let Some(pid) = number(dict, "kCGWindowOwnerPID").map(|p| p as i64) else {
-                continue;
-            };
-            if pid == me {
-                continue;
-            }
-            let host = match hosts.iter().find(|(p, _)| *p == pid) {
-                Some(&(_, host)) => host,
-                None => {
-                    let host = ours.is_some()
-                        && NSRunningApplication::runningApplicationWithProcessIdentifier(
-                            pid as libc::pid_t,
-                        )
-                        .and_then(|app| app.executableURL())
-                            == ours;
-                    hosts.push((pid, host));
-                    host
-                }
-            };
-            if !host {
-                continue;
-            }
-            // SAFETY: the bounds are a dictionary of CFNumbers.
-            let Some(bounds) = (unsafe {
-                dict.value((&*bounds_key as *const CFString).cast())
-                    .cast::<CFDictionary>()
-                    .as_ref()
-            }) else {
-                continue;
-            };
-            if let (Some(x), Some(y), Some(w), Some(h)) = (
-                number(bounds, "X"),
-                number(bounds, "Y"),
-                number(bounds, "Width"),
-                number(bounds, "Height"),
-            ) {
-                frames.push([x, y, x + w, y + h]);
-            }
-        }
-        frames
-    }
-
-    /// Windows lifted above the main window showing a menu, by number.
-    static LIFTED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
     /// Keeps the application's other windows (winit's: detached panels, titled `panels`, and
     /// the others) above its main window, given by its content view, as [`HostWindow`] does
     /// for plugin windows, at the levels above. While the main window shows a dialog
-    /// (`covered`), it rises above them all, plugin windows of other processes included. A
-    /// window over one of the `menus` (the title of the window showing it, `None` for the main
-    /// one, and its areas) drops behind that window until it closes; a plugin host's window
-    /// cannot be told, so the window showing the menu rises above it instead, the other
-    /// windows of this process staying where they are.
+    /// (`covered`), it rises above them all, plugin windows of other processes included. The
+    /// panels minimized, which go back into the main window, are returned.
     pub fn keep_windows_above(
         main: *mut std::ffi::c_void,
         panels: &[String],
         covered: bool,
-        menus: &[(Option<String>, Vec<[f64; 4]>)],
     ) -> Vec<String> {
         let Some(mtm) = MainThreadMarker::new() else {
             return Vec::new();
@@ -2684,40 +2565,8 @@ mod imp {
         let windows = app.windows();
         // As they were before any of them leaves.
         let mut order = None;
-        // Where each of the application's windows rests while AudioStrada is in use.
-        let resting = |window: &NSWindow| -> NSWindowLevel {
-            if Some(window) == main.as_deref() {
-                NSNormalWindowLevel
-            } else if panels.contains(&window.title().to_string()) {
-                panel_level()
-            } else {
-                band_level()
-            }
-        };
-        // The windows showing a menu, by number, with the menus' areas and their own level.
-        let showing: Vec<(isize, NSWindowLevel, &Vec<[f64; 4]>)> = menus
-            .iter()
-            .filter_map(|(title, areas)| {
-                let owner = match title {
-                    None => main.clone()?,
-                    Some(t) => windows.iter().find(|w| w.title().to_string() == *t)?,
-                };
-                Some((owner.windowNumber(), resting(&owner), areas))
-            })
-            .collect();
-        // The window showing a menu that a plugin host's window covers.
-        let rising = if showing.is_empty() {
-            None
-        } else {
-            let hosts = plugin_host_frames();
-            showing
-                .iter()
-                .find(|(_, _, areas)| areas.iter().any(|a| hosts.iter().any(|h| overlaps(a, h))))
-                .map(|&(owner, ..)| owner)
-        };
-        let main_number = main.as_ref().map(|m| m.windowNumber());
         if let Some(main) = &main {
-            let level = if active && (covered || rising == main_number) {
+            let level = if active && covered {
                 over_all_level()
             } else {
                 NSNormalWindowLevel
@@ -2726,11 +2575,6 @@ mod imp {
                 main.setLevel(level);
             }
         }
-        let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
-        let mut lifted = LIFTED.lock().unwrap_or_else(|e| e.into_inner());
-        let mut still = Vec::new();
-        let mut still_lifted = Vec::new();
-        let mut back = false;
         // Panels minimized: they go back into the main window. egui does not follow the
         // minimized state on macOS while running.
         let mut docked = Vec::new();
@@ -2760,53 +2604,15 @@ mod imp {
                 continue;
             }
             join_full_screen(&window);
-            let level = resting(&window);
-            let frame = top_left_frame(&window, mtm);
-            let over = showing.iter().find(|(owner, _, areas)| {
-                *owner != number && areas.iter().any(|a| overlaps(a, &frame))
-            });
-            // Behind the window showing the menu, at its level: no lower, or it would go
-            // behind the main window too.
-            if let Some(&(owner, owner_level, _)) = over {
-                keep_above(&window, active, level.min(owner_level));
-                if !aside.contains(&number) {
-                    window.orderWindow_relativeTo(NSWindowOrderingMode::Below, owner);
-                }
-                still.push(number);
-                continue;
-            }
-            // The window showing the menu rises above the plugin hosts' windows; the others
-            // of the band stay above it, and the panels too when it is the main window, in the
-            // same order.
-            let level = match rising {
-                Some(r) if r == number => over_all_level(),
-                Some(r) if Some(r) == main_number || level == band_level() => {
-                    still_lifted.push(number);
-                    lifted_level(level)
-                }
-                _ => level,
+            let level = if panels.contains(&title) {
+                panel_level()
+            } else {
+                band_level()
             };
             keep_above(&window, active, level);
-            // Back from aside: behind the other floating windows, never over one opened
-            // from the menu (About).
-            if aside.contains(&number) {
-                window.orderBack(None);
-                back = true;
-            }
-            back |= lifted.contains(&number) && !still_lifted.contains(&number);
             if let Some((_, under)) = hidden.iter().find(|(n, _)| *n == number) {
                 come_back(&window, under, mtm);
             }
-        }
-        *aside = still;
-        *lifted = still_lifted;
-        // The window in use comes back to the front of the band.
-        if back
-            && let Some(key) = app.keyWindow()
-            && Some(&key) != main.as_ref()
-            && !aside.contains(&key.windowNumber())
-        {
-            key.orderFront(None);
         }
         if !minimized {
             hidden.clear();
@@ -3404,11 +3210,9 @@ mod imp {
         }
 
         #[test]
-        fn windows_lifted_for_a_menu_keep_their_order_above_the_window_showing_it() {
+        fn panels_floating_windows_dialogs_and_menus_are_one_above_the_other() {
             assert!(panel_level() < band_level() && band_level() < over_all_level());
-            assert!(lifted_level(panel_level()) > over_all_level());
-            assert!(lifted_level(band_level()) > lifted_level(panel_level()));
-            assert!(menu_level() > lifted_level(band_level()));
+            assert!(over_all_level() < menu_level());
         }
     }
 }

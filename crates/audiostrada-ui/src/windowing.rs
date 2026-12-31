@@ -21,8 +21,6 @@ pub(crate) type Area = [f32; 4];
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Menus {
     pub(crate) viewport: egui::ViewportId,
-    /// The window's title, which finds it among the system's windows; `None` for the main one.
-    pub(crate) title: Option<String>,
     pub(crate) areas: Vec<Area>,
 }
 
@@ -150,9 +148,6 @@ fn note_menus(ctx: &egui::Context) {
     } else {
         Vec::new()
     };
-    let title = (viewport != egui::ViewportId::ROOT)
-        .then(|| title_of(ctx, viewport))
-        .flatten();
     let mut all = MENUS.lock().unwrap_or_else(|e| e.into_inner());
     let before = all.iter().position(|m| m.viewport == viewport);
     let changed = match before {
@@ -167,11 +162,7 @@ fn note_menus(ctx: &egui::Context) {
         }
         None if areas.is_empty() => false,
         None => {
-            all.push(Menus {
-                viewport,
-                title,
-                areas,
-            });
+            all.push(Menus { viewport, areas });
             true
         }
     };

@@ -1999,40 +1999,22 @@ fn keep_windows_above(ctx: &egui::Context, detached: &[Pane]) -> Vec<Pane> {
 /// in use, so that they stay in front when it takes the focus; the main window rises above
 /// them while it shows a dialog. On Windows they are owned by it, as Reaper's floating windows
 /// are: above it, never behind, out of the taskbar and of Alt+Tab, minimized with it.
-/// On Windows, menus have windows of their own, above them all (see [`menu_windows`]).
+/// Menus have windows of their own there, above them all (see [`menu_windows`]).
 /// Returns the panels minimized (the main window not), which go back into it.
 #[cfg(any(target_os = "macos", windows))]
 fn keep_windows_above(ctx: &egui::Context, frame: &eframe::Frame, detached: &[Pane]) -> Vec<Pane> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = frame.window_handle().map(|h| h.as_raw());
     let panels: Vec<String> = detached.iter().map(|&p| pane_window_title(p)).collect();
-    // The menus of windows still open.
-    #[cfg(target_os = "macos")]
-    let menus: Vec<windowing::Menus> = windowing::menus()
-        .into_iter()
-        .filter(|m| ctx.input(|i| i.raw.viewports.contains_key(&m.viewport)))
-        .collect();
     #[cfg(target_os = "macos")]
     if let Ok(RawWindowHandle::AppKit(h)) = handle {
         let covered = MAIN_COVERED.load(Ordering::Relaxed);
-        // A menu closed by its last click is seen on the next pass only, which nothing else
-        // asks for: until then windows stay aside and a dialog opened from it under them.
-        if covered || !menus.is_empty() {
+        // A dialog closed is seen on the next pass only, which nothing else asks for.
+        if covered {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        let menus: Vec<(Option<String>, Vec<[f64; 4]>)> = menus
-            .into_iter()
-            .map(|m| {
-                let areas = m.areas.iter().map(|a| a.map(f64::from)).collect();
-                (m.title, areas)
-            })
-            .collect();
-        let minimized = audiostrada_plugins::window::keep_windows_above(
-            h.ns_view.as_ptr(),
-            &panels,
-            covered,
-            &menus,
-        );
+        let minimized =
+            audiostrada_plugins::window::keep_windows_above(h.ns_view.as_ptr(), &panels, covered);
         return panes_titled(detached, &minimized);
     }
     #[cfg(windows)]
